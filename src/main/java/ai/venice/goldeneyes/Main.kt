@@ -288,8 +288,8 @@ object Dex {
             val file = load(f)
             val mod = object : RewriterModule() {
                 override fun getMethodRewriter(rw: Rewriters): MethodRewriter = object : MethodRewriter(rw) {
-                    override fun rewriteMethod(m: Method): Method {
-                        val base = super.rewriteMethod(m)
+                    override fun rewrite(m: Method): Method {
+                        val base = super.rewrite(m)
                         val impl0 = base.implementation
                         val matched = cfg.classes.any { it.containsMatchIn(m.definingClass) } &&
                             cfg.methods.any { it.containsMatchIn(m.name) }
@@ -318,9 +318,9 @@ object Dex {
             val pool = DexPool()
             val rewritten = DexRewriter(mod).rewriteDexFile(file)
             rewritten.classes.forEach { pool.internClass(it) }
-            val out = ByteArrayOutputStream()
-            pool.writeTo(out)
-            return out.toByteArray()
+            val store = org.jf.dexlib2.writer.io.MemoryDataStore()
+            pool.writeTo(store)
+            return store.data
         } finally { f.delete() }
     }
 
