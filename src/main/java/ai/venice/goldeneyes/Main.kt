@@ -37,6 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jf.dexlib2.DexFileFactory
 import org.jf.dexlib2.Opcode
+import org.jf.dexlib2.Opcodes
 import org.jf.dexlib2.iface.Method
 import org.jf.dexlib2.iface.MethodImplementation
 import org.jf.dexlib2.iface.instruction.Instruction
@@ -315,9 +316,9 @@ object Dex {
                     }
                 }
             }
-            val pool = DexPool()
-            val rewritten = DexRewriter(mod).rewriteDexFile(file)
-            rewritten.classes.forEach { pool.internClass(it) }
+            val rw = DexRewriter(mod)
+            val pool = DexPool(Opcodes.getDefault())
+            for (c in file.classes) pool.internClass(rw.classDefRewriter.rewrite(c))
             val store = org.jf.dexlib2.writer.io.MemoryDataStore()
             pool.writeTo(store)
             return store.data
