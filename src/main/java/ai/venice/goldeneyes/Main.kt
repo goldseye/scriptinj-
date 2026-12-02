@@ -38,6 +38,8 @@ import kotlinx.coroutines.withContext
 import org.jf.dexlib2.DexFileFactory
 import org.jf.dexlib2.Opcode
 import org.jf.dexlib2.Opcodes
+import org.jf.dexlib2.dexbacked.DexBackedDexFile
+import org.jf.dexlib2.iface.DexFile
 import org.jf.dexlib2.iface.Method
 import org.jf.dexlib2.iface.MethodImplementation
 import org.jf.dexlib2.iface.instruction.Instruction
@@ -48,6 +50,7 @@ import org.jf.dexlib2.immutable.ImmutableMethodImplementation
 import org.jf.dexlib2.immutable.instruction.*
 import org.jf.dexlib2.immutable.reference.ImmutableStringReference
 import org.jf.dexlib2.rewriter.*
+import org.jf.dexlib2.writer.io.FileDataStore
 import org.jf.dexlib2.writer.pool.DexPool
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -55,6 +58,7 @@ import java.io.RandomAccessFile
 import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.channels.FileChannel
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
@@ -116,11 +120,16 @@ val GENERIC = Rule(
 val YEEPS = Rule(
     listOf("com.trassgames.yeeps", "com.TrassGames.Yeeps"), listOf(Regex("(?i)^yeeps")),
     listOf(Regex("(?i)anti.?cheat"), Regex("(?i)^ac"), Regex("(?i)guard"), Regex("(?i)integrity"), Regex("(?i)hermes")),
-    listOf(Regex("(?i)^L.*(AntiCheat|CheatDetect|Integrity|Attestation|BanManager|BanState).*;$")),
+    listOf(Regex("(?i)^L.*(AntiCheat|CheatDetect|Integrity|Attestation|BanManager|BanState|Signature|Validation|Security|Licen[cs]e).*;$")),
     listOf(Regex("(?i)anti.?cheat"), Regex("(?i)integrity"), Regex("(?i)attestation")),
     listOf(Regex("(?i)anticheat"), Regex("(?i)integrity"), Regex("(?i)attest"), Regex("(?i)checksum")),
     setOf("ac", "anticheat", "guard", "yeepsac"),
-    listOf(Regex("(?i)(isBanned|getBanned|isAccountBanned|checkBan|banned)"))
+    listOf(
+        Regex("(?i)(isBanned|getBanned|isAccountBanned|checkBan|banned)"),
+        Regex("(?i)(isSignatureValid|validateSignature|checkSignature|verifySignature|isSignedCorrectly|isSigned)"),
+        Regex("(?i)(isIntegrityValid|validateIntegrity|checkIntegrity|verifyIntegrity|isValid|isValidSignature)"),
+        Regex("(?i)(validate|verify|check)$")
+    )
 )
 
 fun rule(a: App): Rule =
@@ -250,16 +259,19 @@ object Axml {
 }
 
 object Dex {
-    private fun load(f: File) = DexFileFactory.loadDexFile(f, null)
-
-    private fun <T> tmp(b: ByteArray, block: (org.jf.dexlib2.iface.DexFile) -> T): T {
-        val f = File.createTempFile("ge", ".dex")
-        try { f.writeBytes(b); return block(load(f)) } finally { f.delete() }
+    private fun open(f: File): DexFile {
+        val raf = RandomAccessFile(f, "r")
+        try {
+            val ch = raf.channel
+            val map = ch.map(FileChannel.MapMode.READ_ONLY, 0, ch.size())
+            return DexBackedDexFile(Opcodes.getDefault(), map)
+        } finally { raf.close() }
     }
 
-    fun classes(b: ByteArray): List<String> = tmp(b) { d -> d.classes.map { it.type } }
+    fun classes(f: File): List<String> = open(f).classes.map { it.type }
 
-    fun loaders(b: ByteArray): List<String> = tmp(b) { d ->
+    fun loaders(f: File): List<String> {
+        val d = open(f)
         val out = mutableListOf<String>()
         d.classes.forEach { c ->
             c.methods.forEach { m ->
@@ -277,52 +289,47 @@ object Dex {
                 }
             }
         }
-        out.distinct()
+        return out.distinct()
     }
 
     class Cfg(val classes: List<Regex>, val methods: List<Regex>, val force: String?, val loaders: Set<String>, val replace: String?)
 
-    fun patch(b: ByteArray, cfg: Cfg): ByteArray {
-        val f = File.createTempFile("ge", ".dex")
-        f.writeBytes(b)
-        try {
-            val file = load(f)
-            val mod = object : RewriterModule() {
-                override fun getMethodRewriter(rw: Rewriters): MethodRewriter = object : MethodRewriter(rw) {
-                    override fun rewrite(m: Method): Method {
-                        val base = super.rewrite(m)
-                        val impl0 = base.implementation
-                        val matched = cfg.classes.any { it.containsMatchIn(m.definingClass) } &&
-                            cfg.methods.any { it.containsMatchIn(m.name) }
-                        if (matched && impl0 != null) {
-                            return object : Method by m {
-                                override fun getImplementation(): MethodImplementation = stub(m, cfg.force)
-                            }
-                        }
-                        val impl = impl0 ?: return base
-                        if (cfg.replace == null || cfg.loaders.isEmpty()) return base
-                        val ins = impl.instructions.map { i ->
-                            val ri = i as? org.jf.dexlib2.iface.instruction.ReferenceInstruction
-                            if (i.opcode != Opcode.CONST_STRING || ri == null) return@map i
-                            val s = (ri.reference as? StringReference)?.string ?: return@map i
-                            val reg = i as? OneRegisterInstruction ?: return@map i
-                            if (s in cfg.loaders) ImmutableInstruction21c(Opcode.CONST_STRING, reg.registerA, ImmutableStringReference(cfg.replace))
-                            else i
-                        }
+    fun patch(inFile: File, outFile: File, cfg: Cfg) {
+        val file = open(inFile)
+        val mod = object : RewriterModule() {
+            override fun getMethodRewriter(rw: Rewriters): MethodRewriter = object : MethodRewriter(rw) {
+                override fun rewrite(m: Method): Method {
+                    val base = super.rewrite(m)
+                    val impl0 = base.implementation
+                    val matched = cfg.classes.any { it.containsMatchIn(m.definingClass) } &&
+                        cfg.methods.any { it.containsMatchIn(m.name) }
+                    if (matched && impl0 != null) {
                         return object : Method by m {
-                            override fun getImplementation(): MethodImplementation =
-                                ImmutableMethodImplementation(impl.registerCount, ins, impl.tryBlocks, impl.debugItems)
+                            override fun getImplementation(): MethodImplementation = stub(m, cfg.force)
                         }
+                    }
+                    val impl = impl0 ?: return base
+                    if (cfg.replace == null || cfg.loaders.isEmpty()) return base
+                    val ins = impl.instructions.map { i ->
+                        val ri = i as? org.jf.dexlib2.iface.instruction.ReferenceInstruction
+                        if (i.opcode != Opcode.CONST_STRING || ri == null) return@map i
+                        val s = (ri.reference as? StringReference)?.string ?: return@map i
+                        val reg = i as? OneRegisterInstruction ?: return@map i
+                        if (s in cfg.loaders) ImmutableInstruction21c(Opcode.CONST_STRING, reg.registerA, ImmutableStringReference(cfg.replace))
+                        else i
+                    }
+                    return object : Method by m {
+                        override fun getImplementation(): MethodImplementation =
+                            ImmutableMethodImplementation(impl.registerCount, ins, impl.tryBlocks, impl.debugItems)
                     }
                 }
             }
-            val rw = DexRewriter(mod)
-            val pool = DexPool(Opcodes.getDefault())
-            for (c in file.classes) pool.internClass(rw.classDefRewriter.rewrite(c))
-            val store = org.jf.dexlib2.writer.io.MemoryDataStore()
-            pool.writeTo(store)
-            return store.data
-        } finally { f.delete() }
+        }
+        val rw = DexRewriter(mod)
+        val pool = DexPool(Opcodes.getDefault())
+        for (c in file.classes) pool.internClass(rw.classDefRewriter.rewrite(c))
+        val store = FileDataStore(outFile)
+        try { pool.writeTo(store) } finally { store.close() }
     }
 
     private fun stub(m: Method, force: String?): MethodImplementation {
@@ -363,11 +370,14 @@ object Scanner {
             }
             for (e in z.entries()) {
                 if (!e.name.matches(Regex("classes\\d*\\.dex"))) continue
-                val b = z.getInputStream(e).use { it.readBytes() }
-                Dex.classes(b).filter { d -> r.dex.any { it.containsMatchIn(d) } }
-                    .forEach { d -> found += Finding("dex:$d", Kind.DEX, d, "anti-cheat class", 60) }
-                Dex.loaders(b).filter { it in r.loaders }
-                    .forEach { l -> found += Finding("load:$l", Kind.LOADER, l, "loadLibrary(\"$l\")", 70) }
+                val tmp = File.createTempFile("geyes", ".dex")
+                try {
+                    z.getInputStream(e).use { i -> tmp.outputStream().use { o -> i.copyTo(o, 1 shl 16) } }
+                    Dex.classes(tmp).filter { d -> r.dex.any { it.containsMatchIn(d) } }
+                        .forEach { d -> found += Finding("dex:$d", Kind.DEX, d, "anti-cheat class", 60) }
+                    Dex.loaders(tmp).filter { it in r.loaders }
+                        .forEach { l -> found += Finding("load:$l", Kind.LOADER, l, "loadLibrary(\"$l\")", 70) }
+                } finally { tmp.delete() }
             }
         }
         return Report(a, found.distinctBy { it.id }.toMutableList())
@@ -516,6 +526,7 @@ object SignV2 {
 class ApkBuilder(private val src: File, private val out: File) {
     val dropped = mutableSetOf<String>()
     val replaced = linkedMapOf<String, ByteArray>()
+    val replacedFiles = linkedMapOf<String, File>()
     val added = linkedMapOf<String, ByteArray>()
 
     private data class E(val name: String, val method: Int, val crc: Int, val cs: Int, val us: Int, val off: Long, val extra: ByteArray)
@@ -527,6 +538,11 @@ class ApkBuilder(private val src: File, private val out: File) {
         val central = mutableListOf<ByteArray>()
         for (e in entries) {
             if (e.name in dropped) continue
+            val file = replacedFiles[e.name]
+            if (file != null) {
+                writeStream(raf, central, e.name, file)
+                continue
+            }
             s.seek(e.off)
             val raw = ByteArray(e.cs).also { s.readFully(it) }
             write(raf, central, e.name, e.method, e.crc, e.cs, e.us, raw, e.extra)
@@ -545,6 +561,45 @@ class ApkBuilder(private val src: File, private val out: File) {
         eo.putShort(central.size.toShort()); eo.putShort(central.size.toShort())
         eo.putInt(cdSize); eo.putInt(cdOff); eo.putShort(0)
         raf.write(eo.array()); raf.close(); s.close()
+    }
+
+    private fun writeStream(raf: RandomAccessFile, central: MutableList<ByteArray>, name: String, data: File) {
+        val nb = name.toByteArray()
+        val off = raf.filePointer.toInt()
+        var extra = ByteArray(0)
+        var pad = 4 - ((off + 30 + nb.size) % 4)
+        if (pad == 4) pad = 0
+        if (pad in 1..3) pad += 4
+        if (pad > 0) {
+            val p = ByteArray(pad)
+            p[0] = 0xD9.toByte(); p[1] = 0x35
+            p[2] = ((pad - 4) and 0xFF).toByte(); p[3] = (((pad - 4) shr 8) and 0xFF).toByte()
+            extra = p
+        }
+        val size = data.length().toInt()
+        val c = CRC32()
+        data.inputStream().use { i ->
+            val buf = ByteArray(1 shl 16)
+            while (true) { val n = i.read(buf); if (n <= 0) break; c.update(buf, 0, n) }
+        }
+        val sum = c.value.toInt()
+
+        val l = ByteBuffer.allocate(30).order(ByteOrder.LITTLE_ENDIAN)
+        l.putInt(0x04034b50); l.putShort(20); l.putShort(0); l.putShort(0)
+        l.putShort(0); l.putShort(0x21); l.putInt(sum); l.putInt(size); l.putInt(size)
+        l.putShort(nb.size.toShort()); l.putShort(extra.size.toShort())
+        raf.write(l.array()); raf.write(nb); raf.write(extra)
+        data.inputStream().use { i ->
+            val buf = ByteArray(1 shl 16)
+            while (true) { val n = i.read(buf); if (n <= 0) break; raf.write(buf, 0, n) }
+        }
+
+        val c2 = ByteBuffer.allocate(46).order(ByteOrder.LITTLE_ENDIAN)
+        c2.putInt(0x02014b50); c2.putShort(20); c2.putShort(20); c2.putShort(0); c2.putShort(0)
+        c2.putShort(0); c2.putShort(0x21); c2.putInt(sum); c2.putInt(size); c2.putInt(size)
+        c2.putShort(nb.size.toShort()); c2.putShort(extra.size.toShort())
+        c2.putShort(0); c2.putShort(0); c2.putShort(0); c2.putInt(0); c2.putInt(off)
+        central += c2.array() + nb + extra
     }
 
     private fun write(raf: RandomAccessFile, central: MutableList<ByteArray>, name: String, method: Int, crc: Int, cs: Int, us: Int, payload: ByteArray, orig: ByteArray) {
@@ -619,7 +674,7 @@ fun saveDownloads(ctx: Context, file: File, name: String): String? = runCatching
     }
     val resolver = ctx.contentResolver
     val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return@runCatching null
-    resolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
+    resolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out, 1 shl 16) } }
     values.clear()
     values.put(MediaStore.Downloads.IS_PENDING, 0)
     resolver.update(uri, values, null, null)
@@ -662,13 +717,22 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
         val dexes = names.filter { it.matches(Regex("classes\\d*\\.dex")) }
 
         dexes.forEachIndexed { i, name ->
-            var bytes = ZipFile(src).use { z -> z.getInputStream(z.getEntry(name)).use { it.readBytes() } }
-            bytes = Dex.patch(bytes, Dex.Cfg(
+            val din = File(work, "in_$i.dex")
+            val dout = File(work, "out_$i.dex")
+            withContext(Dispatchers.IO) {
+                ZipFile(src).use { z ->
+                    z.getInputStream(z.getEntry(name)).use { inp ->
+                        din.outputStream().use { inp.copyTo(it, 1 shl 16) }
+                    }
+                }
+            }
+            Dex.patch(din, dout, Dex.Cfg(
                 if (classes.isEmpty()) listOf(Regex(".*")) else classes.map { Regex(Regex.escape(it)) },
                 rule(r.app).bans, if (o.forceAuth) "false" else null, loaders,
                 if (o.menuSo != null) "ge_payload" else null
             ))
-            b.replaced[name] = bytes
+            b.replacedFiles[name] = dout
+            din.delete()
             emit(Progress(Stage.DEX, 0.34f + 0.14f * (i + 1) / dexes.size))
         }
 
@@ -847,7 +911,9 @@ private fun Apps(go: (Report) -> Unit) {
             busy = true
             try {
                 val f = File(ctx.cacheDir, "picked.apk")
-                withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)?.use { i -> f.writeBytes(i.readBytes()) } }
+                withContext(Dispatchers.IO) {
+                    ctx.contentResolver.openInputStream(uri)?.use { i -> f.outputStream().use { o -> i.copyTo(o, 1 shl 16) } }
+                }
                 val info = withContext(Dispatchers.IO) { ctx.packageManager.getPackageArchiveInfo(f.absolutePath, 0) }
                     ?: run { note = "not an apk"; return@launch }
                 info.applicationInfo?.sourceDir = f.absolutePath
@@ -887,7 +953,11 @@ private fun Apps(go: (Report) -> Unit) {
                                 busy = true
                                 try {
                                     val tmp = File(ctx.cacheDir, "scan.apk")
-                                    val ok = withContext(Dispatchers.IO) { runCatching { File(a.apkPath).copyTo(tmp, true) }.isSuccess }
+                                    val ok = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            File(a.apkPath).inputStream().use { i -> tmp.outputStream().use { o -> i.copyTo(o, 1 shl 16) } }
+                                        }.isSuccess
+                                    }
                                     if (!ok) { note = "tap pick apk instead"; return@launch }
                                     go(withContext(Dispatchers.IO) { Scanner.scan(a, tmp) })
                                 } finally { busy = false }
@@ -910,7 +980,7 @@ private fun Rev(r: Report, next: (Options) -> Unit) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
         val f = File(ctx.cacheDir, "menu.so")
-        ctx.contentResolver.openInputStream(uri)?.use { f.writeBytes(it.readBytes()) }
+        ctx.contentResolver.openInputStream(uri)?.use { i -> f.outputStream().use { o -> i.copyTo(o, 1 shl 16) } }
         menu = f
     }
     Panel {
