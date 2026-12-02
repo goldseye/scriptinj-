@@ -39,7 +39,6 @@ import org.jf.dexlib2.DexFileFactory
 import org.jf.dexlib2.Opcode
 import org.jf.dexlib2.Opcodes
 import org.jf.dexlib2.dexbacked.DexBackedDexFile
-import org.jf.dexlib2.dexbacked.DexBuffer
 import org.jf.dexlib2.iface.DexFile
 import org.jf.dexlib2.iface.Method
 import org.jf.dexlib2.iface.MethodImplementation
@@ -59,7 +58,6 @@ import java.io.RandomAccessFile
 import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.channels.FileChannel
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
@@ -260,14 +258,8 @@ object Axml {
 }
 
 object Dex {
-    private fun open(f: File): DexFile {
-        val raf = RandomAccessFile(f, "r")
-        try {
-            val ch = raf.channel
-            val map = ch.map(FileChannel.MapMode.READ_ONLY, 0, ch.size())
-            return DexBackedDexFile(Opcodes.getDefault(), DexBuffer(map))
-        } finally { raf.close() }
-    }
+    private fun open(f: File): DexFile =
+        DexBackedDexFile(Opcodes.getDefault(), f.readBytes())
 
     fun classes(f: File): List<String> = open(f).classes.map { it.type }
 
