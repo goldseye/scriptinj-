@@ -35,7 +35,6 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.jf.dexlib2.DexFileFactory
 import org.jf.dexlib2.Opcode
 import org.jf.dexlib2.Opcodes
 import org.jf.dexlib2.dexbacked.DexBackedDexFile
@@ -261,12 +260,12 @@ object Dex {
     private fun open(f: File): DexFile =
         DexBackedDexFile(Opcodes.getDefault(), f.readBytes())
 
-    fun classes(f: File): List<String> = open(f).classes.map { it.type }
-
-    fun loaders(f: File): List<String> {
+    fun inspect(f: File, dexPat: List<Regex>, loaderNames: Set<String>): Pair<List<String>, List<String>> {
         val d = open(f)
-        val out = mutableListOf<String>()
+        val classes = mutableListOf<String>()
+        val libs = mutableListOf<String>()
         d.classes.forEach { c ->
+            if (dexPat.any { it.containsMatchIn(c.type) }) classes += c.type
             c.methods.forEach { m ->
                 var pend: String? = null
                 m.implementation?.instructions?.forEach { i ->
@@ -275,14 +274,17 @@ object Dex {
                         i.opcode == Opcode.CONST_STRING -> pend = (ri?.reference as? StringReference)?.string
                         i.opcode == Opcode.INVOKE_STATIC || i.opcode == Opcode.INVOKE_STATIC_RANGE -> {
                             val r = ri?.reference as? MethodReference
-                            if (r != null && r.definingClass == "Ljava/lang/System;" && r.name == "loadLibrary") pend?.let { out.add(it) }
+                            if (r != null && r.definingClass == "Ljava/lang/System;" && r.name == "loadLibrary") {
+                                val s = pend
+                                if (s != null && s in loaderNames) libs += s
+                            }
                             pend = null
                         }
                     }
                 }
             }
         }
-        return out.distinct()
+        return classes to libs.distinct()
     }
 
     class Cfg(val classes: List<Regex>, val methods: List<Regex>, val force: String?, val loaders: Set<String>, val replace: String?)
@@ -292,17 +294,25 @@ object Dex {
         val mod = object : RewriterModule() {
             override fun getMethodRewriter(rw: Rewriters): MethodRewriter = object : MethodRewriter(rw) {
                 override fun rewrite(m: Method): Method {
-                    val base = super.rewrite(m)
-                    val impl0 = base.implementation
-                    val matched = cfg.classes.any { it.containsMatchIn(m.definingClass) } &&
+                    val impl0 = m.implementation
+                    val matched = impl0 != null && cfg.classes.any { it.containsMatchIn(m.definingClass) } &&
                         cfg.methods.any { it.containsMatchIn(m.name) }
-                    if (matched && impl0 != null) {
+                    if (matched) {
                         return object : Method by m {
                             override fun getImplementation(): MethodImplementation = stub(m, cfg.force)
                         }
                     }
-                    val impl = impl0 ?: return base
-                    if (cfg.replace == null || cfg.loaders.isEmpty()) return base
+                    if (cfg.replace == null || cfg.loaders.isEmpty()) return m
+                    val impl = impl0 ?: return m
+                    var has = false
+                    impl.instructions.forEach { i ->
+                        if (i.opcode == Opcode.CONST_STRING) {
+                            val ri = i as? org.jf.dexlib2.iface.instruction.ReferenceInstruction
+                            val s = (ri?.reference as? StringReference)?.string
+                            if (s != null && s in cfg.loaders) has = true
+                        }
+                    }
+                    if (!has) return m
                     val ins = impl.instructions.map { i ->
                         val ri = i as? org.jf.dexlib2.iface.instruction.ReferenceInstruction
                         if (i.opcode != Opcode.CONST_STRING || ri == null) return@map i
@@ -366,10 +376,9 @@ object Scanner {
                 val tmp = File.createTempFile("geyes", ".dex")
                 try {
                     z.getInputStream(e).use { i -> tmp.outputStream().use { o -> i.copyTo(o, 1 shl 16) } }
-                    Dex.classes(tmp).filter { d -> r.dex.any { it.containsMatchIn(d) } }
-                        .forEach { d -> found += Finding("dex:$d", Kind.DEX, d, "anti-cheat class", 60) }
-                    Dex.loaders(tmp).filter { it in r.loaders }
-                        .forEach { l -> found += Finding("load:$l", Kind.LOADER, l, "loadLibrary(\"$l\")", 70) }
+                    val (cls, libs) = Dex.inspect(tmp, r.dex, r.loaders)
+                    cls.forEach { d -> found += Finding("dex:$d", Kind.DEX, d, "anti-cheat class", 60) }
+                    libs.forEach { l -> found += Finding("load:$l", Kind.LOADER, l, "loadLibrary(\"$l\")", 70) }
                 } finally { tmp.delete() }
             }
         }
