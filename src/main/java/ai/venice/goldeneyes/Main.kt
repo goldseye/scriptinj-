@@ -506,7 +506,7 @@ object SignV2 {
         val sig = Signature.getInstance("SHA256withRSA").apply { initSign(key); update(signed) }.sign()
         val signer = Der.seq(signed,
             Der.seq(Der.seq(Der.int(BigInteger.valueOf(ALG.toLong())), Der.octet(sig))),
-            Der.seq(Der.seq(Der.oid("1.2.840.113549.1.1.1"), Der.nul()), Der.bits(spki))
+            Der.octet(spki)
         )
         val value = B().also { it.l32(signer.size); it.write(signer) }.toByteArray()
         val inner = B()
