@@ -6,8 +6,9 @@
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.hardware.vr.headtracking" android:required="false" />
     <application
-        android:label="GoldenEyes"
+        android:label="GoldenEyes Anti Cheat Remover"
         android:icon="@drawable/icon"
+        android:largeHeap="true"
         android:extractNativeLibs="true"
         android:resizeableActivity="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
