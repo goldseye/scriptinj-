@@ -39,6 +39,7 @@ import org.jf.dexlib2.DexFileFactory
 import org.jf.dexlib2.Opcode
 import org.jf.dexlib2.Opcodes
 import org.jf.dexlib2.dexbacked.DexBackedDexFile
+import org.jf.dexlib2.dexbacked.DexBuffer
 import org.jf.dexlib2.iface.DexFile
 import org.jf.dexlib2.iface.Method
 import org.jf.dexlib2.iface.MethodImplementation
@@ -264,7 +265,7 @@ object Dex {
         try {
             val ch = raf.channel
             val map = ch.map(FileChannel.MapMode.READ_ONLY, 0, ch.size())
-            return DexBackedDexFile(Opcodes.getDefault(), map)
+            return DexBackedDexFile(Opcodes.getDefault(), DexBuffer(map))
         } finally { raf.close() }
     }
 
