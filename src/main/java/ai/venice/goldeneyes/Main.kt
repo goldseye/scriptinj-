@@ -1,10 +1,10 @@
 package ai.venice.goldeneyes
 
-import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
@@ -32,7 +32,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jf.dexlib2.DexFileFactory
 import org.jf.dexlib2.Opcode
@@ -95,7 +94,7 @@ data class App(val packageName: String, val label: String, val apkPath: String)
 enum class Kind { LIB, DEX, MANIFEST, ASSET, LOADER }
 data class Finding(val id: String, val kind: Kind, val entry: String, val note: String, val severity: Int) { var enabled = true }
 data class Report(val app: App, val findings: MutableList<Finding>)
-data class Options(val forceAuth: Boolean, val menuSo: File?, val source: File?)
+data class Options(val forceAuth: Boolean, val menuSo: File?)
 
 enum class Stage(val label: String) {
     PREPARE("preparing"), BACKUP("backing up"), LIBS("removing libs"), DEX("patching code"),
@@ -134,6 +133,20 @@ val YEEPS = Rule(
 
 fun rule(app: App): Rule =
     listOf(YEEPS).firstOrNull { app.packageName in it.pkgs || it.labels.any { l -> l.containsMatchIn(app.label) } } ?: GENERIC
+
+// ---------------- installed apps ----------------
+fun installedApps(ctx: Context): List<App> {
+    val pm = ctx.packageManager
+    val out = mutableListOf<App>()
+    pm.getInstalledApplications(PackageManager.GET_META_DATA).forEach { info ->
+        if (info.packageName == ctx.packageName) return@forEach
+        val dir = info.sourceDir ?: return@forEach
+        if (!File(dir).exists()) return@forEach
+        val label = runCatching { pm.getApplicationLabel(info).toString() }.getOrDefault(info.packageName)
+        out += App(info.packageName, label, dir)
+    }
+    return out.sortedBy { it.label.lowercase() }
+}
 
 // ---------------- axml ----------------
 object Axml {
@@ -276,8 +289,9 @@ object Dex {
             c.methods.forEach { m ->
                 var pending: String? = null
                 m.implementation?.instructions?.forEach { i ->
-                    if (i.opcode == Opcode.CONST_STRING) pending = (i as? ReferenceInstruction)?.reference?.let { (it as? StringReference)?.string }
-                    else if (i.opcode == Opcode.INVOKE_STATIC || i.opcode == Opcode.INVOKE_STATIC_RANGE) {
+                    if (i.opcode == Opcode.CONST_STRING) {
+                        pending = (i as? ReferenceInstruction)?.reference?.let { (it as? StringReference)?.string }
+                    } else if (i.opcode == Opcode.INVOKE_STATIC || i.opcode == Opcode.INVOKE_STATIC_RANGE) {
                         val r = (i as? ReferenceInstruction)?.reference as? MethodReference
                         if (r != null && r.definingClass == "Ljava/lang/System;" && r.name == "loadLibrary") pending?.let { out += it }
                         pending = null
@@ -740,11 +754,9 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
         emit(Progress(Stage.PREPARE, 0.02f))
         val src = File(work, "base.apk")
         val read = withContext(Dispatchers.IO) {
-            runCatching {
-                if (o.source != null) o.source.copyTo(src, true) else File(r.app.apkPath).copyTo(src, true)
-            }.isSuccess
+            runCatching { File(r.app.apkPath).copyTo(src, true) }.isSuccess
         }
-        require(read && src.length() > 0) { "could not read the apk — go back and tap pick apk" }
+        require(read && src.length() > 0) { "could not read the apk — pick it with pick apk instead" }
 
         emit(Progress(Stage.BACKUP, 0.08f))
         src.copyTo(File(File(ctx.filesDir, "backups").apply { mkdirs() }, "${r.app.packageName}.apk"), true)
@@ -872,140 +884,260 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+// ---------------- ui ----------------
 @Composable
 private fun Theme(c: @Composable () -> Unit) {
     MaterialTheme(colorScheme = darkColorScheme(primary = Gold, background = Grey900, surface = Grey850)) { c() }
 }
 
-sealed interface S {
-    data object Home : S
-    data object Ready : S
-    data class Show(val r: Report) : S
-    data object Go : S
-    data object Logs : S
-    data object Backups : S
+sealed interface Screen {
+    data object Home : Screen
+    data object Apps : Screen
+    data object Busy : Screen
+    data class Found(val rep: Report) : Screen
+    data object Options : Screen
+    data object Run : Screen
+    data object Logs : Screen
+    data object Backups : Screen
 }
 
 @Composable
 private fun Root() {
     val ctx = LocalContext.current
-    var s by remember { mutableStateOf<S>(S.Home) }
+    var screen by remember { mutableStateOf<Screen>(Screen.Home) }
+    var apps by remember { mutableStateOf<List<App>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
     var report by remember { mutableStateOf<Report?>(null) }
-    var picked by remember { mutableStateOf<File?>(null) }
+    var menuSo by remember { mutableStateOf<File?>(null) }
     var force by remember { mutableStateOf(true) }
+    var pickedUri by remember { mutableStateOf<Uri?>(null) }
+    var soUri by remember { mutableStateOf<Uri?>(null) }
+    var target by remember { mutableStateOf<App?>(null) }
+    var running by remember { mutableStateOf(false) }
     var prog by remember { mutableStateOf<Progress?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val f = File(ctx.cacheDir, "picked.apk")
-            withContext(Dispatchers.IO) {
-                ctx.contentResolver.openInputStream(uri)?.use { i -> f.outputStream().use { o -> i.copyTo(o) } }
-            }
-            picked = f
-            s = S.Ready
+    val pickApk = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { pickedUri = it }
+    val pickSo = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { soUri = it }
+
+    LaunchedEffect(Unit) {
+        loading = true
+        apps = withContext(Dispatchers.IO) { runCatching { installedApps(ctx) }.getOrDefault(emptyList()) }
+        loading = false
+    }
+
+    LaunchedEffect(pickedUri) {
+        val u = pickedUri ?: return@LaunchedEffect
+        pickedUri = null
+        val f = withContext(Dispatchers.IO) {
+            runCatching {
+                File(ctx.cacheDir, "picked.apk").also { dst ->
+                    ctx.contentResolver.openInputStream(u)?.use { i -> dst.outputStream().use { o -> i.copyTo(o) } }
+                }
+            }.getOrNull()
+        }
+        if (f == null || f.length() == 0L) { err = "could not open that file"; return@LaunchedEffect }
+        target = App("picked", f.name, f.absolutePath)
+        screen = Screen.Busy
+    }
+
+    LaunchedEffect(soUri) {
+        val u = soUri ?: return@LaunchedEffect
+        soUri = null
+        val f = withContext(Dispatchers.IO) {
+            runCatching {
+                File(ctx.cacheDir, "menu.so").also { dst ->
+                    ctx.contentResolver.openInputStream(u)?.use { i -> dst.outputStream().use { o -> i.copyTo(o) } }
+                }
+            }.getOrNull()
+        }
+        if (f != null && f.length() > 0) menuSo = f
+    }
+
+    LaunchedEffect(target) {
+        val a = target ?: return@LaunchedEffect
+        err = null
+        screen = Screen.Busy
+        val res = withContext(Dispatchers.IO) { runCatching { scan(a, rule(a)) } }
+        target = null
+        val r = res.getOrNull()
+        if (r == null) {
+            err = "could not read that app — use pick apk instead"
+            screen = Screen.Home
+        } else {
+            report = r
+            screen = Screen.Found(r)
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Grey900).padding(18.dp)) {
-        Text("GOLDENEYES", color = Gold, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-        Text("anti-cheat remover", color = Muted, fontSize = 11.sp)
-        Spacer(Modifier.height(14.dp))
+    LaunchedEffect(running) {
+        if (!running) return@LaunchedEffect
+        val r = report ?: return@LaunchedEffect
+        try {
+            pipeline(ctx, r, Options(force, menuSo)).collect { prog = it }
+        } catch (t: Throwable) {
+            err = t.message
+        }
+    }
 
-        when (val cur = s) {
-            S.Home -> {
-                GoldBtn("pick apk") { picker.launch(arrayOf("application/vnd.android.package-archive", "*/*")) }
-                Spacer(Modifier.height(8.dp))
-                GoldBtn("logs") { s = S.Logs }
-                Spacer(Modifier.height(8.dp))
-                GoldBtn("backups") { s = S.Backups }
+    Column(Modifier.fillMaxSize().background(Grey900).padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("GOLDENEYES", color = Gold, fontWeight = FontWeight.Bold, fontSize = 19.sp)
+            Spacer(Modifier.weight(1f))
+            if (screen != Screen.Home) GoldBtn("home", fill = false) { screen = Screen.Home }
+        }
+        Text("anti-cheat remover", color = Muted, fontSize = 10.sp)
+        Spacer(Modifier.height(12.dp))
+
+        when (val cur = screen) {
+            Screen.Home -> {
+                err?.let { Text(it, color = Color(0xFFFF8888), fontSize = 11.sp); Spacer(Modifier.height(8.dp)) }
+                GoldBtn("installed apps") { screen = Screen.Apps }
+                Spacer(Modifier.height(7.dp))
+                GoldBtn("pick apk file") { pickApk.launch(arrayOf("application/vnd.android.package-archive", "*/*")) }
+                Spacer(Modifier.height(7.dp))
+                GoldBtn("logs") { screen = Screen.Logs }
+                Spacer(Modifier.height(7.dp))
+                GoldBtn("backups") { screen = Screen.Backups }
             }
 
-            S.Ready -> {
-                Text(picked?.name ?: "picked", color = Ink, fontSize = 12.sp)
-                Spacer(Modifier.height(10.dp))
-                GoldBtn("scan now") {
-                    val f = picked
-                    if (f != null) scope.launch {
-                        val app = App("picked", f.name, f.absolutePath)
-                        val r = withContext(Dispatchers.IO) { scan(app, rule(app)) }
-                        report = r
-                        s = S.Show(r)
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                GoldBtn("pick another") { picker.launch(arrayOf("application/vnd.android.package-archive", "*/*")) }
-            }
-
-            is S.Show -> {
+            Screen.Apps -> {
+                if (loading) Text("reading installed apps…", color = Muted, fontSize = 11.sp)
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                    Text("${cur.r.findings.size} findings", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(8.dp))
-                    cur.r.findings.forEach { f ->
+                    apps.forEach { a ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(a.label, color = Ink, fontSize = 12.sp)
+                                Text(a.packageName, color = Muted, fontSize = 9.sp)
+                            }
+                            GoldBtn("scan", fill = false) {
+                                err = null
+                                target = a
+                            }
+                        }
+                    }
+                    if (!loading && apps.isEmpty()) Text("none readable — use pick apk", color = Muted, fontSize = 11.sp)
+                }
+                Spacer(Modifier.height(7.dp))
+                GoldBtn("pick apk instead") { pickApk.launch(arrayOf("application/vnd.android.package-archive", "*/*")) }
+            }
+
+            Screen.Busy -> {
+                Text("scanning…", color = Gold, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                LinearProgressIndicator(Modifier.fillMaxWidth(), color = Gold)
+            }
+
+            is Screen.Found -> {
+                Text("${cur.rep.app.label}", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text("${cur.rep.findings.size} findings", color = Muted, fontSize = 10.sp)
+                Spacer(Modifier.height(8.dp))
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                    if (cur.rep.findings.isEmpty()) Text("nothing matched", color = Muted, fontSize = 11.sp)
+                    cur.rep.findings.forEach { f ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(f.enabled, onCheckedChange = { f.enabled = it }, colors = CheckboxDefaults.colors(checkedColor = Gold))
+                            Checkbox(
+                                f.enabled,
+                                onCheckedChange = { f.enabled = it },
+                                colors = CheckboxDefaults.colors(checkedColor = Gold, uncheckedColor = Grey700)
+                            )
                             Column {
-                                Text(f.entry, color = Ink, fontSize = 11.sp)
-                                Text("${f.kind} · ${f.note}", color = Muted, fontSize = 10.sp)
+                                Text(f.entry, color = Ink, fontSize = 10.sp)
+                                Text("${f.kind} · ${f.note}", color = Muted, fontSize = 9.sp)
                             }
                         }
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(force, onCheckedChange = { force = it }, colors = CheckboxDefaults.colors(checkedColor = Gold))
-                    Text("force auth + ban patch", color = Ink, fontSize = 11.sp)
-                }
-                GoldBtn("patch") { s = S.Go }
+                Spacer(Modifier.height(8.dp))
+                GoldBtn("continue") { screen = Screen.Options }
             }
 
-            S.Go -> {
-                val p = prog
-                if (p == null) {
-                    val r = report
-                    if (r != null) LaunchedEffect(Unit) {
-                        try {
-                            pipeline(ctx, r, Options(force, null, picked)).collect { prog = it }
-                        } catch (t: Throwable) { err = t.message }
+            Screen.Options -> {
+                Panel {
+                    Text("options", color = Gold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            force,
+                            onCheckedChange = { force = it },
+                            colors = CheckboxDefaults.colors(checkedColor = Gold, uncheckedColor = Grey700)
+                        )
+                        Column {
+                            Text("force auth", color = Ink, fontSize = 11.sp)
+                            Text("device spoof + ban patch", color = Muted, fontSize = 9.sp)
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    GoldBtn(if (menuSo == null) "pick menu .so" else "menu: ${menuSo?.name}") {
+                        pickSo.launch(arrayOf("*/*"))
                     }
                 }
+                Spacer(Modifier.height(10.dp))
+                GoldBtn("start patch") {
+                    err = null
+                    prog = null
+                    running = true
+                    screen = Screen.Run
+                }
+            }
+
+            Screen.Run -> {
+                val p = prog
                 Text(p?.stage?.label ?: "starting", color = Gold, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(8.dp))
                 LinearProgressIndicator(progress = { p?.fraction ?: 0f }, modifier = Modifier.fillMaxWidth(), color = Gold)
                 Spacer(Modifier.height(10.dp))
                 Text(p?.note.orEmpty(), color = Muted, fontSize = 10.sp)
-                err?.let { Text(it, color = Color(0xFFFF8888), fontSize = 11.sp) }
+                err?.let { Spacer(Modifier.height(8.dp)); Text(it, color = Color(0xFFFF8888), fontSize = 11.sp) }
                 Spacer(Modifier.height(12.dp))
                 if (p?.stage == Stage.DONE) {
-                    GoldBtn("done") { prog = null; err = null; s = S.Home }
+                    GoldBtn("done") {
+                        running = false
+                        prog = null
+                        err = null
+                        screen = Screen.Home
+                    }
                 }
             }
 
-            S.Logs -> {
+            Screen.Logs -> {
                 val lines by Log.lines.collectAsState()
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                     Text(lines.joinToString("\n"), color = Ink, fontSize = 9.sp)
                 }
-                GoldBtn("back") { s = S.Home }
+                Spacer(Modifier.height(7.dp))
+                GoldBtn("clear") { Log.clear() }
             }
 
-            S.Backups -> {
+            Screen.Backups -> {
                 val files = File(ctx.filesDir, "backups").listFiles()?.toList().orEmpty()
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                     if (files.isEmpty()) Text("none", color = Muted, fontSize = 11.sp)
-                    files.forEach { Text("${it.name} · ${it.length() / 1024}kb", color = Ink, fontSize = 11.sp) }
+                    files.forEach {
+                        Text("${it.name} · ${it.length() / 1024} kb", color = Ink, fontSize = 11.sp)
+                        Spacer(Modifier.height(4.dp))
+                    }
                 }
-                GoldBtn("back") { s = S.Home }
             }
         }
     }
 }
 
 @Composable
-private fun GoldBtn(t: String, onClick: () -> Unit) {
-    Button(onClick, shape = RoundedCornerShape(9.dp),
+private fun Panel(c: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().background(Grey850, RoundedCornerShape(12.dp)).padding(14.dp), content = c)
+}
+
+@Composable
+private fun GoldBtn(t: String, fill: Boolean = true, onClick: () -> Unit) {
+    Button(
+        onClick,
+        shape = RoundedCornerShape(9.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Grey900),
-        modifier = Modifier.fillMaxWidth()
-    ) { Text(t, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
+        modifier = if (fill) Modifier.fillMaxWidth() else Modifier
+    ) { Text(t, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
 }
