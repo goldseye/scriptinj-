@@ -458,14 +458,6 @@ object SignV2 {
         fun l64(v: Long) = write(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(v).array())
     }
 
-    private fun chunk(buf: ByteArray, off: Int, len: Int): ByteArray {
-        val h = B()
-        h.write(0xA5)
-        h.l32(len)
-        h.write(buf, off, len)
-        return MessageDigest.getInstance("SHA-256").digest(h.toByteArray())
-    }
-
     fun sign(apk: File, key: RSAPrivateKey, cert: ByteArray, spki: ByteArray) {
         val raf = RandomAccessFile(apk, "rw")
         val len = raf.length().toInt()
@@ -480,43 +472,48 @@ object SignV2 {
         val cdSize = ByteBuffer.wrap(eocd).order(ByteOrder.LITTLE_ENDIAN).getInt(12)
         val cdOff = ByteBuffer.wrap(eocd).order(ByteOrder.LITTLE_ENDIAN).getInt(16)
 
-        val md = MessageDigest.getInstance("SHA-256")
+        val chunks = mutableListOf<ByteArray>()
 
-        fun range(off: Int, size: Int) {
-            val n = (size + CH - 1) / CH
-            val top = B()
-            top.write(0x5A)
-            top.l32(n)
+        fun chunk(buf: ByteArray, off: Int, n: Int) {
+            val h = B()
+            h.write(0xA5)
+            h.l32(n)
+            h.write(buf, off, n)
+            chunks += MessageDigest.getInstance("SHA-256").digest(h.toByteArray())
+        }
+
+        fun section(off: Int, size: Int) {
             val buf = ByteArray(CH)
             var done = 0
             raf.seek(off.toLong())
             while (done < size) {
                 val k = minOf(CH, size - done)
                 raf.readFully(buf, 0, k)
-                top.write(chunk(buf, 0, k))
+                chunk(buf, 0, k)
                 done += k
             }
-            md.update(top.toByteArray())
         }
-        range(0, cdOff)
-        range(cdOff, cdSize)
+
+        section(0, cdOff)
+        section(cdOff, cdSize)
 
         val patched = eocd.copyOf()
         ByteBuffer.wrap(patched).order(ByteOrder.LITTLE_ENDIAN).putInt(16, cdOff)
-        val n3 = (patched.size + CH - 1) / CH
-        val t3 = B()
-        t3.write(0x5A)
-        t3.l32(n3)
         var o3 = 0
         while (o3 < patched.size) {
             val k = minOf(CH, patched.size - o3)
-            t3.write(chunk(patched, o3, k))
+            chunk(patched, o3, k)
             o3 += k
         }
-        md.update(t3.toByteArray())
+
+        val top = B()
+        top.write(0x5A)
+        top.l32(chunks.size)
+        for (c in chunks) top.write(c)
+        val contentDigest = MessageDigest.getInstance("SHA-256").digest(top.toByteArray())
 
         val signed = Der.seq(
-            Der.seq(Der.seq(Der.int(BigInteger.valueOf(ALG.toLong())), Der.octet(md.digest()))),
+            Der.seq(Der.seq(Der.int(BigInteger.valueOf(ALG.toLong())), Der.octet(contentDigest))),
             Der.seq(Der.octet(cert)), Der.seq()
         )
         val sig = Signature.getInstance("SHA256withRSA").apply { initSign(key); update(signed) }.sign()
@@ -764,315 +761,4 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
 
         emit(Progress(Stage.SIGN, 0.78f))
         val out = File(work, "out.apk")
-        val (k, c, s) = Signer(ctx).id()
-        SignV2.sign(out, k, c, s)
-
-        val final = File(File(ctx.filesDir, "patched").apply { mkdirs() }, "${r.app.packageName}.apk")
-        out.copyTo(final, true)
-
-        emit(Progress(Stage.SAVE, 0.88f))
-        val saved = withContext(Dispatchers.IO) {
-            saveDownloads(ctx, final, "${r.app.label.replace(" ", "")}-goldeneyes.apk")
-        }
-        emit(Progress(Stage.SAVE, 0.90f, if (saved != null) "saved to Downloads" else "could not reach Downloads"))
-
-        emit(Progress(Stage.INSTALL, 0.94f))
-        withContext(Dispatchers.IO) {
-            runCatching {
-                ctx.startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:${r.app.packageName}"))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }
-            delay(3000)
-            runCatching {
-                val uri = FileProvider.getUriForFile(ctx, "ai.venice.goldeneyes.files", final)
-                ctx.startActivity(Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                })
-            }
-        }
-        emit(Progress(Stage.DONE, 1f, if (saved != null) "apk is in Downloads" else "apk saved internally"))
-    } catch (t: Throwable) {
-        Log.d("run", t.message ?: "failed")
-        throw t
-    } finally { work.deleteRecursively() }
-}.flowOn(Dispatchers.IO)
-
-private sealed interface S {
-    data object Home : S
-    data object Apps : S
-    data class Rev(val r: Report, val src: File?) : S
-    data class Go(val r: Report, val o: Options) : S
-    data object Logs : S
-}
-
-class MainActivity : ComponentActivity() {
-    override fun onCreate(b: Bundle?) {
-        super.onCreate(b)
-        val crash = File(getExternalFilesDir(null), "crash.txt")
-        Thread.setDefaultUncaughtExceptionHandler { _, e ->
-            runCatching { crash.writeText(android.util.Log.getStackTraceString(e)) }
-            android.os.Process.killProcess(android.os.Process.myPid())
-        }
-        if (crash.exists()) { show(crash.readText()); return }
-        try {
-            setContent {
-                MaterialTheme(colorScheme = darkColorScheme(
-                    primary = Gold, onPrimary = Grey900, background = Grey900, onBackground = Ink,
-                    surface = Grey850, onSurface = Ink, surfaceVariant = Grey800, outline = Grey700
-                )) {
-                    var s by remember { mutableStateOf<S>(S.Home) }
-                    Surface(Modifier.fillMaxSize(), color = Grey900) {
-                        Box(Modifier.fillMaxSize().padding(20.dp), Alignment.TopCenter) {
-                            Column(Modifier.widthIn(max = 900.dp).fillMaxHeight()) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("GOLDENEYES", color = Gold, fontWeight = FontWeight.Black, fontSize = 20.sp, letterSpacing = 4.sp)
-                                    Spacer(Modifier.weight(1f))
-                                    if (s != S.Home) TextButton({ s = S.Home }) { Text("home", color = Gold, fontSize = 12.sp) }
-                                }
-                                HorizontalDivider(color = Grey700)
-                                Spacer(Modifier.height(14.dp))
-                                when (val x = s) {
-                                    S.Home -> Home({ s = S.Apps }, { s = S.Logs })
-                                    S.Apps -> Apps { s = S.Rev(it, null) }
-                                    is S.Rev -> Rev(x.r) { s = S.Go(x.r, it) }
-                                    is S.Go -> Go(x.r, x.o) { s = S.Home }
-                                    S.Logs -> Logs { s = S.Home }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } catch (t: Throwable) {
-            show(android.util.Log.getStackTraceString(t))
-        }
-    }
-
-    private fun show(s: String) {
-        val box = android.widget.LinearLayout(this)
-        box.orientation = android.widget.LinearLayout.VERTICAL
-        box.setBackgroundColor(0xFF141414.toInt())
-        val scroll = android.widget.ScrollView(this)
-        scroll.addView(android.widget.TextView(this).apply {
-            text = s
-            setTextColor(0xFFFF8888.toInt())
-            textSize = 9f
-            setPadding(32, 32, 32, 32)
-        })
-        box.addView(scroll, android.widget.LinearLayout.LayoutParams(-1, 0, 1f))
-        box.addView(android.widget.Button(this).apply {
-            text = "copy"
-            setOnClickListener {
-                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                cm.setPrimaryClip(android.content.ClipData.newPlainText("crash", s))
-            }
-        })
-        box.addView(android.widget.Button(this).apply {
-            text = "clear and retry"
-            setOnClickListener {
-                File(getExternalFilesDir(null), "crash.txt").delete()
-                recreate()
-            }
-        })
-        setContentView(box)
-    }
-}
-
-@Composable
-private fun Panel(c: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().background(Grey850, RoundedCornerShape(12.dp)).padding(16.dp), content = c)
-}
-
-@Composable
-private fun GoldBtn(t: String, enabled: Boolean = true, onClick: () -> Unit) {
-    Button(onClick, enabled = enabled, shape = RoundedCornerShape(9.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = Gold, contentColor = Grey900, disabledContainerColor = Grey700)
-    ) { Text(t, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
-}
-
-@Composable
-private fun Line(a: String, b: String, right: @Composable () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(a, color = Ink, fontSize = 14.sp)
-            Text(b, color = Muted, fontSize = 11.sp)
-        }
-        right()
-    }
-}
-
-@Composable
-private fun Home(apps: () -> Unit, logs: () -> Unit) {
-    Panel {
-        Text("GoldenEyes Anti Cheat Remover", color = Gold, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-        Text("strips anti-cheat, injects your menu, saves the apk to Downloads", color = Muted, fontSize = 11.sp)
-        Spacer(Modifier.height(14.dp))
-        GoldBtn("select app") { apps() }
-        Spacer(Modifier.height(8.dp))
-        OutlinedButton(logs) { Text("log", color = Gold, fontSize = 12.sp) }
-    }
-}
-
-@Composable
-private fun Apps(go: (Report) -> Unit) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var list by remember { mutableStateOf<List<App>>(emptyList()) }
-    var filter by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var note by remember { mutableStateOf("") }
-
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            busy = true
-            try {
-                val f = File(ctx.cacheDir, "picked.apk")
-                withContext(Dispatchers.IO) {
-                    ctx.contentResolver.openInputStream(uri)?.use { i -> f.outputStream().use { o -> i.copyTo(o, 1 shl 16) } }
-                }
-                val info = withContext(Dispatchers.IO) { ctx.packageManager.getPackageArchiveInfo(f.absolutePath, 0) }
-                    ?: run { note = "not an apk"; return@launch }
-                info.applicationInfo?.sourceDir = f.absolutePath
-                val a = App(
-                    info.packageName,
-                    runCatching { ctx.packageManager.getApplicationLabel(info.applicationInfo).toString() }.getOrDefault(info.packageName),
-                    f.absolutePath
-                )
-                go(withContext(Dispatchers.IO) { Scanner.scan(a, f) })
-            } finally { busy = false }
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        list = withContext(Dispatchers.IO) {
-            val pm = ctx.packageManager
-            pm.getInstalledApplications(0)
-                .filter { it.flags and ApplicationInfo.FLAG_SYSTEM == 0 }
-                .mapNotNull { i -> i.sourceDir?.let { App(i.packageName, runCatching { pm.getApplicationLabel(i).toString() }.getOrDefault(i.packageName), it) } }
-                .sortedBy { it.label.lowercase() }
-        }
-    }
-
-    Panel {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(filter, { filter = it }, label = { Text("find a game") }, modifier = Modifier.weight(1f))
-            Spacer(Modifier.width(8.dp))
-            OutlinedButton({ picker.launch(arrayOf("*/*")) }) { Text("pick apk", color = Gold, fontSize = 12.sp) }
-        }
-        if (note.isNotBlank()) Text(note, color = Muted, fontSize = 11.sp)
-        LazyColumn(Modifier.weight(1f, fill = false)) {
-            items(list.filter { filter.isBlank() || it.label.contains(filter, true) || it.packageName.contains(filter, true) }) { a ->
-                Line(a.label, a.packageName, {
-                    TextButton(
-                        onClick = {
-                            scope.launch {
-                                busy = true
-                                try {
-                                    val tmp = File(ctx.cacheDir, "scan.apk")
-                                    val ok = withContext(Dispatchers.IO) {
-                                        runCatching {
-                                            File(a.apkPath).inputStream().use { i -> tmp.outputStream().use { o -> i.copyTo(o, 1 shl 16) } }
-                                        }.isSuccess
-                                    }
-                                    if (!ok) { note = "tap pick apk instead"; return@launch }
-                                    go(withContext(Dispatchers.IO) { Scanner.scan(a, tmp) })
-                                } finally { busy = false }
-                            }
-                        },
-                        enabled = !busy
-                    ) { Text("scan", color = Gold) }
-                })
-                HorizontalDivider(color = Grey800)
-            }
-        }
-    }
-}
-
-@Composable
-private fun Rev(r: Report, next: (Options) -> Unit) {
-    val ctx = LocalContext.current
-    var force by remember { mutableStateOf(true) }
-    var menu by remember { mutableStateOf<File?>(null) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri ?: return@rememberLauncherForActivityResult
-        val f = File(ctx.cacheDir, "menu.so")
-        ctx.contentResolver.openInputStream(uri)?.use { i -> f.outputStream().use { o -> i.copyTo(o, 1 shl 16) } }
-        menu = f
-    }
-    Panel {
-        Text(r.app.label, color = Gold, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-        Text("${r.findings.size} things found", color = Muted, fontSize = 11.sp)
-        LazyColumn(Modifier.weight(1f, fill = false)) {
-            items(r.findings) { f ->
-                Line(f.entry.substringAfterLast('/'), f.kind.name.lowercase(), {
-                    Switch(f.enabled, { on -> f.enabled = on },
-                        colors = SwitchDefaults.colors(checkedTrackColor = Gold, checkedThumbColor = Grey900))
-                })
-                HorizontalDivider(color = Grey800)
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Line("force auth", "get past bans", {
-            Switch(force, { force = it }, colors = SwitchDefaults.colors(checkedTrackColor = Gold, checkedThumbColor = Grey900))
-        })
-        Spacer(Modifier.height(8.dp))
-        Row {
-            OutlinedButton({ picker.launch(arrayOf("*/*")) }) {
-                Text(if (menu == null) "menu .so (optional)" else "menu added", color = Gold, fontSize = 12.sp)
-            }
-            Spacer(Modifier.width(8.dp))
-            GoldBtn("patch") {
-                next(Options(force, menu, r.app.apkPath.takeIf { it.contains("cache") }?.let { File(it) }))
-            }
-        }
-    }
-}
-
-@Composable
-private fun Go(r: Report, o: Options, done: () -> Unit) {
-    val ctx = LocalContext.current
-    var p by remember { mutableStateOf(Progress(Stage.PREPARE, 0f)) }
-    var err by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
-        try { pipeline(ctx, r, o).collect { p = it } } catch (t: Throwable) { err = t.message }
-    }
-    Panel {
-        Text(p.stage.label, color = Gold, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
-        LinearProgressIndicator({ p.fraction }, Modifier.fillMaxWidth(), color = Gold, trackColor = Grey700)
-        if (p.note.isNotBlank()) Text(p.note, color = Muted, fontSize = 11.sp)
-        err?.let { Text("failed: $it", color = MaterialTheme.colorScheme.error, fontSize = 11.sp) }
-        if (p.stage == Stage.DONE || err != null) {
-            Spacer(Modifier.height(8.dp))
-            Row {
-                OutlinedButton({
-                    runCatching {
-                        ctx.startActivity(Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    }
-                }) { Text("open Downloads", color = Gold, fontSize = 12.sp) }
-                Spacer(Modifier.width(8.dp))
-                GoldBtn("home") { done() }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Logs(back: () -> Unit) {
-    val lines by Log.lines.collectAsStateWithLifecycle()
-    Panel {
-        Text("Log", color = Gold, fontWeight = FontWeight.Bold)
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-            lines.takeLast(300).forEach { Text(it, color = Muted, fontSize = 10.sp) }
-        }
-        Spacer(Modifier.height(8.dp))
-        Row {
-            OutlinedButton({ Log.clear() }) { Text("clear", color = Gold, fontSize = 12.sp) }
-            Spacer(Modifier.width(8.dp))
-            GoldBtn("back") { back() }
-        }
-    }
-}
+        val (k
