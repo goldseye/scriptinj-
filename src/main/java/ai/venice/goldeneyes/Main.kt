@@ -458,6 +458,14 @@ object SignV2 {
         fun l64(v: Long) = write(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(v).array())
     }
 
+    private fun chunk(buf: ByteArray, off: Int, len: Int): ByteArray {
+        val h = B()
+        h.write(0xA5)
+        h.l32(len)
+        h.write(buf, off, len)
+        return MessageDigest.getInstance("SHA-256").digest(h.toByteArray())
+    }
+
     fun sign(apk: File, key: RSAPrivateKey, cert: ByteArray, spki: ByteArray) {
         val raf = RandomAccessFile(apk, "rw")
         val len = raf.length().toInt()
@@ -473,28 +481,36 @@ object SignV2 {
         val cdOff = ByteBuffer.wrap(eocd).order(ByteOrder.LITTLE_ENDIAN).getInt(16)
 
         val md = MessageDigest.getInstance("SHA-256")
+
         fun range(off: Int, size: Int) {
             val n = (size + CH - 1) / CH
-            val top = B(); top.write(0x5A); top.l32(n)
-            val buf = ByteArray(CH); var done = 0
+            val top = B()
+            top.write(0x5A)
+            top.l32(n)
+            val buf = ByteArray(CH)
+            var done = 0
             raf.seek(off.toLong())
             while (done < size) {
                 val k = minOf(CH, size - done)
                 raf.readFully(buf, 0, k)
-                top.write(0xA5); top.l32(k); top.write(MessageDigest.getInstance("SHA-256").digest(buf.copyOf(k)))
+                top.write(chunk(buf, 0, k))
                 done += k
             }
             md.update(top.toByteArray())
         }
-        range(0, cdOff); range(cdOff, cdSize)
+        range(0, cdOff)
+        range(cdOff, cdSize)
+
         val patched = eocd.copyOf()
         ByteBuffer.wrap(patched).order(ByteOrder.LITTLE_ENDIAN).putInt(16, cdOff)
         val n3 = (patched.size + CH - 1) / CH
-        val t3 = B(); t3.write(0x5A); t3.l32(n3)
+        val t3 = B()
+        t3.write(0x5A)
+        t3.l32(n3)
         var o3 = 0
         while (o3 < patched.size) {
             val k = minOf(CH, patched.size - o3)
-            t3.write(0xA5); t3.l32(k); t3.write(MessageDigest.getInstance("SHA-256").digest(patched.copyOfRange(o3, o3 + k)))
+            t3.write(chunk(patched, o3, k))
             o3 += k
         }
         md.update(t3.toByteArray())
