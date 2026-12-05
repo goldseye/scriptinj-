@@ -324,14 +324,12 @@ object Dex {
         val loaderReplacement: String? = null
     ) { var hits = 0 }
 
-    // registers_size must be >= ins_size, wide params count twice
     private fun insSize(m: Method): Int {
         var n = if (AccessFlags.STATIC.isSet(m.accessFlags)) 0 else 1
         m.parameterTypes.forEach { n += if (it == "J" || it == "D") 2 else 1 }
         return n
     }
 
-    // what a check should answer to mean "all good"
     private fun verdict(name: String, ret: String): String? {
         if (ret == "V") return null
         if (ret == "Z") {
@@ -432,7 +430,7 @@ object Dex {
     }
 }
 
-// ---------------- der ----------------
+// ---------------- der (certificate only) ----------------
 object Der {
     private fun wrap(tag: Int, body: ByteArray): ByteArray {
         val o = ByteArrayOutputStream()
@@ -451,7 +449,6 @@ object Der {
     fun seq(vararg p: ByteArray) = wrap(0x30, p.fold(ByteArray(0)) { a, b -> a + b })
     fun set(vararg p: ByteArray) = wrap(0x31, p.fold(ByteArray(0)) { a, b -> a + b })
     fun int(v: BigInteger) = wrap(0x02, v.toByteArray())
-    fun octet(v: ByteArray) = wrap(0x04, v)
     fun bits(v: ByteArray) = wrap(0x03, byteArrayOf(0) + v)
     fun utf8(v: String) = wrap(0x0C, v.toByteArray())
     fun time(v: String) = wrap(0x18, v.toByteArray())
@@ -515,7 +512,10 @@ object SignV2 {
     private class B : ByteArrayOutputStream() {
         fun l32(v: Int) = write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(v).array())
         fun l64(v: Long) = write(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(v).array())
+        fun lp(b: ByteArray) { l32(b.size); write(b) }
     }
+
+    private fun lp(b: ByteArray): ByteArray = B().also { it.lp(b) }.toByteArray()
 
     private fun chunkDigest(buf: ByteArray, off: Int, len: Int): ByteArray {
         val md = MessageDigest.getInstance("SHA-256")
@@ -582,16 +582,22 @@ object SignV2 {
         digests.forEach { md.update(it) }
         val contentDigest = md.digest()
 
-        val signed = Der.seq(
-            Der.seq(Der.seq(Der.int(BigInteger.valueOf(ALG.toLong())), Der.octet(contentDigest))),
-            Der.seq(Der.octet(cert)),
-            Der.seq()
-        )
-        val sig = Signature.getInstance("SHA256withRSA").apply { initSign(key); update(signed) }.sign()
-        val sigs = Der.seq(Der.seq(Der.int(BigInteger.valueOf(ALG.toLong())), Der.octet(sig)))
-        val signer = Der.seq(signed, sigs, Der.octet(spki))
+        // signed data: lp(digests) lp(certificates) lp(attributes)
+        val digestItem = B().also { it.l32(ALG); it.lp(contentDigest) }.toByteArray()
+        val digestsSeq = lp(lp(digestItem))
+        val certsSeq = lp(lp(cert))
+        val attrsSeq = lp(ByteArray(0))
+        val signedData = digestsSeq + certsSeq + attrsSeq
 
-        val value = B().also { it.l32(signer.size); it.write(signer) }.toByteArray()
+        // signer: lp(signedData) lp(signatures) lp(publicKey)
+        val sig = Signature.getInstance("SHA256withRSA").apply { initSign(key); update(signedData) }.sign()
+        val sigItem = B().also { it.l32(ALG); it.lp(sig) }.toByteArray()
+        val sigsSeq = lp(lp(sigItem))
+        val signer = lp(signedData) + sigsSeq + lp(spki)
+
+        // value: lp(sequence of signers)
+        val value = lp(lp(signer))
+
         val inner = B().also { it.l64(value.size.toLong() + 4); it.l32(ID); it.write(value) }.toByteArray()
         val size = inner.size + 8 + 16
         val block = B().also {
@@ -608,6 +614,7 @@ object SignV2 {
         raf.write(newEocd)
         raf.setLength(raf.filePointer)
         raf.close()
+        Log.d("sign", "block ${block.size} bytes")
     }
 }
 
@@ -866,7 +873,6 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
         val out = File(work, "out.apk")
         val (k, c, s) = Signer(ctx).identity()
         SignV2.sign(out, k, c, s)
-        Log.d("sign", "signed ${out.length()} bytes")
 
         val final = File(File(ctx.filesDir, "patched").apply { mkdirs() }, "${r.app.packageName}.apk")
         out.copyTo(final, true)
