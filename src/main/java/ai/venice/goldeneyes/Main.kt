@@ -125,6 +125,16 @@ val GENERIC = Rule(
     listOf(Regex("(?i)(isBanned|getBanned|banned)"))
 )
 
+val GILLA = Rule(
+    emptyList(), listOf(Regex("(?i)gilla")),
+    listOf(Regex("(?i)anti.?cheat"), Regex("(?i)^ac"), Regex("(?i)guard"), Regex("(?i)integrity")),
+    listOf(Regex("(?i)^L.*(AntiCheat|CheatGuard|Integrity|Attestation|License|Ban).*;$")),
+    listOf(Regex("(?i)anti.?cheat"), Regex("(?i)integrity"), Regex("(?i)attestation")),
+    listOf(Regex("(?i)anticheat"), Regex("(?i)integrity"), Regex("(?i)attest"), Regex("(?i)checksum")),
+    setOf("ac", "anticheat", "guard"),
+    listOf(Regex("(?i)(isBanned|getBanned|isValid|checkBan|banned)"))
+)
+
 val YEEPS = Rule(
     listOf("com.trassgames.yeeps", "com.TrassGames.Yeeps"),
     listOf(Regex("(?i)^yeeps")),
@@ -137,7 +147,9 @@ val YEEPS = Rule(
 )
 
 fun rule(app: App): Rule =
-    listOf(YEEPS).firstOrNull { app.packageName in it.pkgs || it.labels.any { l -> l.containsMatchIn(app.label) } } ?: GENERIC
+    listOf(YEEPS, GILLA).firstOrNull {
+        app.packageName in it.pkgs || it.labels.any { l -> l.containsMatchIn(app.label) }
+    } ?: GENERIC
 
 // ---------------- installed apps ----------------
 fun installedApps(ctx: Context): List<App> {
@@ -320,8 +332,7 @@ object Dex {
     class Cfg(
         val classPatterns: List<Regex>,
         val methodPatterns: List<Regex> = emptyList(),
-        val loaders: Set<String> = emptySet(),
-        val loaderReplacement: String? = null
+        val strings: Map<String, String> = emptyMap()
     ) { var hits = 0 }
 
     private fun insSize(m: Method): Int {
@@ -375,27 +386,29 @@ object Dex {
                 return wrap(m, stub(m, v))
             }
         }
-        val rep = cfg.loaderReplacement ?: return null
+        if (cfg.strings.isEmpty()) return null
         var hit = false
         val out = impl.instructions.map { i ->
             val r = (i as? ReferenceInstruction)?.reference
-            if (r is StringReference && r.string in cfg.loaders) {
+            val s = (r as? StringReference)?.string
+            val nv = if (s != null) cfg.strings[s] else null
+            if (nv != null) {
                 hit = true
                 val reg = (i as OneRegisterInstruction).registerA
                 if (i.opcode == Opcode.CONST_STRING_JUMBO)
-                    ImmutableInstruction31c(i.opcode, reg, ImmutableStringReference(rep))
+                    ImmutableInstruction31c(i.opcode, reg, ImmutableStringReference(nv))
                 else
-                    ImmutableInstruction21c(i.opcode, reg, ImmutableStringReference(rep))
+                    ImmutableInstruction21c(i.opcode, reg, ImmutableStringReference(nv))
             } else i
         }.toList()
         if (!hit) return null
         cfg.hits++
-        Log.d("dex", "loader ${m.definingClass}->${m.name}")
+        Log.d("dex", "string ${m.definingClass}->${m.name}")
         return wrap(m, ImmutableMethodImplementation(impl.registerCount, out, null, null))
     }
 
     fun patch(bytes: ByteArray, cfg: Cfg): ByteArray {
-        if (cfg.classPatterns.isEmpty() && cfg.loaderReplacement == null) return bytes
+        if (cfg.classPatterns.isEmpty() && cfg.strings.isEmpty()) return bytes
         return runCatching { rewrite(bytes, cfg) }.getOrElse {
             Log.d("dex", "patch failed: ${it.message}")
             bytes
@@ -429,6 +442,65 @@ object Dex {
         }
     }
 }
+
+// ---------------- signature digests ----------------
+fun digestForms(d: ByteArray): List<String> {
+    val hex = d.joinToString("") { "%02x".format(it) }
+    val b64 = android.util.Base64.encodeToString(d, android.util.Base64.NO_WRAP)
+    return listOf(hex, hex.uppercase(), b64, b64.trimEnd('='))
+}
+
+// SHA-256 of the first certificate in the source APK's v2 block
+fun originalCertDigest(apk: File): ByteArray? = runCatching {
+    RandomAccessFile(apk, "r").use { raf ->
+        val len = raf.length().toInt()
+        val tail = ByteArray(minOf(len, 66000))
+        raf.seek((len - tail.size).toLong()); raf.readFully(tail)
+        var eo = -1
+        for (i in tail.size - 22 downTo 0) {
+            if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4B.toByte() &&
+                tail[i + 2] == 0x05.toByte() && tail[i + 3] == 0x06.toByte()
+            ) { eo = len - tail.size + i; break }
+        }
+        if (eo < 0) return@use null
+        val eocd = ByteArray(22)
+        raf.seek(eo.toLong()); raf.readFully(eocd)
+        val cdOff = ByteBuffer.wrap(eocd).order(ByteOrder.LITTLE_ENDIAN).getInt(16)
+        if (cdOff < 32) return@use null
+        val foot = ByteArray(24)
+        raf.seek((cdOff - 24).toLong()); raf.readFully(foot)
+        if (String(foot, 8, 16) != "APK Sig Block 42") return@use null
+        val blockSize = ByteBuffer.wrap(foot).order(ByteOrder.LITTLE_ENDIAN).getLong(0)
+        val start = (cdOff - 8 - blockSize).toInt()
+        if (start < 0) return@use null
+        var p = start + 8L
+        while (p + 12 <= cdOff - 24) {
+            raf.seek(p)
+            val hdr = ByteArray(12)
+            raf.readFully(hdr)
+            val hb = ByteBuffer.wrap(hdr).order(ByteOrder.LITTLE_ENDIAN)
+            val plen = hb.getLong(0)
+            val id = hb.getInt(8)
+            if (plen < 4) break
+            if (id == 0x7109871a) {
+                val value = ByteArray((plen - 4).toInt())
+                raf.readFully(value)
+                fun i32(at: Int) = ByteBuffer.wrap(value, at, 4).order(ByteOrder.LITTLE_ENDIAN).getInt()
+                var q = 4
+                q += 4
+                q += 4
+                val digestsLen = i32(q); q += 4 + digestsLen
+                val certsLen = i32(q); q += 4
+                if (certsLen < 4) return@use null
+                val certLen = i32(q); q += 4
+                if (certLen <= 0 || q + certLen > value.size) return@use null
+                return@use MessageDigest.getInstance("SHA-256").digest(value.copyOfRange(q, q + certLen))
+            }
+            p += 8 + plen
+        }
+        null
+    }
+}.getOrNull()
 
 // ---------------- der (certificate only) ----------------
 object Der {
@@ -582,20 +654,17 @@ object SignV2 {
         digests.forEach { md.update(it) }
         val contentDigest = md.digest()
 
-        // signed data: lp(digests) lp(certificates) lp(attributes)
         val digestItem = B().also { it.l32(ALG); it.lp(contentDigest) }.toByteArray()
         val digestsSeq = lp(lp(digestItem))
         val certsSeq = lp(lp(cert))
         val attrsSeq = lp(ByteArray(0))
         val signedData = digestsSeq + certsSeq + attrsSeq
 
-        // signer: lp(signedData) lp(signatures) lp(publicKey)
         val sig = Signature.getInstance("SHA256withRSA").apply { initSign(key); update(signedData) }.sign()
         val sigItem = B().also { it.l32(ALG); it.lp(sig) }.toByteArray()
         val sigsSeq = lp(lp(sigItem))
         val signer = lp(signedData) + sigsSeq + lp(spki)
 
-        // value: lp(sequence of signers)
         val value = lp(lp(signer))
 
         val inner = B().also { it.l64(value.size.toLong() + 4); it.l32(ID); it.write(value) }.toByteArray()
@@ -614,7 +683,6 @@ object SignV2 {
         raf.write(newEocd)
         raf.setLength(raf.filePointer)
         raf.close()
-        Log.d("sign", "block ${block.size} bytes")
     }
 }
 
@@ -641,7 +709,7 @@ class ApkBuilder(private val src: File, private val out: File) {
             val crc: Int
             val csize: Int
             val usize: Int
-            val payload: ByteArray
+            var payload: ByteArray? = null
             if (data != null) {
                 payload = if (storeAs(e.name)) data else deflate(data)
                 method = if (storeAs(e.name)) 0 else 8
@@ -653,8 +721,6 @@ class ApkBuilder(private val src: File, private val out: File) {
                 crc = e.crc
                 csize = e.csize
                 usize = e.usize
-                srcRaf.seek(e.dataOff)
-                payload = ByteArray(e.csize).also { srcRaf.readFully(it) }
             }
 
             val nameBytes = e.name.toByteArray(Charsets.UTF_8)
@@ -681,7 +747,7 @@ class ApkBuilder(private val src: File, private val out: File) {
             raf.write(head.array())
             raf.write(nameBytes)
             raf.write(extra)
-            raf.write(payload)
+            if (payload != null) raf.write(payload) else copy(srcRaf, raf, e.dataOff, csize.toLong())
 
             val ch = ByteBuffer.allocate(46).order(ByteOrder.LITTLE_ENDIAN)
             ch.putInt(0x02014b50)
@@ -705,6 +771,18 @@ class ApkBuilder(private val src: File, private val out: File) {
         raf.write(eocd.array())
         raf.close()
         srcRaf.close()
+    }
+
+    private fun copy(src: RandomAccessFile, dst: RandomAccessFile, off: Long, len: Long) {
+        src.seek(off)
+        val buf = ByteArray(64 * 1024)
+        var left = len
+        while (left > 0) {
+            val n = src.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+            if (n <= 0) break
+            dst.write(buf, 0, n)
+            left -= n
+        }
     }
 
     private fun deflate(d: ByteArray): ByteArray {
@@ -822,6 +900,17 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
         emit(Progress(Stage.BACKUP, 0.08f))
         src.copyTo(File(File(ctx.filesDir, "backups").apply { mkdirs() }, "${r.app.packageName}.apk"), true)
 
+        val id = Signer(ctx).identity()
+        val strings = HashMap<String, String>()
+        runCatching {
+            val orig = originalCertDigest(src)
+            if (orig != null) {
+                val ours = digestForms(MessageDigest.getInstance("SHA-256").digest(id.second))
+                digestForms(orig).forEachIndexed { i, s -> if (i < ours.size) strings[s] = ours[i] }
+                Log.d("sig", "spoofing ${strings.size} digest strings")
+            } else Log.d("sig", "no original digest found")
+        }
+
         val b = ApkBuilder(src, File(work, "out.apk"))
         b.storeAs = { it.endsWith(".so") || it == "resources.arsc" }
         val on = r.findings.filter { it.enabled }
@@ -842,7 +931,7 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
 
         emit(Progress(Stage.DEX, 0.34f))
         val names = ZipFile(src).use { z -> z.entries().toList().map { it.name } }
-        val loaders = if (bypass) emptySet() else on.filter { it.kind == Kind.LOADER }.map { it.entry }.toSet()
+        if (!bypass) on.filter { it.kind == Kind.LOADER }.forEach { strings[it.entry] = "ge_payload" }
         val classes = on.filter { it.kind == Kind.DEX }.map { it.entry }
         val dexes = names.filter { it.matches(Regex("classes\\d*\\.dex")) }
 
@@ -853,8 +942,7 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
                 Dex.Cfg(
                     if (classes.isEmpty()) listOf(Regex(".*")) else classes.map { Regex(Regex.escape(it)) },
                     if (bypass) Dex.bypassMethods else rule(r.app).bans,
-                    loaders,
-                    if (!bypass && o.menuSo != null) "ge_payload" else null
+                    strings
                 )
             )
             if (!patched.contentEquals(bytes)) b.replaced[name] = patched
@@ -871,8 +959,7 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
 
         emit(Progress(Stage.SIGN, 0.78f))
         val out = File(work, "out.apk")
-        val (k, c, s) = Signer(ctx).identity()
-        SignV2.sign(out, k, c, s)
+        SignV2.sign(out, id.first, id.second, id.third)
 
         val final = File(File(ctx.filesDir, "patched").apply { mkdirs() }, "${r.app.packageName}.apk")
         out.copyTo(final, true)
