@@ -93,9 +93,13 @@ object Log {
 // ---------------- model ----------------
 data class App(val packageName: String, val label: String, val apkPath: String)
 enum class Kind { LIB, DEX, MANIFEST, ASSET, LOADER }
+enum class Mode(val label: String, val note: String) {
+    BYPASS("bypass", "keep anti-cheat, fake the answers"),
+    REMOVE("remove", "strip libs + assets, redirect loaders")
+}
 data class Finding(val id: String, val kind: Kind, val entry: String, val note: String, val severity: Int) { var enabled = true }
 data class Report(val app: App, val findings: MutableList<Finding>)
-data class Options(val forceAuth: Boolean, val menuSo: File?)
+data class Options(val mode: Mode, val forceAuth: Boolean, val menuSo: File?)
 
 enum class Stage(val label: String) {
     PREPARE("preparing"), BACKUP("backing up"), LIBS("removing libs"), DEX("patching code"),
@@ -277,6 +281,14 @@ object Axml {
 object Dex {
     private val api = Opcodes.forApi(34)
 
+    private val trueish = Regex("(?i)(valid|integrity|attest|licen|genuine|trust|verif|pass)")
+    private val falseish = Regex("(?i)(ban|tamper|modif|debug|root|emul|hack|cheat|jailbr|detect)")
+    private val nullish = Regex("(?i)(reason|message|msg|state|status)")
+
+    val bypassMethods = listOf(
+        Regex("(?i)(ban|valid|integrity|attest|licen|genuine|trust|verif|tamper|modif|debug|root|emul|hack|cheat|jailbr|detect|reason|message)")
+    )
+
     private fun load(f: File) = DexFileFactory.loadDexFile(f, api)
 
     private fun <T> temp(bytes: ByteArray, block: (DexFile) -> T): T {
@@ -308,7 +320,6 @@ object Dex {
     class Cfg(
         val classPatterns: List<Regex>,
         val methodPatterns: List<Regex> = emptyList(),
-        val forcedReturn: String? = null,
         val loaders: Set<String> = emptySet(),
         val loaderReplacement: String? = null
     ) { var hits = 0 }
@@ -320,14 +331,30 @@ object Dex {
         return n
     }
 
-    private fun stub(m: Method, forced: String): MethodImplementation {
+    // what a check should answer to mean "all good"
+    private fun verdict(name: String, ret: String): String? {
+        if (ret == "V") return null
+        if (ret == "Z") {
+            if (falseish.containsMatchIn(name)) return "false"
+            if (trueish.containsMatchIn(name)) return "true"
+            return null
+        }
+        if (nullish.containsMatchIn(name)) return "null"
+        return null
+    }
+
+    private fun stub(m: Method, value: String): MethodImplementation {
         val t = m.returnType
         val wide = t == "J" || t == "D"
+        val obj = t.startsWith("L") || t.startsWith("[")
         val insns: List<Instruction> = when {
             t == "V" -> listOf(ImmutableInstruction10x(Opcode.RETURN_VOID))
             wide -> listOf(ImmutableInstruction21s(Opcode.CONST_WIDE_16, 0, 0), ImmutableInstruction11x(Opcode.RETURN_WIDE, 0))
-            t.startsWith("L") || t.startsWith("[") ->
-                listOf(ImmutableInstruction11n(Opcode.CONST_4, 0, 0), ImmutableInstruction11x(Opcode.RETURN_OBJECT, 0))
+            obj -> listOf(ImmutableInstruction11n(Opcode.CONST_4, 0, 0), ImmutableInstruction11x(Opcode.RETURN_OBJECT, 0))
+            t == "Z" -> {
+                val lit = if (value == "true") 1 else 0
+                listOf(ImmutableInstruction11n(Opcode.CONST_4, 0, lit), ImmutableInstruction11x(Opcode.RETURN, 0))
+            }
             else -> listOf(ImmutableInstruction11n(Opcode.CONST_4, 0, 0), ImmutableInstruction11x(Opcode.RETURN, 0))
         }
         val regs = maxOf(insSize(m), if (wide) 2 else 1)
@@ -340,13 +367,15 @@ object Dex {
 
     private fun patchMethod(m: Method, cfg: Cfg): Method? {
         val impl = m.implementation ?: return null
-        val banned = cfg.forcedReturn != null &&
-            cfg.classPatterns.any { it.containsMatchIn(m.definingClass) } &&
+        val matched = cfg.classPatterns.any { it.containsMatchIn(m.definingClass) } &&
             (cfg.methodPatterns.isEmpty() || cfg.methodPatterns.any { it.containsMatchIn(m.name) })
-        if (banned) {
-            cfg.hits++
-            Log.d("dex", "stub ${m.definingClass}->${m.name}")
-            return wrap(m, stub(m, cfg.forcedReturn!!))
+        if (matched) {
+            val v = verdict(m.name, m.returnType)
+            if (v != null) {
+                cfg.hits++
+                Log.d("dex", "stub ${m.definingClass}->${m.name} = $v")
+                return wrap(m, stub(m, v))
+            }
         }
         val rep = cfg.loaderReplacement ?: return null
         var hit = false
@@ -488,7 +517,6 @@ object SignV2 {
         fun l64(v: Long) = write(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(v).array())
     }
 
-    // chunk digest: 0xa5, uint32be(chunk length), chunk bytes
     private fun chunkDigest(buf: ByteArray, off: Int, len: Int): ByteArray {
         val md = MessageDigest.getInstance("SHA-256")
         md.update(0xA5.toByte())
@@ -535,7 +563,6 @@ object SignV2 {
         feed(0, cdOff)
         feed(cdOff, cdSize)
 
-        // EOCD with the CD offset pointed at the signing block
         val patched = eocd.copyOf()
         ByteBuffer.wrap(patched).order(ByteOrder.LITTLE_ENDIAN).putInt(16, cdOff)
         var o3 = 0
@@ -545,7 +572,6 @@ object SignV2 {
             o3 += k
         }
 
-        // one top hash: 0x5a, uint32be(total chunk count), then every chunk digest
         val md = MessageDigest.getInstance("SHA-256")
         md.update(0x5A.toByte())
         val count = digests.size
@@ -777,6 +803,7 @@ fun saveDownloads(ctx: Context, file: File, name: String): String? = runCatching
 // ---------------- pipeline ----------------
 fun pipeline(ctx: Context, r: Report, o: Options) = flow {
     val work = File(ctx.cacheDir, "ge_${System.currentTimeMillis()}").apply { mkdirs() }
+    val bypass = o.mode == Mode.BYPASS
     try {
         emit(Progress(Stage.PREPARE, 0.02f))
         val src = File(work, "base.apk")
@@ -792,21 +819,23 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
         b.storeAs = { it.endsWith(".so") || it == "resources.arsc" }
         val on = r.findings.filter { it.enabled }
 
-        emit(Progress(Stage.LIBS, 0.15f))
-        on.filter { it.kind == Kind.LIB }.forEach { b.dropped += it.entry }
-        emit(Progress(Stage.ASSETS, 0.22f))
-        on.filter { it.kind == Kind.ASSET }.forEach { b.dropped += it.entry }
+        if (!bypass) {
+            emit(Progress(Stage.LIBS, 0.15f))
+            on.filter { it.kind == Kind.LIB }.forEach { b.dropped += it.entry }
+            emit(Progress(Stage.ASSETS, 0.22f))
+            on.filter { it.kind == Kind.ASSET }.forEach { b.dropped += it.entry }
 
-        emit(Progress(Stage.MANIFEST, 0.28f))
-        val man = on.filter { it.kind == Kind.MANIFEST }.map { it.entry }.toSet()
-        if (man.isNotEmpty()) runCatching {
-            b.replaced["AndroidManifest.xml"] =
-                Axml.remove(ZipFile(src).use { z -> z.getInputStream(z.getEntry("AndroidManifest.xml")).use { it.readBytes() } }) { it in man }
-        }.onFailure { Log.d("man", "skipped: ${it.message}") }
+            emit(Progress(Stage.MANIFEST, 0.28f))
+            val man = on.filter { it.kind == Kind.MANIFEST }.map { it.entry }.toSet()
+            if (man.isNotEmpty()) runCatching {
+                b.replaced["AndroidManifest.xml"] =
+                    Axml.remove(ZipFile(src).use { z -> z.getInputStream(z.getEntry("AndroidManifest.xml")).use { it.readBytes() } }) { it in man }
+            }.onFailure { Log.d("man", "skipped: ${it.message}") }
+        }
 
         emit(Progress(Stage.DEX, 0.34f))
         val names = ZipFile(src).use { z -> z.entries().toList().map { it.name } }
-        val loaders = on.filter { it.kind == Kind.LOADER }.map { it.entry }.toSet()
+        val loaders = if (bypass) emptySet() else on.filter { it.kind == Kind.LOADER }.map { it.entry }.toSet()
         val classes = on.filter { it.kind == Kind.DEX }.map { it.entry }
         val dexes = names.filter { it.matches(Regex("classes\\d*\\.dex")) }
 
@@ -816,18 +845,19 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
                 bytes,
                 Dex.Cfg(
                     if (classes.isEmpty()) listOf(Regex(".*")) else classes.map { Regex(Regex.escape(it)) },
-                    rule(r.app).bans,
-                    if (o.forceAuth) "false" else null,
+                    if (bypass) Dex.bypassMethods else rule(r.app).bans,
                     loaders,
-                    if (o.menuSo != null) "ge_payload" else null
+                    if (!bypass && o.menuSo != null) "ge_payload" else null
                 )
             )
             if (!patched.contentEquals(bytes)) b.replaced[name] = patched
             emit(Progress(Stage.DEX, 0.34f + 0.2f * (i + 1) / dexes.size))
         }
 
-        emit(Progress(Stage.INJECT, 0.56f))
-        if (o.menuSo != null) b.replaced["lib/arm64-v8a/libge_payload.so"] = o.menuSo.readBytes()
+        if (!bypass) {
+            emit(Progress(Stage.INJECT, 0.56f))
+            if (o.menuSo != null) b.replaced["lib/arm64-v8a/libge_payload.so"] = o.menuSo.readBytes()
+        }
 
         emit(Progress(Stage.BUILD, 0.64f))
         b.build()
@@ -936,6 +966,7 @@ private fun Root() {
     var loading by remember { mutableStateOf(false) }
     var report by remember { mutableStateOf<Report?>(null) }
     var menuSo by remember { mutableStateOf<File?>(null) }
+    var mode by remember { mutableStateOf(Mode.BYPASS) }
     var force by remember { mutableStateOf(true) }
     var pickedUri by remember { mutableStateOf<Uri?>(null) }
     var soUri by remember { mutableStateOf<Uri?>(null) }
@@ -1001,7 +1032,7 @@ private fun Root() {
         if (!running) return@LaunchedEffect
         val r = report ?: return@LaunchedEffect
         try {
-            pipeline(ctx, r, Options(force, menuSo)).collect { prog = it }
+            pipeline(ctx, r, Options(mode, force, menuSo)).collect { prog = it }
         } catch (t: Throwable) {
             err = t.message
         }
@@ -1084,8 +1115,25 @@ private fun Root() {
 
             Screen.Options -> {
                 Panel {
-                    Text("options", color = Gold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    Spacer(Modifier.height(8.dp))
+                    Text("mode", color = Gold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Mode.values().forEach { m ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = mode == m,
+                                onClick = { mode = m },
+                                colors = RadioButtonDefaults.colors(selectedColor = Gold, unselectedColor = Grey700)
+                            )
+                            Column {
+                                Text(m.label, color = Ink, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text(m.note, color = Muted, fontSize = 9.sp)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(
                             force,
@@ -1093,13 +1141,15 @@ private fun Root() {
                             colors = CheckboxDefaults.colors(checkedColor = Gold, uncheckedColor = Grey700)
                         )
                         Column {
-                            Text("force auth", color = Ink, fontSize = 11.sp)
-                            Text("device spoof + ban patch", color = Muted, fontSize = 9.sp)
+                            Text("ban patch", color = Ink, fontSize = 11.sp)
+                            Text("stub ban checks to false", color = Muted, fontSize = 9.sp)
                         }
                     }
-                    Spacer(Modifier.height(6.dp))
-                    GoldBtn(if (menuSo == null) "pick menu .so" else "menu: ${menuSo?.name}") {
-                        pickSo.launch(arrayOf("*/*"))
+                    if (mode == Mode.REMOVE) {
+                        Spacer(Modifier.height(6.dp))
+                        GoldBtn(if (menuSo == null) "pick menu .so" else "menu: ${menuSo?.name}") {
+                            pickSo.launch(arrayOf("*/*"))
+                        }
                     }
                 }
                 Spacer(Modifier.height(10.dp))
