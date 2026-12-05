@@ -99,7 +99,13 @@ enum class Mode(val label: String, val note: String) {
 }
 data class Finding(val id: String, val kind: Kind, val entry: String, val note: String, val severity: Int) { var enabled = true }
 data class Report(val app: App, val findings: MutableList<Finding>)
-data class Options(val mode: Mode, val forceAuth: Boolean, val menuSo: File?)
+data class Options(
+    val mode: Mode,
+    val forceAuth: Boolean,
+    val menuSo: File?,
+    val officialDigest: String?,
+    val extra: String?
+)
 
 enum class Stage(val label: String) {
     PREPARE("preparing"), BACKUP("backing up"), LIBS("removing libs"), DEX("patching code"),
@@ -450,7 +456,12 @@ fun digestForms(d: ByteArray): List<String> {
     return listOf(hex, hex.uppercase(), b64, b64.trimEnd('='))
 }
 
-// SHA-256 of the first certificate in the source APK's v2 block
+fun hexToBytes(s: String): ByteArray? {
+    val c = s.filter { !it.isWhitespace() && it != ':' }
+    if (c.length != 64) return null
+    return runCatching { ByteArray(32) { c.substring(it * 2, it * 2 + 2).toInt(16).toByte() } }.getOrNull()
+}
+
 fun originalCertDigest(apk: File): ByteArray? = runCatching {
     RandomAccessFile(apk, "r").use { raf ->
         val len = raf.length().toInt()
@@ -903,13 +914,18 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
         val id = Signer(ctx).identity()
         val strings = HashMap<String, String>()
         runCatching {
-            val orig = originalCertDigest(src)
+            val orig = o.officialDigest?.let { hexToBytes(it) } ?: originalCertDigest(src)
             if (orig != null) {
                 val ours = digestForms(MessageDigest.getInstance("SHA-256").digest(id.second))
                 digestForms(orig).forEachIndexed { i, s -> if (i < ours.size) strings[s] = ours[i] }
                 Log.d("sig", "spoofing ${strings.size} digest strings")
-            } else Log.d("sig", "no original digest found")
+            } else Log.d("sig", "no original digest — paste the official sha256")
         }
+
+        val words = o.extra.orEmpty()
+            .split(',', ';', ' ')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
 
         val b = ApkBuilder(src, File(work, "out.apk"))
         b.storeAs = { it.endsWith(".so") || it == "resources.arsc" }
@@ -935,16 +951,14 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
         val classes = on.filter { it.kind == Kind.DEX }.map { it.entry }
         val dexes = names.filter { it.matches(Regex("classes\\d*\\.dex")) }
 
+        val classPats = (if (classes.isEmpty()) listOf(Regex(".*")) else classes.map { Regex(Regex.escape(it)) }) +
+            words.map { Regex(Regex.escape(it)) }
+        val methodPats = (if (bypass) Dex.bypassMethods else rule(r.app).bans) +
+            words.map { Regex(Regex.escape(it)) }
+
         dexes.forEachIndexed { i, name ->
             val bytes = ZipFile(src).use { z -> z.getInputStream(z.getEntry(name)).use { it.readBytes() } }
-            val patched = Dex.patch(
-                bytes,
-                Dex.Cfg(
-                    if (classes.isEmpty()) listOf(Regex(".*")) else classes.map { Regex(Regex.escape(it)) },
-                    if (bypass) Dex.bypassMethods else rule(r.app).bans,
-                    strings
-                )
-            )
+            val patched = Dex.patch(bytes, Dex.Cfg(classPats, methodPats, strings))
             if (!patched.contentEquals(bytes)) b.replaced[name] = patched
             emit(Progress(Stage.DEX, 0.34f + 0.2f * (i + 1) / dexes.size))
         }
@@ -1052,6 +1066,27 @@ sealed interface Screen {
 }
 
 @Composable
+private fun Field(value: String, onValue: (String) -> Unit, hint: String) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValue,
+        label = { Text(hint, fontSize = 9.sp) },
+        singleLine = true,
+        textStyle = LocalTextStyle.current.copy(fontSize = 11.sp),
+        modifier = Modifier.fillMaxWidth(),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = Gold,
+            unfocusedBorderColor = Grey700,
+            focusedTextColor = Ink,
+            unfocusedTextColor = Ink,
+            cursorColor = Gold,
+            focusedLabelColor = Gold,
+            unfocusedLabelColor = Muted
+        )
+    )
+}
+
+@Composable
 private fun Root() {
     val ctx = LocalContext.current
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
@@ -1061,6 +1096,8 @@ private fun Root() {
     var menuSo by remember { mutableStateOf<File?>(null) }
     var mode by remember { mutableStateOf(Mode.BYPASS) }
     var force by remember { mutableStateOf(true) }
+    var digest by remember { mutableStateOf("") }
+    var extra by remember { mutableStateOf("") }
     var pickedUri by remember { mutableStateOf<Uri?>(null) }
     var soUri by remember { mutableStateOf<Uri?>(null) }
     var target by remember { mutableStateOf<App?>(null) }
@@ -1125,7 +1162,7 @@ private fun Root() {
         if (!running) return@LaunchedEffect
         val r = report ?: return@LaunchedEffect
         try {
-            pipeline(ctx, r, Options(mode, force, menuSo)).collect { prog = it }
+            pipeline(ctx, r, Options(mode, force, menuSo, digest.ifBlank { null }, extra.ifBlank { null })).collect { prog = it }
         } catch (t: Throwable) {
             err = t.message
         }
@@ -1207,42 +1244,56 @@ private fun Root() {
             }
 
             Screen.Options -> {
-                Panel {
-                    Text("mode", color = Gold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    Spacer(Modifier.height(6.dp))
-                    Mode.values().forEach { m ->
-                        Row(
-                            Modifier.fillMaxWidth().padding(vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = mode == m,
-                                onClick = { mode = m },
-                                colors = RadioButtonDefaults.colors(selectedColor = Gold, unselectedColor = Grey700)
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                    Panel {
+                        Text("mode", color = Gold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Mode.values().forEach { m ->
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = mode == m,
+                                    onClick = { mode = m },
+                                    colors = RadioButtonDefaults.colors(selectedColor = Gold, unselectedColor = Grey700)
+                                )
+                                Column {
+                                    Text(m.label, color = Ink, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text(m.note, color = Muted, fontSize = 9.sp)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                force,
+                                onCheckedChange = { force = it },
+                                colors = CheckboxDefaults.colors(checkedColor = Gold, uncheckedColor = Grey700)
                             )
                             Column {
-                                Text(m.label, color = Ink, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                Text(m.note, color = Muted, fontSize = 9.sp)
+                                Text("ban patch", color = Ink, fontSize = 11.sp)
+                                Text("stub ban checks to false", color = Muted, fontSize = 9.sp)
+                            }
+                        }
+                        if (mode == Mode.REMOVE) {
+                            Spacer(Modifier.height(6.dp))
+                            GoldBtn(if (menuSo == null) "pick menu .so" else "menu: ${menuSo?.name}") {
+                                pickSo.launch(arrayOf("*/*"))
                             }
                         }
                     }
-                    Spacer(Modifier.height(6.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            force,
-                            onCheckedChange = { force = it },
-                            colors = CheckboxDefaults.colors(checkedColor = Gold, uncheckedColor = Grey700)
+                    Spacer(Modifier.height(10.dp))
+                    Panel {
+                        Text("signature spoof", color = Gold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(
+                            "paste the official certificate sha256 (mt manager → apk → view certificate). leave blank to read it from the picked apk.",
+                            color = Muted, fontSize = 9.sp
                         )
-                        Column {
-                            Text("ban patch", color = Ink, fontSize = 11.sp)
-                            Text("stub ban checks to false", color = Muted, fontSize = 9.sp)
-                        }
-                    }
-                    if (mode == Mode.REMOVE) {
                         Spacer(Modifier.height(6.dp))
-                        GoldBtn(if (menuSo == null) "pick menu .so" else "menu: ${menuSo?.name}") {
-                            pickSo.launch(arrayOf("*/*"))
-                        }
+                        Field(digest, { digest = it }, "official sha256")
+                        Spacer(Modifier.height(6.dp))
+                        Field(extra, { extra = it }, "extra class / method words, comma separated")
                     }
                 }
                 Spacer(Modifier.height(10.dp))
