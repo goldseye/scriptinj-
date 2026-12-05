@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
+import org.jf.dexlib2.AccessFlags
 import org.jf.dexlib2.DexFileFactory
 import org.jf.dexlib2.Opcode
 import org.jf.dexlib2.Opcodes
@@ -48,7 +49,7 @@ import org.jf.dexlib2.immutable.ImmutableClassDef
 import org.jf.dexlib2.immutable.ImmutableMethodImplementation
 import org.jf.dexlib2.immutable.instruction.*
 import org.jf.dexlib2.immutable.reference.ImmutableStringReference
-import org.jf.dexlib2.writer.io.MemoryDataStore
+import org.jf.dexlib2.writer.io.FileDataStore
 import org.jf.dexlib2.writer.pool.DexPool
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -274,7 +275,9 @@ object Axml {
 
 // ---------------- dex ----------------
 object Dex {
-    private fun load(f: File) = DexFileFactory.loadDexFile(f, null)
+    private val api = Opcodes.forApi(34)
+
+    private fun load(f: File) = DexFileFactory.loadDexFile(f, api)
 
     private fun <T> temp(bytes: ByteArray, block: (DexFile) -> T): T {
         val f = File.createTempFile("geyes", ".dex")
@@ -310,18 +313,25 @@ object Dex {
         val loaderReplacement: String? = null
     ) { var hits = 0 }
 
+    // registers_size must be >= ins_size, wide params count twice
+    private fun insSize(m: Method): Int {
+        var n = if (AccessFlags.STATIC.isSet(m.accessFlags)) 0 else 1
+        m.parameterTypes.forEach { n += if (it == "J" || it == "D") 2 else 1 }
+        return n
+    }
+
     private fun stub(m: Method, forced: String): MethodImplementation {
         val t = m.returnType
         val wide = t == "J" || t == "D"
         val insns: List<Instruction> = when {
-            forced == "null" -> listOf(ImmutableInstruction11n(Opcode.CONST_4, 0, 0), ImmutableInstruction11x(Opcode.RETURN_OBJECT, 0))
             t == "V" -> listOf(ImmutableInstruction10x(Opcode.RETURN_VOID))
             wide -> listOf(ImmutableInstruction21s(Opcode.CONST_WIDE_16, 0, 0), ImmutableInstruction11x(Opcode.RETURN_WIDE, 0))
             t.startsWith("L") || t.startsWith("[") ->
                 listOf(ImmutableInstruction11n(Opcode.CONST_4, 0, 0), ImmutableInstruction11x(Opcode.RETURN_OBJECT, 0))
             else -> listOf(ImmutableInstruction11n(Opcode.CONST_4, 0, 0), ImmutableInstruction11x(Opcode.RETURN, 0))
         }
-        return ImmutableMethodImplementation(if (wide) 2 else 1, insns, null, null)
+        val regs = maxOf(insSize(m), if (wide) 2 else 1)
+        return ImmutableMethodImplementation(regs, insns, null, null)
     }
 
     private fun wrap(m: Method, impl: MethodImplementation): Method = object : Method by m {
@@ -359,11 +369,19 @@ object Dex {
 
     fun patch(bytes: ByteArray, cfg: Cfg): ByteArray {
         if (cfg.classPatterns.isEmpty() && cfg.loaderReplacement == null) return bytes
+        return runCatching { rewrite(bytes, cfg) }.getOrElse {
+            Log.d("dex", "patch failed: ${it.message}")
+            bytes
+        }
+    }
+
+    private fun rewrite(bytes: ByteArray, cfg: Cfg): ByteArray {
         val f = File.createTempFile("geyes", ".dex")
+        val outFile = File.createTempFile("geyes-out", ".dex")
         f.writeBytes(bytes)
         try {
             val file = load(f)
-            val pool = DexPool(Opcodes.getDefault())
+            val pool = DexPool(api)
             file.classes.forEach { c ->
                 val direct = c.directMethods.map { patchMethod(it, cfg) ?: it }
                 val virtual = c.virtualMethods.map { patchMethod(it, cfg) ?: it }
@@ -374,11 +392,13 @@ object Dex {
                     )
                 )
             }
-            val store = MemoryDataStore()
+            val store = FileDataStore(outFile)
             pool.writeTo(store)
-            return store.data
+            store.close()
+            return outFile.readBytes()
         } finally {
             f.delete()
+            outFile.delete()
         }
     }
 }
@@ -779,8 +799,10 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
 
         emit(Progress(Stage.MANIFEST, 0.28f))
         val man = on.filter { it.kind == Kind.MANIFEST }.map { it.entry }.toSet()
-        if (man.isNotEmpty()) b.replaced["AndroidManifest.xml"] =
-            Axml.remove(ZipFile(src).use { z -> z.getInputStream(z.getEntry("AndroidManifest.xml")).use { it.readBytes() } }) { it in man }
+        if (man.isNotEmpty()) runCatching {
+            b.replaced["AndroidManifest.xml"] =
+                Axml.remove(ZipFile(src).use { z -> z.getInputStream(z.getEntry("AndroidManifest.xml")).use { it.readBytes() } }) { it in man }
+        }.onFailure { Log.d("man", "skipped: ${it.message}") }
 
         emit(Progress(Stage.DEX, 0.34f))
         val names = ZipFile(src).use { z -> z.entries().toList().map { it.name } }
