@@ -443,7 +443,7 @@ class Signer(private val ctx: Context) {
         val name = Der.seq(Der.set(Der.seq(Der.oid("2.5.4.3"), Der.utf8("GoldenEyes"))))
         val alg = Der.seq(Der.oid("1.2.840.113549.1.1.11"), Der.nul())
         val tbs = Der.seq(
-            Der.exp(0, Der.int(BigInteger.ONE)),
+            Der.exp(0, Der.int(BigInteger.valueOf(2))),
             Der.int(BigInteger.valueOf(System.currentTimeMillis())),
             alg, name,
             Der.seq(Der.time(fmt.format(Date())), Der.time(fmt.format(Date(System.currentTimeMillis() + 315360000000L)))),
@@ -468,12 +468,16 @@ object SignV2 {
         fun l64(v: Long) = write(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(v).array())
     }
 
-    private fun chunk(buf: ByteArray, off: Int, len: Int): ByteArray {
-        val h = B()
-        h.write(0xA5)
-        h.l32(len)
-        h.write(buf, off, len)
-        return MessageDigest.getInstance("SHA-256").digest(h.toByteArray())
+    // chunk digest: 0xa5, uint32be(chunk length), chunk bytes
+    private fun chunkDigest(buf: ByteArray, off: Int, len: Int): ByteArray {
+        val md = MessageDigest.getInstance("SHA-256")
+        md.update(0xA5.toByte())
+        md.update((len ushr 24).toByte())
+        md.update((len ushr 16).toByte())
+        md.update((len ushr 8).toByte())
+        md.update(len.toByte())
+        md.update(buf, off, len)
+        return md.digest()
     }
 
     fun sign(apk: File, key: RSAPrivateKey, cert: ByteArray, spki: ByteArray) {
@@ -494,41 +498,44 @@ object SignV2 {
         val cdSize = bb.getInt(12)
         val cdOff = bb.getInt(16)
 
-        val md = MessageDigest.getInstance("SHA-256")
+        val digests = ArrayList<ByteArray>()
 
-        fun section(off: Int, size: Int) {
-            val n = (size + CH - 1) / CH
-            val top = B()
-            top.write(0x5A); top.l32(n)
+        fun feed(off: Int, size: Int) {
             val buf = ByteArray(CH)
             var done = 0
             raf.seek(off.toLong())
             while (done < size) {
                 val k = minOf(CH, size - done)
                 raf.readFully(buf, 0, k)
-                top.write(chunk(buf, 0, k))
+                digests += chunkDigest(buf, 0, k)
                 done += k
             }
-            md.update(top.toByteArray())
         }
 
-        section(0, cdOff)
-        section(cdOff, cdSize)
+        feed(0, cdOff)
+        feed(cdOff, cdSize)
 
+        // EOCD with the CD offset pointed at the signing block
         val patched = eocd.copyOf()
         ByteBuffer.wrap(patched).order(ByteOrder.LITTLE_ENDIAN).putInt(16, cdOff)
-        val n3 = (patched.size + CH - 1) / CH
-        val t3 = B()
-        t3.write(0x5A); t3.l32(n3)
         var o3 = 0
         while (o3 < patched.size) {
             val k = minOf(CH, patched.size - o3)
-            t3.write(chunk(patched, o3, k))
+            digests += chunkDigest(patched, o3, k)
             o3 += k
         }
-        md.update(t3.toByteArray())
 
+        // one top hash: 0x5a, uint32be(total chunk count), then every chunk digest
+        val md = MessageDigest.getInstance("SHA-256")
+        md.update(0x5A.toByte())
+        val count = digests.size
+        md.update((count ushr 24).toByte())
+        md.update((count ushr 16).toByte())
+        md.update((count ushr 8).toByte())
+        md.update(count.toByte())
+        digests.forEach { md.update(it) }
         val contentDigest = md.digest()
+
         val signed = Der.seq(
             Der.seq(Der.seq(Der.int(BigInteger.valueOf(ALG.toLong())), Der.octet(contentDigest))),
             Der.seq(Der.octet(cert)),
@@ -762,6 +769,7 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
         src.copyTo(File(File(ctx.filesDir, "backups").apply { mkdirs() }, "${r.app.packageName}.apk"), true)
 
         val b = ApkBuilder(src, File(work, "out.apk"))
+        b.storeAs = { it.endsWith(".so") || it == "resources.arsc" }
         val on = r.findings.filter { it.enabled }
 
         emit(Progress(Stage.LIBS, 0.15f))
@@ -797,10 +805,7 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
         }
 
         emit(Progress(Stage.INJECT, 0.56f))
-        if (o.menuSo != null) {
-            b.replaced["lib/arm64-v8a/libge_payload.so"] = o.menuSo.readBytes()
-            b.storeAs = { it.endsWith(".so") || it == "resources.arsc" }
-        }
+        if (o.menuSo != null) b.replaced["lib/arm64-v8a/libge_payload.so"] = o.menuSo.readBytes()
 
         emit(Progress(Stage.BUILD, 0.64f))
         b.build()
