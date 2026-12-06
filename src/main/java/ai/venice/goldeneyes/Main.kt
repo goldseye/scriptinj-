@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import com.android.apksig.ApkSigner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
@@ -51,6 +52,7 @@ import org.jf.dexlib2.immutable.instruction.*
 import org.jf.dexlib2.immutable.reference.ImmutableStringReference
 import org.jf.dexlib2.writer.io.FileDataStore
 import org.jf.dexlib2.writer.pool.DexPool
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -62,6 +64,8 @@ import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.Signature
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import java.security.interfaces.RSAPrivateCrtKey
 import java.security.interfaces.RSAPrivateKey
 import java.security.spec.PKCS8EncodedKeySpec
@@ -348,7 +352,6 @@ object Dex {
         return n
     }
 
-    // "false"/"true" for booleans, "empty" for strings, "null" for other objects
     private fun verdict(name: String, ret: String): String? {
         if (ret == "V") return null
         if (ret == "Z") {
@@ -591,7 +594,23 @@ class Signer(private val ctx: Context) {
     }
 }
 
-// ---------------- v2 signing ----------------
+// ---------------- apksig wrapper ----------------
+fun apkSign(input: File, output: File, key: RSAPrivateKey, certDer: ByteArray) {
+    val cert = CertificateFactory.getInstance("X.509")
+        .generateCertificate(ByteArrayInputStream(certDer)) as X509Certificate
+    val cfg = ApkSigner.SignerConfig.Builder("goldeneyes", key, listOf(cert)).build()
+    ApkSigner.Builder(listOf(cfg))
+        .setInputApk(input)
+        .setOutputApk(output)
+        .setV1SigningEnabled(false)
+        .setV2SigningEnabled(true)
+        .setV3SigningEnabled(false)
+        .setMinSdkVersion(32)
+        .build()
+        .sign()
+}
+
+// ---------------- v2 signing (fallback) ----------------
 object SignV2 {
     private const val ID = 0x7109871a
     private const val MAGIC = "APK Sig Block 42"
@@ -918,7 +937,6 @@ class ApkBuilder(private val src: File, private val out: File) {
         return c.value.toInt()
     }
 
-    // central directory is authoritative for sizes and crc
     private fun readEntries(f: File): List<E> {
         val list = mutableListOf<E>()
         val raf = RandomAccessFile(f, "r")
@@ -1111,7 +1129,16 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
 
         emit(Progress(Stage.SIGN, 0.78f))
         val out = File(work, "out.apk")
-        SignV2.sign(out, id.first, id.second, id.third)
+        val signed = File(work, "signed.apk")
+        runCatching {
+            apkSign(out, signed, id.first, id.second)
+            signed.copyTo(out, true)
+            signed.delete()
+            Log.d("sign", "apksig ok")
+        }.onFailure {
+            Log.d("sign", "apksig failed: ${it.message} — falling back to built-in")
+            SignV2.sign(out, id.first, id.second, id.third)
+        }
         Log.d("sign", SignV2.selfCheck(out))
 
         val final = File(File(ctx.filesDir, "patched").apply { mkdirs() }, "${r.app.packageName}.apk")
