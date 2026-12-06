@@ -2,7 +2,6 @@ package ai.venice.goldeneyes
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
@@ -25,7 +24,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.FileProvider
 import com.android.apksig.ApkSigner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,18 +34,19 @@ import org.jf.dexlib2.AccessFlags
 import org.jf.dexlib2.DexFileFactory
 import org.jf.dexlib2.Opcode
 import org.jf.dexlib2.Opcodes
+import org.jf.dexlib2.iface.ClassDef
 import org.jf.dexlib2.iface.DexFile
 import org.jf.dexlib2.iface.Method
 import org.jf.dexlib2.iface.MethodImplementation
 import org.jf.dexlib2.iface.instruction.Instruction
 import org.jf.dexlib2.iface.instruction.OneRegisterInstruction
 import org.jf.dexlib2.iface.instruction.ReferenceInstruction
-import org.jf.dexlib2.iface.reference.MethodReference
 import org.jf.dexlib2.iface.reference.StringReference
 import org.jf.dexlib2.immutable.ImmutableClassDef
 import org.jf.dexlib2.immutable.ImmutableMethodImplementation
 import org.jf.dexlib2.immutable.instruction.*
 import org.jf.dexlib2.immutable.reference.ImmutableStringReference
+import org.jf.dexlib2.writer.io.FileDataStore
 import org.jf.dexlib2.writer.pool.DexPool
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -67,6 +66,7 @@ import java.security.interfaces.RSAPrivateCrtKey
 import java.security.interfaces.RSAPrivateKey
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.RSAPublicKeySpec
+import java.security.spec.X509EncodedKeySpec
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -152,106 +152,93 @@ object Axml {
     private fun u32(b: ByteArray, o: Int) = ByteBuffer.wrap(b, o, 4).order(ByteOrder.LITTLE_ENDIAN).int
 
     private fun pool(b: ByteArray): List<String> {
-        if (b.size < 32 || u16(b, 8) != 0x0001) return emptyList()
-        val hdr = u16(b, 10)
-        val count = u32(b, 16)
-        val flags = u32(b, 20)
-        val stringsStart = u32(b, 20 + 8)
+        if (b.size < 32 || u16(b, 0) != 0x0001) return emptyList()
+        val hdr = u16(b, 2)
+        val count = u32(b, 8)
+        if (count <= 0 || count > 400_000) return emptyList()
+        val flags = u32(b, 16)
+        val stringsStart = u32(b, 20)
+        if (hdr + count * 4 > b.size) return emptyList()
         val utf8 = flags and 0x100 != 0
-        val offs = IntArray(count) { u32(b, hdr + it * 4) }
         val out = ArrayList<String>(count)
-        for (off in offs) {
-            val p = stringsStart + off
+        for (k in 0 until count) {
+            val p = stringsStart + u32(b, hdr + k * 4)
             if (p < 0 || p >= b.size) { out += ""; continue }
             runCatching {
                 if (utf8) {
                     var i = p
-                    i += if (b[i].toInt() and 0x80 != 0) 2 else 1
-                    val len = if (b[i].toInt() and 0x80 != 0) {
-                        ((b[i].toInt() and 0x7F) shl 8) or (b[i + 1].toInt() and 0xFF)
-                    } else b[i].toInt() and 0xFF
-                    i += if (b[i].toInt() and 0x80 != 0) 2 else 1
-                    out += String(b, i, len, Charsets.UTF_8)
+                    var len = b[i].toInt() and 0xFF
+                    if (len and 0x80 != 0) { len = ((len and 0x7F) shl 8) or (b[i + 1].toInt() and 0xFF); i += 2 } else i += 1
+                    var bl = b[i].toInt() and 0xFF
+                    if (bl and 0x80 != 0) { bl = ((bl and 0x7F) shl 8) or (b[i + 1].toInt() and 0xFF); i += 2 } else i += 1
+                    out += String(b, i, bl, Charsets.UTF_8)
                 } else {
-                    val len = u16(b, p)
-                    out += String(b, p + 2, len * 2, Charsets.UTF_16LE)
+                    out += String(b, p + 2, u16(b, p) * 2, Charsets.UTF_16LE)
                 }
             }.onFailure { out += "" }
         }
         return out
     }
 
-    fun components(b: ByteArray): Set<String> {
-        val out = mutableSetOf<String>()
+    private inline fun walk(b: ByteArray, onElement: (Int, Int, String, List<Triple<String, String, String>>) -> Unit) {
         val p = pool(b)
         var i = 0
         while (i + 8 <= b.size) {
             val type = u16(b, i)
             val size = u32(b, i + 4)
             if (size <= 0) break
-            if (type == 0x0001) {
+            if (type == 0x0001 && i + 36 <= b.size) {
                 val name = p.getOrNull(u32(b, i + 20)) ?: ""
-                if (name == "component") {
-                    var j = i + u16(b, i + 2)
-                    val end = i + size
-                    while (j + 20 <= end) {
-                        val t2 = u16(b, j)
-                        val s2 = u32(b, j + 4)
-                        if (s2 <= 0) break
-                        if (t2 == 0x0003) {
-                            val attr = p.getOrNull(u32(b, j + 4)) ?: ""
-                            if (attr == "name") {
-                                val raw = u32(b, j + 8)
-                                val v = p.getOrNull(raw) ?: p.getOrNull(u32(b, j + 16)) ?: ""
-                                if (v.isNotEmpty()) out += v
-                            }
-                        }
-                        j += s2
-                    }
+                val astart = u16(b, i + 24)
+                val asize = u16(b, i + 26).let { if (it <= 0) 20 else it }
+                val acount = u16(b, i + 28)
+                val attrs = ArrayList<Triple<String, String, String>>(acount)
+                var j = i + 16 + astart
+                for (k in 0 until acount) {
+                    if (j + asize > b.size) break
+                    val an = p.getOrNull(u32(b, j + 4)) ?: ""
+                    val raw = u32(b, j + 8)
+                    val rv = if (raw != -1) p.getOrNull(raw).orEmpty() else ""
+                    val dv = p.getOrNull(u32(b, j + 16)).orEmpty()
+                    attrs += Triple(an, rv, dv)
+                    j += asize
                 }
+                onElement(i, i + size, name, attrs)
             }
             i += size
+        }
+    }
+
+    fun components(b: ByteArray): Set<String> {
+        val out = mutableSetOf<String>()
+        walk(b) { _, _, name, attrs ->
+            if (name == "component") for (a in attrs) if (a.first == "name") {
+                val v = a.second.ifEmpty { a.third }
+                if (v.isNotEmpty()) out += v
+            }
         }
         return out
     }
 
     fun remove(b: ByteArray, drop: (String) -> Boolean): ByteArray {
-        val p = pool(b)
         val kill = mutableListOf<IntRange>()
-        var i = 0
-        while (i + 8 <= b.size) {
-            val type = u16(b, i)
-            val size = u32(b, i + 4)
-            if (size <= 0) break
-            if (type == 0x0001) {
-                val name = p.getOrNull(u32(b, i + 20)) ?: ""
-                if (drop(name)) {
-                    var j = i + u16(b, i + 2)
-                    val end = i + size
-                    var close = end
-                    while (j + 20 <= end) {
-                        val t2 = u16(b, j)
-                        val s2 = u32(b, j + 4)
-                        if (s2 <= 0) break
-                        if (t2 == 0x0003) {
-                            val attr = p.getOrNull(u32(b, j + 4)) ?: ""
-                            if (attr == "name") {
-                                val v = p.getOrNull(u32(b, j + 8)) ?: p.getOrNull(u32(b, j + 16)) ?: ""
-                                if (v.isNotEmpty() && drop(v)) { close = j + s2; break }
-                            }
-                        }
-                        j += s2
-                    }
-                    kill += i until close
-                }
+        walk(b) { start, end, name, attrs ->
+            var hit = drop(name)
+            if (!hit) for (a in attrs) if (a.first == "name") {
+                val v = a.second.ifEmpty { a.third }
+                if (v.isNotEmpty() && drop(v)) { hit = true; break }
             }
-            i += size
+            if (hit) {
+                var close = end
+                if (close + 8 <= b.size && u16(b, close) == 0x0003) close += u32(b, close + 4)
+                kill += start until close
+            }
         }
         if (kill.isEmpty()) return b
         val dead = BooleanArray(b.size)
-        kill.forEach { r -> for (k in r) if (k in 0 until b.size) dead[k] = true }
+        kill.forEach { r -> for (k in r) if (k in b.indices) dead[k] = true }
         val o = ByteArrayOutputStream()
-        for (k in b.indices) if (!dead[k]) o.write(b[k].toInt())
+        for (k in b.indices) if (!dead[k]) o.write(k)
         val res = o.toByteArray()
         ByteBuffer.wrap(res).order(ByteOrder.LITTLE_ENDIAN).putInt(4, res.size)
         return res
@@ -260,7 +247,7 @@ object Axml {
 
 // ---------------- dex ----------------
 object Dex {
-    private fun load(f: File) = DexFileFactory.loadDexFile(f, Opcodes.forApi(34))
+    private fun load(f: File): DexFile = DexFileFactory.loadDexFile(f, Opcodes.forApi(34))
 
     private fun <T> temp(bytes: ByteArray, block: (DexFile) -> T): T {
         val f = File.createTempFile("ge", ".dex")
@@ -280,11 +267,10 @@ object Dex {
         Regex("(?i)(check|pass|allowed|trusted)")
     )
 
-    // class descriptors whose code mentions the given literal
     fun hotClasses(bytes: ByteArray, needle: String): Set<String> = runCatching {
         temp(bytes) { d ->
             val out = mutableSetOf<String>()
-            d.classes.forEach { c ->
+            for (c in d.classes) {
                 var found = false
                 for (m in c.methods) {
                     if (found) break
@@ -399,12 +385,14 @@ object Dex {
         if (cfg.classPatterns.isEmpty() && cfg.strings.isEmpty() && cfg.hot.isEmpty()) return bytes
         val f = File.createTempFile("ge", ".dex")
         f.writeBytes(bytes)
+        val o = File.createTempFile("geout", ".dex")
         try {
             val dex = load(f)
-            val out = ArrayList<ImmutableClassDef>(dex.classes.size)
-            for (c in dex.classes) {
-                val ms = ArrayList<Method>(c.methods.size)
-                for (m in c.methods) ms += patchMethod(m, cfg) ?: m
+            val classes: List<ClassDef> = dex.classes.toList()
+            val out = ArrayList<ImmutableClassDef>(classes.size)
+            for (c in classes) {
+                val ms = ArrayList<Method>()
+                for (m in c.methods.toList()) ms += patchMethod(m, cfg) ?: m
                 out += ImmutableClassDef(
                     c.type, c.accessFlags, c.superclass, c.interfaces, c.sourceFile,
                     c.annotations, c.fields, ms
@@ -413,11 +401,11 @@ object Dex {
             if (cfg.hits == 0) return bytes
             val pool = DexPool(Opcodes.forApi(34))
             out.forEach { pool.internClass(it) }
-            val o = ByteArrayOutputStream()
-            pool.writeTo(o)
-            return o.toByteArray()
+            pool.writeTo(FileDataStore(o))
+            return o.readBytes()
         } finally {
             f.delete()
+            o.delete()
         }
     }
 }
@@ -450,7 +438,7 @@ private fun streamContains(input: InputStream, needle: ByteArray): Boolean {
 
 // ---------------- der ----------------
 object Der {
-    private fun wrap(tag: Int, body: ByteArray): ByteArray {
+    fun wrap(tag: Int, body: ByteArray): ByteArray {
         val o = ByteArrayOutputStream()
         o.write(tag)
         when {
@@ -481,7 +469,6 @@ object Der {
 
     fun octet(b: ByteArray) = wrap(0x04, b)
     fun nullValue() = byteArrayOf(0x05, 0x00)
-    fun bool(v: Boolean) = byteArrayOf(0x01, 0x01, if (v) 0xFF.toByte() else 0x00)
     fun explicit(n: Int, body: ByteArray) = wrap(0xA0 + n, body)
     fun time(s: String) = wrap(0x18, s.toByteArray())
 
@@ -575,18 +562,19 @@ object SignV2 {
     fun sign(file: File, key: RSAPrivateKey, cert: ByteArray, spki: ByteArray) {
         val raf = RandomAccessFile(file, "rw")
         val len = raf.length().toInt()
-        var eocd = -1
         val tail = ByteArray(minOf(len, 66_000))
         raf.seek((len - tail.size).toLong())
         raf.readFully(tail)
+        var eocd = -1
         for (i in tail.size - 22 downTo 0) {
             if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4B.toByte() &&
                 tail[i + 2] == 0x05.toByte() && tail[i + 3] == 0x06.toByte()
             ) { eocd = len - tail.size + i; break }
         }
         require(eocd >= 0) { "no end of central directory" }
-        val cdSize = ByteBuffer.wrap(tail, eocd - (len - tail.size) + 12, 4).order(ByteOrder.LITTLE_ENDIAN).int
-        val cdOff = ByteBuffer.wrap(tail, eocd - (len - tail.size) + 16, 4).order(ByteOrder.LITTLE_ENDIAN).int
+        val base = eocd - (len - tail.size)
+        val cdSize = ByteBuffer.wrap(tail, base + 12, 4).order(ByteOrder.LITTLE_ENDIAN).int
+        val cdOff = ByteBuffer.wrap(tail, base + 16, 4).order(ByteOrder.LITTLE_ENDIAN).int
 
         val sections = mutableListOf<ByteArray>()
         val head = ByteArray(cdOff)
@@ -673,8 +661,9 @@ class ApkBuilder(private val src: File, private val out: File) {
             val nameB = e.name.toByteArray()
             var extra = e.extra
             if (method == 0 && storeAs(e.name)) {
-                val pad = (4 - ((raf.length() + 30 + nameB.size) % 4).toInt()) % 4
-                extra = if (pad > 0) padding(pad) else ByteArray(0)
+                var pad = 4 - ((raf.length() + 30 + nameB.size) % 4).toInt()
+                if (pad < 4) pad += 4
+                extra = padding(pad)
             }
 
             val hdr = ByteBuffer.allocate(30).order(ByteOrder.LITTLE_ENDIAN)
@@ -766,7 +755,6 @@ class ApkBuilder(private val src: File, private val out: File) {
         }
     }
 
-    // central directory walk, sizes from CD, data offset resolved from the local header
     private fun readEntries(file: File): List<E> {
         val raf = RandomAccessFile(file, "r")
         val len = raf.length().toInt()
@@ -864,6 +852,9 @@ fun digestForms(d: ByteArray): List<String> {
     return listOf(hex, hex.uppercase(), b64, b64.trimEnd('='))
 }
 
+private fun i32(b: ByteArray, o: Int): Int =
+    if (o + 4 <= b.size) ByteBuffer.wrap(b, o, 4).order(ByteOrder.LITTLE_ENDIAN).int else -1
+
 fun originalCertDigest(apk: File): ByteArray? = runCatching {
     val raf = RandomAccessFile(apk, "r")
     val len = raf.length().toInt()
@@ -890,34 +881,27 @@ fun originalCertDigest(apk: File): ByteArray? = runCatching {
     raf.seek(start.toLong())
     raf.readFully(blk)
     raf.close()
+
     var p = 8
     while (p + 12 <= blk.size - 24) {
         val pairLen = ByteBuffer.wrap(blk, p, 8).order(ByteOrder.LITTLE_ENDIAN).long.toInt()
         if (pairLen <= 4) break
-        val id = ByteBuffer.wrap(blk, p + 8, 4).order(ByteOrder.LITTLE_ENDIAN).int
+        val id = i32(blk, p + 8)
         if (id == 0x7109871a) {
             var q = p + 12
-            val end = p + 8 + pairLen
-            val signersLen = ByteBuffer.wrap(blk, q, 4).order(ByteOrder.LITTLE_ENDIAN).int
+            if (i32(blk, q) <= 0) return@runCatching null
             q += 4
-            if (signersLen <= 0) return@runCatching null
-            val sLen = ByteBuffer.wrap(blk, q, 4).order(ByteOrder.LITTLE_ENDIAN).int
             q += 4
-            val sdLen = ByteBuffer.wrap(blk, q, 4).order(ByteOrder.LITTLE_ENDIAN).int
+            val digests = i32(blk, q)
+            if (digests < 0) return@runCatching null
+            q += 4 + digests
+            if (i32(blk, q) < 0) return@runCatching null
             q += 4
-            q += sdLen
-            val sigsLen = ByteBuffer.wrap(blk, q, 4).order(ByteOrder.LITTLE_ENDIAN).int
+            val certLen = i32(blk, q)
+            if (certLen <= 0 || q + 4 + certLen > blk.size) return@runCatching null
             q += 4
-            val s2 = ByteBuffer.wrap(blk, q, 4).order(ByteOrder.LITTLE_ENDIAN).int
-            q += 4
-            q += s2
-            val pkLen = ByteBuffer.wrap(blk, q, 4).order(ByteOrder.LITTLE_ENDIAN).int
-            q += 4
-            if (q + pkLen > blk.size || q + pkLen > end) return@runCatching null
-            val spki = blk.copyOfRange(q, q + pkLen)
-            val kf = KeyFactory.getInstance("RSA")
-            val pub = kf.generatePublic(java.security.spec.X509EncodedKeySpec(spki))
-            MessageDigest.getInstance("SHA-256").digest(pub.encoded)
+            val der = blk.copyOfRange(q, q + certLen)
+            return@runCatching MessageDigest.getInstance("SHA-256").digest(der)
         } else p += 8 + pairLen
     }
     null
@@ -976,7 +960,6 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
         val needle = "ERR-500D"
         val needleBytes = needle.toByteArray()
 
-        // one read per dex: detect the hot class, then patch from the same bytes
         val hot = mutableSetOf<String>()
         val cache = HashMap<String, ByteArray>()
         dexes.forEach { name ->
@@ -1065,9 +1048,8 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
 
         emit(Progress(Stage.INSTALL, 0.95f))
         if (saved != null) runCatching {
-            val uri = Uri.parse(saved)
             val i = Intent(Intent.ACTION_VIEW)
-                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .setDataAndType(Uri.parse(saved), "application/vnd.android.package-archive")
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             ctx.startActivity(i)
         }.onFailure { Log.d("install", "open failed: ${it.message}") }
@@ -1105,21 +1087,26 @@ private fun GoldenEyes() {
     var err by remember { mutableStateOf<String?>(null) }
     val logs by Log.lines.collectAsState()
 
+    fun infoOf(f: File): Pair<String, String> {
+        val pi = ctx.packageManager.getPackageArchiveInfo(f.absolutePath, 0)
+        val pkg = pi?.packageName ?: f.name
+        val label = pi?.applicationInfo?.let { ai ->
+            ai.sourceDir = f.absolutePath
+            ctx.packageManager.getApplicationLabel(ai).toString()
+        } ?: pkg
+        return pkg to label
+    }
+
     val pickApk = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u ->
         if (u == null) return@rememberLauncherForActivityResult
         runCatching {
-            val name = u.lastPathSegment?.substringAfterLast('/') ?: "base.apk"
-            val f = File(ctx.cacheDir, name)
+            val f = File(ctx.cacheDir, "picked.apk")
             ctx.contentResolver.openInputStream(u)?.use { i -> f.outputStream().use { i.copyTo(it) } }
-            val pkg = ctx.packageManager.getPackageArchiveInfo(f.absolutePath, 0)?.packageName ?: name
-            val label = ctx.packageManager.getPackageArchiveInfo(f.absolutePath, 0)
-                ?.applicationInfo?.let { ai ->
-                    ai.sourceDir = f.absolutePath
-                    ctx.packageManager.getApplicationLabel(ai).toString()
-                } ?: pkg
-            rep = scan(App(pkg, label, f.absolutePath), pickRule(App(pkg, label, f.absolutePath)))
+            val (pkg, label) = infoOf(f)
+            val app = App(pkg, label, f.absolutePath)
+            rep = scan(app, pickRule(app))
             scr = Scr.FOUND
-        }.onFailure { err = it.message }
+        }.onFailure { err = it.message; scr = Scr.DONE }
     }
 
     val pickSo = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u ->
@@ -1235,7 +1222,7 @@ private fun GoldenEyes() {
                         Spacer(Modifier.height(10.dp))
                         Text("apk saved to Downloads. uninstall the store version first.", color = Muted, fontSize = 11.sp)
                         Spacer(Modifier.height(14.dp))
-                        GoldBtn("log") { Log.clear(); scr = Scr.HOME }
+                        GoldBtn("clear log") { Log.clear(); scr = Scr.HOME }
                     }
                 }
             }
@@ -1277,6 +1264,7 @@ private fun GoldBtn(text: String, onClick: () -> Unit) {
     Button(
         onClick = onClick,
         shape = RoundedCornerShape(6.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Grey800, contentColor = Gold)
     ) { Text(text, fontSize = 12.sp) }
 }
