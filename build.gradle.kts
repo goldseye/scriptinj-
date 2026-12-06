@@ -36,4 +36,5 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("org.smali:dexlib2:2.5.2") { exclude(group = "com.google.guava") }
     implementation("com.google.guava:guava:33.2.1-android")
+    implementation("com.android.tools.build:apksig:8.1.0")
 }
