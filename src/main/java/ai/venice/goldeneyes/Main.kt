@@ -53,6 +53,7 @@ import org.jf.dexlib2.writer.io.FileDataStore
 import org.jf.dexlib2.writer.pool.DexPool
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.io.RandomAccessFile
 import java.math.BigInteger
 import java.nio.ByteBuffer
@@ -65,6 +66,7 @@ import java.security.interfaces.RSAPrivateCrtKey
 import java.security.interfaces.RSAPrivateKey
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.RSAPublicKeySpec
+import java.security.spec.X509EncodedKeySpec
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -314,10 +316,9 @@ object Dex {
         try { f.writeBytes(bytes); return block(load(f)) } finally { f.delete() }
     }
 
-    fun classes(bytes: ByteArray): List<String> = temp(bytes) { d -> d.classes.map { it.type } }
-
-    fun loaders(bytes: ByteArray): List<String> = temp(bytes) { d ->
-        val out = mutableListOf<String>()
+    fun inspect(bytes: ByteArray): Pair<List<String>, List<String>> = temp(bytes) { d ->
+        val cls = d.classes.map { it.type }
+        val ld = mutableListOf<String>()
         d.classes.forEach { c ->
             c.methods.forEach { m ->
                 var pending: String? = null
@@ -326,13 +327,13 @@ object Dex {
                         pending = (i as? ReferenceInstruction)?.reference?.let { (it as? StringReference)?.string }
                     } else if (i.opcode == Opcode.INVOKE_STATIC || i.opcode == Opcode.INVOKE_STATIC_RANGE) {
                         val r = (i as? ReferenceInstruction)?.reference as? MethodReference
-                        if (r != null && r.definingClass == "Ljava/lang/System;" && r.name == "loadLibrary") pending?.let { out += it }
+                        if (r != null && r.definingClass == "Ljava/lang/System;" && r.name == "loadLibrary") pending?.let { ld += it }
                         pending = null
                     }
                 }
             }
         }
-        out.distinct()
+        cls to ld.distinct()
     }
 
     class Cfg(
@@ -347,6 +348,7 @@ object Dex {
         return n
     }
 
+    // "false"/"true" for booleans, "empty" for strings, "null" for other objects
     private fun verdict(name: String, ret: String): String? {
         if (ret == "V") return null
         if (ret == "Z") {
@@ -354,6 +356,7 @@ object Dex {
             if (trueish.containsMatchIn(name)) return "true"
             return null
         }
+        if (ret == "Ljava/lang/String;") return "empty"
         if (nullish.containsMatchIn(name)) return "null"
         return null
     }
@@ -364,6 +367,10 @@ object Dex {
         val obj = t.startsWith("L") || t.startsWith("[")
         val insns: List<Instruction> = when {
             t == "V" -> listOf(ImmutableInstruction10x(Opcode.RETURN_VOID))
+            value == "empty" -> listOf(
+                ImmutableInstruction21c(Opcode.CONST_STRING, 0, ImmutableStringReference("")),
+                ImmutableInstruction11x(Opcode.RETURN_OBJECT, 0)
+            )
             wide -> listOf(ImmutableInstruction21s(Opcode.CONST_WIDE_16, 0, 0), ImmutableInstruction11x(Opcode.RETURN_WIDE, 0))
             obj -> listOf(ImmutableInstruction11n(Opcode.CONST_4, 0, 0), ImmutableInstruction11x(Opcode.RETURN_OBJECT, 0))
             t == "Z" -> {
@@ -438,6 +445,7 @@ object Dex {
                     )
                 )
             }
+            if (cfg.hits == 0) return bytes
             val store = FileDataStore(outFile)
             pool.writeTo(store)
             store.close()
@@ -497,10 +505,8 @@ fun originalCertDigest(apk: File): ByteArray? = runCatching {
                 val value = ByteArray((plen - 4).toInt())
                 raf.readFully(value)
                 fun i32(at: Int) = ByteBuffer.wrap(value, at, 4).order(ByteOrder.LITTLE_ENDIAN).getInt()
-                var q = 4
-                q += 4
-                q += 4
-                val digestsLen = i32(q); q += 4 + digestsLen
+                var q = 12
+                val signedLen = i32(q); q += 4 + signedLen
                 val certsLen = i32(q); q += 4
                 if (certsLen < 4) return@use null
                 val certLen = i32(q); q += 4
@@ -611,24 +617,21 @@ object SignV2 {
         return md.digest()
     }
 
-    fun sign(apk: File, key: RSAPrivateKey, cert: ByteArray, spki: ByteArray) {
-        val raf = RandomAccessFile(apk, "rw")
+    private fun findEocd(raf: RandomAccessFile): Int {
         val len = raf.length().toInt()
         val tail = ByteArray(minOf(len, 66000))
         raf.seek((len - tail.size).toLong()); raf.readFully(tail)
-        var eo = -1
         for (i in tail.size - 22 downTo 0) {
             if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4B.toByte() &&
                 tail[i + 2] == 0x05.toByte() && tail[i + 3] == 0x06.toByte()
-            ) { eo = len - tail.size + i; break }
+            ) return len - tail.size + i
         }
-        require(eo >= 0) { "EOCD not found" }
-        val eocd = ByteArray(len - eo)
-        raf.seek(eo.toLong()); raf.readFully(eocd)
-        val bb = ByteBuffer.wrap(eocd).order(ByteOrder.LITTLE_ENDIAN)
-        val cdSize = bb.getInt(12)
-        val cdOff = bb.getInt(16)
+        return -1
+    }
 
+    private fun contentDigest(
+        raf: RandomAccessFile, sec1End: Int, cdOff: Int, cdSize: Int, eocd: ByteArray, patch: Int
+    ): ByteArray {
         val digests = ArrayList<ByteArray>()
 
         fun feed(off: Int, size: Int) {
@@ -643,11 +646,11 @@ object SignV2 {
             }
         }
 
-        feed(0, cdOff)
+        feed(0, sec1End)
         feed(cdOff, cdSize)
 
         val patched = eocd.copyOf()
-        ByteBuffer.wrap(patched).order(ByteOrder.LITTLE_ENDIAN).putInt(16, cdOff)
+        ByteBuffer.wrap(patched).order(ByteOrder.LITTLE_ENDIAN).putInt(16, patch)
         var o3 = 0
         while (o3 < patched.size) {
             val k = minOf(CH, patched.size - o3)
@@ -663,7 +666,21 @@ object SignV2 {
         md.update((count ushr 8).toByte())
         md.update(count.toByte())
         digests.forEach { md.update(it) }
-        val contentDigest = md.digest()
+        return md.digest()
+    }
+
+    fun sign(apk: File, key: RSAPrivateKey, cert: ByteArray, spki: ByteArray) {
+        val raf = RandomAccessFile(apk, "rw")
+        val len = raf.length().toInt()
+        val eo = findEocd(raf)
+        require(eo >= 0) { "EOCD not found" }
+        val eocd = ByteArray(len - eo)
+        raf.seek(eo.toLong()); raf.readFully(eocd)
+        val bb = ByteBuffer.wrap(eocd).order(ByteOrder.LITTLE_ENDIAN)
+        val cdSize = bb.getInt(12)
+        val cdOff = bb.getInt(16)
+
+        val contentDigest = contentDigest(raf, cdOff, cdOff, cdSize, eocd, cdOff)
 
         val digestItem = B().also { it.l32(ALG); it.lp(contentDigest) }.toByteArray()
         val digestsSeq = lp(lp(digestItem))
@@ -695,6 +712,59 @@ object SignV2 {
         raf.setLength(raf.filePointer)
         raf.close()
     }
+
+    fun selfCheck(apk: File): String = runCatching {
+        RandomAccessFile(apk, "r").use { raf ->
+            val len = raf.length().toInt()
+            val eo = findEocd(raf)
+            if (eo < 0) return@use "no eocd"
+            val eocd = ByteArray(len - eo)
+            raf.seek(eo.toLong()); raf.readFully(eocd)
+            val bb = ByteBuffer.wrap(eocd).order(ByteOrder.LITTLE_ENDIAN)
+            val cdSize = bb.getInt(12)
+            val cdOff = bb.getInt(16)
+            if (cdOff < 24) return@use "no block"
+            val foot = ByteArray(24)
+            raf.seek((cdOff - 24).toLong()); raf.readFully(foot)
+            if (String(foot, 8, 16) != MAGIC) return@use "bad magic"
+            val blockSize = ByteBuffer.wrap(foot).order(ByteOrder.LITTLE_ENDIAN).getLong(0)
+            val start = (cdOff - 8 - blockSize).toInt()
+            if (start < 0) return@use "bad block size"
+            raf.seek(start.toLong())
+            val hdr = ByteArray(12)
+            raf.readFully(hdr)
+            val hb = ByteBuffer.wrap(hdr).order(ByteOrder.LITTLE_ENDIAN)
+            val plen = hb.getLong(0)
+            val id = hb.getInt(8)
+            if (id != ID) return@use "no v2 pair"
+            val value = ByteArray((plen - 4).toInt())
+            raf.readFully(value)
+            fun i32(at: Int) = ByteBuffer.wrap(value, at, 4).order(ByteOrder.LITTLE_ENDIAN).getInt()
+            var q = 12
+            val signedLen = i32(q); q += 4
+            val signedData = value.copyOfRange(q, q + signedLen); q += signedLen
+            q += 4
+            q += 4
+            q += 4
+            val sigLen = i32(q); q += 4
+            val sig = value.copyOfRange(q, q + sigLen); q += sigLen
+            val pkLen = i32(q); q += 4
+            val spki = value.copyOfRange(q, q + pkLen)
+
+            val pub = KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(spki))
+            val sigOk = Signature.getInstance("SHA256withRSA").run {
+                initVerify(pub); update(signedData); verify(sig)
+            }
+
+            var w = 4
+            w += 4
+            w += 4
+            val dl = i32(w); w += 4
+            val expected = value.copyOfRange(w, w + dl)
+            val actual = contentDigest(raf, start, cdOff, cdSize, eocd, start)
+            "sig=$sigOk digest=${expected.contentEquals(actual)}"
+        }
+    }.getOrElse { "selfcheck threw: ${it.message}" }
 }
 
 // ---------------- apk builder ----------------
@@ -708,67 +778,20 @@ class ApkBuilder(private val src: File, private val out: File) {
 
     fun build() {
         val entries = readEntries(src)
+        val present = entries.mapTo(HashSet()) { it.name }
         val raf = RandomAccessFile(out, "rw")
         raf.setLength(0)
         val central = mutableListOf<ByteArray>()
         val srcRaf = RandomAccessFile(src, "r")
+        val zip = ZipFile(src)
 
         for (e in entries) {
             if (e.name in dropped) continue
-            val data = replaced[e.name]
-            val method: Int
-            val crc: Int
-            val csize: Int
-            val usize: Int
-            var payload: ByteArray? = null
-            if (data != null) {
-                payload = if (storeAs(e.name)) data else deflate(data)
-                method = if (storeAs(e.name)) 0 else 8
-                crc = crc32(data)
-                csize = payload.size
-                usize = data.size
-            } else {
-                method = e.method
-                crc = e.crc
-                csize = e.csize
-                usize = e.usize
-            }
-
-            val nameBytes = e.name.toByteArray(Charsets.UTF_8)
-            val offset = raf.filePointer.toInt()
-            val align = if (storeAs(e.name) && e.name.endsWith(".so")) 4096 else if (storeAs(e.name)) 4 else 1
-            var extra = e.extra
-            if (align > 1) {
-                var pad = align - ((offset + 30 + nameBytes.size) % align)
-                if (pad == align) pad = 0
-                if (pad in 1..3) pad += align
-                if (pad > 0) {
-                    val ex = ByteArray(4 + pad)
-                    ByteBuffer.wrap(ex).order(ByteOrder.LITTLE_ENDIAN).putShort(0xD9.toShort()).putShort((pad - 4).toShort())
-                    extra = ex
-                }
-            }
-
-            val head = ByteBuffer.allocate(30).order(ByteOrder.LITTLE_ENDIAN)
-            head.putInt(0x04034b50)
-            head.putShort(20); head.putShort(0); head.putShort(method.toShort())
-            head.putShort(0); head.putShort(0)
-            head.putInt(crc); head.putInt(csize); head.putInt(usize)
-            head.putShort(nameBytes.size.toShort()); head.putShort(extra.size.toShort())
-            raf.write(head.array())
-            raf.write(nameBytes)
-            raf.write(extra)
-            if (payload != null) raf.write(payload) else copy(srcRaf, raf, e.dataOff, csize.toLong())
-
-            val ch = ByteBuffer.allocate(46).order(ByteOrder.LITTLE_ENDIAN)
-            ch.putInt(0x02014b50)
-            ch.putShort(20); ch.putShort(20); ch.putShort(0); ch.putShort(method.toShort())
-            ch.putShort(0); ch.putShort(0)
-            ch.putInt(crc); ch.putInt(csize); ch.putInt(usize)
-            ch.putShort(nameBytes.size.toShort()); ch.putShort(extra.size.toShort()); ch.putShort(0)
-            ch.putShort(0); ch.putShort(0); ch.putInt(0)
-            ch.putInt(offset)
-            central += ch.array() + nameBytes + extra
+            write(raf, zip, srcRaf, central, e.name, e, replaced[e.name])
+        }
+        for ((name, data) in replaced) {
+            if (name in present || name in dropped) continue
+            write(raf, zip, srcRaf, central, name, null, data)
         }
 
         val cdOff = raf.filePointer.toInt()
@@ -782,6 +805,77 @@ class ApkBuilder(private val src: File, private val out: File) {
         raf.write(eocd.array())
         raf.close()
         srcRaf.close()
+        zip.close()
+    }
+
+    private fun write(
+        out: RandomAccessFile, zip: ZipFile, src: RandomAccessFile,
+        central: MutableList<ByteArray>, name: String, e: E?, data: ByteArray?
+    ) {
+        val stored = storeAs(name)
+        val ze = if (data == null && stored) zip.getEntry(name) else null
+        val method: Int
+        val crc: Int
+        val csize: Int
+        val usize: Int
+        var payload: ByteArray? = null
+        if (data != null) {
+            payload = if (stored) data else deflate(data)
+            method = if (stored) 0 else 8
+            crc = crc32(data)
+            csize = payload.size
+            usize = data.size
+        } else if (ze != null) {
+            method = 0
+            crc = ze.crc.toInt()
+            csize = ze.size.toInt()
+            usize = ze.size.toInt()
+        } else {
+            method = e!!.method
+            crc = e.crc
+            csize = e.csize
+            usize = e.usize
+        }
+
+        val nameBytes = name.toByteArray(Charsets.UTF_8)
+        val offset = out.filePointer.toInt()
+        val align = if (stored && name.endsWith(".so")) 4096 else if (stored) 4 else 1
+        var extra = e?.extra ?: ByteArray(0)
+        if (align > 1) {
+            var pad = align - ((offset + 30 + nameBytes.size) % align)
+            if (pad == align) pad = 0
+            if (pad in 1..3) pad += align
+            if (pad > 0) {
+                val ex = ByteArray(4 + pad)
+                ByteBuffer.wrap(ex).order(ByteOrder.LITTLE_ENDIAN).putShort(0xD9.toShort()).putShort((pad - 4).toShort())
+                extra = ex
+            }
+        }
+
+        val head = ByteBuffer.allocate(30).order(ByteOrder.LITTLE_ENDIAN)
+        head.putInt(0x04034b50)
+        head.putShort(20); head.putShort(0); head.putShort(method.toShort())
+        head.putShort(0); head.putShort(0)
+        head.putInt(crc); head.putInt(csize); head.putInt(usize)
+        head.putShort(nameBytes.size.toShort()); head.putShort(extra.size.toShort())
+        out.write(head.array())
+        out.write(nameBytes)
+        out.write(extra)
+        when {
+            payload != null -> out.write(payload)
+            ze != null -> zip.getInputStream(ze).use { copyStream(it, out) }
+            else -> copy(src, out, e!!.dataOff, csize.toLong())
+        }
+
+        val ch = ByteBuffer.allocate(46).order(ByteOrder.LITTLE_ENDIAN)
+        ch.putInt(0x02014b50)
+        ch.putShort(20); ch.putShort(20); ch.putShort(0); ch.putShort(method.toShort())
+        ch.putShort(0); ch.putShort(0)
+        ch.putInt(crc); ch.putInt(csize); ch.putInt(usize)
+        ch.putShort(nameBytes.size.toShort()); ch.putShort(extra.size.toShort()); ch.putShort(0)
+        ch.putShort(0); ch.putShort(0); ch.putInt(0)
+        ch.putInt(offset)
+        central += ch.array() + nameBytes + extra
     }
 
     private fun copy(src: RandomAccessFile, dst: RandomAccessFile, off: Long, len: Long) {
@@ -793,6 +887,15 @@ class ApkBuilder(private val src: File, private val out: File) {
             if (n <= 0) break
             dst.write(buf, 0, n)
             left -= n
+        }
+    }
+
+    private fun copyStream(i: InputStream, dst: RandomAccessFile) {
+        val buf = ByteArray(64 * 1024)
+        while (true) {
+            val n = i.read(buf)
+            if (n <= 0) break
+            dst.write(buf, 0, n)
         }
     }
 
@@ -815,27 +918,60 @@ class ApkBuilder(private val src: File, private val out: File) {
         return c.value.toInt()
     }
 
+    // central directory is authoritative for sizes and crc
     private fun readEntries(f: File): List<E> {
         val list = mutableListOf<E>()
         val raf = RandomAccessFile(f, "r")
         val len = raf.length().toInt()
-        val b = ByteArray(30)
+        val tailLen = minOf(len, 66000)
+        val tail = ByteArray(tailLen)
+        raf.seek((len - tailLen).toLong()); raf.readFully(tail)
+        var eo = -1
+        for (i in tailLen - 22 downTo 0) {
+            if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4B.toByte() &&
+                tail[i + 2] == 0x05.toByte() && tail[i + 3] == 0x06.toByte()
+            ) { eo = len - tailLen + i; break }
+        }
+        if (eo < 0) { raf.close(); return list }
+        val eocd = ByteArray(22)
+        raf.seek(eo.toLong()); raf.readFully(eocd)
+        val eb = ByteBuffer.wrap(eocd).order(ByteOrder.LITTLE_ENDIAN)
+        val count = eb.getShort(10).toInt() and 0xFFFF
+        val cdSize = eb.getInt(12)
+        val cdOff = eb.getInt(16)
+        if (count == 0 || cdOff <= 0 || cdSize <= 0 || cdOff + cdSize > len) { raf.close(); return list }
+        val cd = ByteArray(cdSize)
+        raf.seek(cdOff.toLong()); raf.readFully(cd)
+        val b = ByteBuffer.wrap(cd).order(ByteOrder.LITTLE_ENDIAN)
         var p = 0
-        while (p + 30 <= len) {
-            raf.seek(p.toLong()); raf.readFully(b)
-            val bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
-            if (bb.getInt(0) != 0x04034b50) break
-            val fl = bb.getShort(6).toInt(); val m = bb.getShort(8).toInt()
-            val crc = bb.getInt(14); val cs = bb.getInt(18); val us = bb.getInt(22)
-            val nl = bb.getShort(26).toInt(); val el = bb.getShort(28).toInt()
-            val nb = ByteArray(nl).also { raf.readFully(it) }
-            val ex = ByteArray(el).also { raf.readFully(it) }
-            val off = p + 30 + nl + el
-            val name = String(nb)
+        var seen = 0
+        while (seen < count && p + 46 <= cd.size) {
+            if (b.getInt(p) != 0x02014b50) break
+            val m = b.getShort(p + 10).toInt()
+            val crc = b.getInt(p + 16)
+            val cs = b.getInt(p + 20)
+            val us = b.getInt(p + 24)
+            val nl = b.getShort(p + 28).toInt() and 0xFFFF
+            val el = b.getShort(p + 30).toInt() and 0xFFFF
+            val cl = b.getShort(p + 32).toInt() and 0xFFFF
+            val lo = b.getInt(p + 42)
+            if (p + 46 + nl > cd.size) break
+            val name = String(cd, p + 46, nl)
+            p += 46 + nl + el + cl
+            seen++
+
+            val lh = ByteArray(30)
+            raf.seek(lo.toLong()); raf.readFully(lh)
+            val lb = ByteBuffer.wrap(lh).order(ByteOrder.LITTLE_ENDIAN)
+            val lnl = lb.getShort(26).toInt() and 0xFFFF
+            val lel = lb.getShort(28).toInt() and 0xFFFF
+            val extra = ByteArray(lel)
+            raf.seek((lo + 30 + lnl).toLong()); raf.readFully(extra)
+            val dataOff = (lo + 30 + lnl + lel).toLong()
+
             val sig = name.startsWith("META-INF/") &&
                 (name.endsWith(".RSA") || name.endsWith(".SF") || name.endsWith(".DSA") || name.endsWith(".EC"))
-            if (!sig) list += E(name, m, crc, cs, us, off.toLong(), ex)
-            p = off + cs + (if (fl and 8 != 0) 16 else 0)
+            if (!sig) list += E(name, m, crc, cs, us, dataOff, extra)
         }
         raf.close()
         return list
@@ -856,18 +992,20 @@ fun scan(app: App, r: Rule): Report {
                         out += Finding("f${n++}", Kind.LIB, name, "native anti-cheat library", 90)
                 }
                 name.matches(Regex("classes\\d*\\.dex")) -> {
-                    val bytes = z.getInputStream(e).use { it.readBytes() }
-                    Dex.classes(bytes).forEach { c ->
+                    val bytes = runCatching { z.getInputStream(e).use { it.readBytes() } }.getOrNull() ?: continue
+                    val hit = runCatching { Dex.inspect(bytes) }.getOrNull() ?: continue
+                    hit.first.forEach { c ->
                         if (r.dex.any { it.containsMatchIn(c) })
                             out += Finding("f${n++}", Kind.DEX, c, "suspect class in $name", 60)
                     }
-                    Dex.loaders(bytes).forEach { l ->
+                    hit.second.forEach { l ->
                         if (l in r.loaders) out += Finding("f${n++}", Kind.LOADER, l, "native loader call", 70)
                     }
                 }
                 name == "AndroidManifest.xml" -> {
-                    val bytes = z.getInputStream(e).use { it.readBytes() }
-                    Axml.components(bytes).forEach { (tag, v) ->
+                    val bytes = runCatching { z.getInputStream(e).use { it.readBytes() } }.getOrNull() ?: continue
+                    val comps = runCatching { Axml.components(bytes) }.getOrNull() ?: continue
+                    comps.forEach { (tag, v) ->
                         if (r.man.any { it.containsMatchIn(v) })
                             out += Finding("f${n++}", Kind.MANIFEST, v, "$tag component", 50)
                     }
@@ -947,7 +1085,7 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
 
         emit(Progress(Stage.DEX, 0.34f))
         val names = ZipFile(src).use { z -> z.entries().toList().map { it.name } }
-        if (!bypass) on.filter { it.kind == Kind.LOADER }.forEach { strings[it.entry] = "ge_payload" }
+        if (o.menuSo != null) on.filter { it.kind == Kind.LOADER }.forEach { strings[it.entry] = "ge_payload" }
         val classes = on.filter { it.kind == Kind.DEX }.map { it.entry }
         val dexes = names.filter { it.matches(Regex("classes\\d*\\.dex")) }
 
@@ -963,9 +1101,9 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
             emit(Progress(Stage.DEX, 0.34f + 0.2f * (i + 1) / dexes.size))
         }
 
-        if (!bypass) {
+        if (o.menuSo != null) {
             emit(Progress(Stage.INJECT, 0.56f))
-            if (o.menuSo != null) b.replaced["lib/arm64-v8a/libge_payload.so"] = o.menuSo.readBytes()
+            b.replaced["lib/arm64-v8a/libge_payload.so"] = o.menuSo.readBytes()
         }
 
         emit(Progress(Stage.BUILD, 0.64f))
@@ -974,6 +1112,7 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
         emit(Progress(Stage.SIGN, 0.78f))
         val out = File(work, "out.apk")
         SignV2.sign(out, id.first, id.second, id.third)
+        Log.d("sign", SignV2.selfCheck(out))
 
         val final = File(File(ctx.filesDir, "patched").apply { mkdirs() }, "${r.app.packageName}.apk")
         out.copyTo(final, true)
@@ -1276,11 +1415,9 @@ private fun Root() {
                                 Text("stub ban checks to false", color = Muted, fontSize = 9.sp)
                             }
                         }
-                        if (mode == Mode.REMOVE) {
-                            Spacer(Modifier.height(6.dp))
-                            GoldBtn(if (menuSo == null) "pick menu .so" else "menu: ${menuSo?.name}") {
-                                pickSo.launch(arrayOf("*/*"))
-                            }
+                        Spacer(Modifier.height(6.dp))
+                        GoldBtn(if (menuSo == null) "pick menu .so" else "menu: ${menuSo?.name}") {
+                            pickSo.launch(arrayOf("*/*"))
                         }
                     }
                     Spacer(Modifier.height(10.dp))
