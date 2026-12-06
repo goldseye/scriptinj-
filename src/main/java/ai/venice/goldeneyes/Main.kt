@@ -177,6 +177,28 @@ fun installedApps(ctx: Context): List<App> {
     return out.sortedBy { it.label.lowercase() }
 }
 
+// ---------------- byte search ----------------
+fun findBytes(h: ByteArray, n: ByteArray): Int {
+    if (n.isEmpty() || h.size < n.size) return -1
+    outer@ for (i in 0..h.size - n.size) {
+        for (j in n.indices) if (h[i + j] != n[j]) continue@outer
+        return i
+    }
+    return -1
+}
+
+fun streamContains(input: InputStream, needle: ByteArray): Boolean {
+    val buf = ByteArray(1 shl 16)
+    var carry = ByteArray(0)
+    while (true) {
+        val n = input.read(buf)
+        if (n <= 0) return false
+        val hay = carry + buf.copyOf(n)
+        if (findBytes(hay, needle) >= 0) return true
+        carry = if (hay.size >= needle.size) hay.copyOfRange(hay.size - needle.size + 1, hay.size) else hay
+    }
+}
+
 // ---------------- axml ----------------
 object Axml {
     private fun u16(b: ByteArray, o: Int) = ByteBuffer.wrap(b, o, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
@@ -305,12 +327,13 @@ object Axml {
 object Dex {
     private val api = Opcodes.forApi(34)
 
-    private val trueish = Regex("(?i)(valid|integrity|attest|licen|genuine|trust|verif|pass)")
-    private val falseish = Regex("(?i)(ban|tamper|modif|debug|root|emul|hack|cheat|jailbr|detect)")
+    private val trueish = Regex("(?i)(valid|integrity|attest|licen|genuine|trust|verif|pass|offic)")
+    private val falseish = Regex("(?i)(ban|tamper|modif|debug|root|emul|hack|cheat|jailbr|detect|fail)")
     private val nullish = Regex("(?i)(reason|message|msg|state|status)")
+    private val installerish = Regex("(?i)(installer|installsource|installingsource|installorigin)")
 
     val bypassMethods = listOf(
-        Regex("(?i)(ban|valid|integrity|attest|licen|genuine|trust|verif|tamper|modif|debug|root|emul|hack|cheat|jailbr|detect|reason|message)")
+        Regex("(?i)(ban|valid|integrity|attest|licen|genuine|trust|verif|validat|tamper|modif|debug|root|emul|hack|cheat|jailbr|detect|reason|message|offic|installer)")
     )
 
     private fun load(f: File) = DexFileFactory.loadDexFile(f, api)
@@ -340,10 +363,31 @@ object Dex {
         cls to ld.distinct()
     }
 
+    // classes that mention the error string
+    fun hotClasses(bytes: ByteArray, needle: String): Set<String> = runCatching {
+        temp(bytes) { d ->
+            val out = mutableSetOf<String>()
+            d.classes.forEach { c ->
+                var found = false
+                c.methods.forEach { m ->
+                    if (!found) m.implementation?.instructions?.forEach { i ->
+                        if (!found && i.opcode == Opcode.CONST_STRING) {
+                            val s = (i as? ReferenceInstruction)?.reference as? StringReference
+                            if (s != null && s.string.contains(needle)) found = true
+                        }
+                    }
+                }
+                if (found) out += c.type
+            }
+            out
+        }
+    }.getOrDefault(emptySet())
+
     class Cfg(
         val classPatterns: List<Regex>,
         val methodPatterns: List<Regex> = emptyList(),
-        val strings: Map<String, String> = emptyMap()
+        val strings: Map<String, String> = emptyMap(),
+        val hot: Set<String> = emptySet()
     ) { var hits = 0 }
 
     private fun insSize(m: Method): Int {
@@ -354,6 +398,7 @@ object Dex {
 
     private fun verdict(name: String, ret: String): String? {
         if (ret == "V") return null
+        if (installerish.containsMatchIn(name) && ret == "Ljava/lang/String;") return "playstore"
         if (ret == "Z") {
             if (falseish.containsMatchIn(name)) return "false"
             if (trueish.containsMatchIn(name)) return "true"
@@ -374,6 +419,10 @@ object Dex {
                 ImmutableInstruction21c(Opcode.CONST_STRING, 0, ImmutableStringReference("")),
                 ImmutableInstruction11x(Opcode.RETURN_OBJECT, 0)
             )
+            value == "playstore" -> listOf(
+                ImmutableInstruction21c(Opcode.CONST_STRING, 0, ImmutableStringReference("com.android.vending")),
+                ImmutableInstruction11x(Opcode.RETURN_OBJECT, 0)
+            )
             wide -> listOf(ImmutableInstruction21s(Opcode.CONST_WIDE_16, 0, 0), ImmutableInstruction11x(Opcode.RETURN_WIDE, 0))
             obj -> listOf(ImmutableInstruction11n(Opcode.CONST_4, 0, 0), ImmutableInstruction11x(Opcode.RETURN_OBJECT, 0))
             t == "Z" -> {
@@ -392,10 +441,12 @@ object Dex {
 
     private fun patchMethod(m: Method, cfg: Cfg): Method? {
         val impl = m.implementation ?: return null
-        val matched = cfg.classPatterns.any { it.containsMatchIn(m.definingClass) } &&
-            (cfg.methodPatterns.isEmpty() || cfg.methodPatterns.any { it.containsMatchIn(m.name) })
+        val inHot = m.definingClass in cfg.hot
+        val matched = inHot || (cfg.classPatterns.any { it.containsMatchIn(m.definingClass) } &&
+            (cfg.methodPatterns.isEmpty() || cfg.methodPatterns.any { it.containsMatchIn(m.name) }))
         if (matched) {
-            val v = verdict(m.name, m.returnType)
+            var v = verdict(m.name, m.returnType)
+            if (v == null && inHot && m.returnType == "Z") v = "true"
             if (v != null) {
                 cfg.hits++
                 Log.d("dex", "stub ${m.definingClass}->${m.name} = $v")
@@ -424,7 +475,7 @@ object Dex {
     }
 
     fun patch(bytes: ByteArray, cfg: Cfg): ByteArray {
-        if (cfg.classPatterns.isEmpty() && cfg.strings.isEmpty()) return bytes
+        if (cfg.classPatterns.isEmpty() && cfg.strings.isEmpty() && cfg.hot.isEmpty()) return bytes
         return runCatching { rewrite(bytes, cfg) }.getOrElse {
             Log.d("dex", "patch failed: ${it.message}")
             bytes
@@ -594,7 +645,7 @@ class Signer(private val ctx: Context) {
     }
 }
 
-// ---------------- apksig wrapper ----------------
+// ---------------- apksig ----------------
 fun apkSign(input: File, output: File, key: RSAPrivateKey, certDer: ByteArray) {
     val cert = CertificateFactory.getInstance("X.509")
         .generateCertificate(ByteArrayInputStream(certDer)) as X509Certificate
@@ -610,7 +661,7 @@ fun apkSign(input: File, output: File, key: RSAPrivateKey, certDer: ByteArray) {
         .sign()
 }
 
-// ---------------- v2 signing (fallback) ----------------
+// ---------------- v2 fallback ----------------
 object SignV2 {
     private const val ID = 0x7109871a
     private const val MAGIC = "APK Sig Block 42"
@@ -1083,6 +1134,9 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
             .map { it.trim() }
             .filter { it.isNotEmpty() }
 
+        val needle = "ERR-500D"
+        val needleBytes = needle.toByteArray()
+
         val b = ApkBuilder(src, File(work, "out.apk"))
         b.storeAs = { it.endsWith(".so") || it == "resources.arsc" }
         val on = r.findings.filter { it.enabled }
@@ -1107,6 +1161,21 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
         val classes = on.filter { it.kind == Kind.DEX }.map { it.entry }
         val dexes = names.filter { it.matches(Regex("classes\\d*\\.dex")) }
 
+        // locate the integrity error string
+        val hot = mutableSetOf<String>()
+        dexes.forEach { name ->
+            runCatching { ZipFile(src).use { z -> z.getInputStream(z.getEntry(name)).use { it.readBytes() } } }
+                .getOrNull()?.let { hot += Dex.hotClasses(it, needle) }
+        }
+        hot.forEach { Log.d("hot", "class $it") }
+        if (hot.isEmpty()) Log.d("hot", "no class mentions $needle")
+        ZipFile(src).use { z ->
+            z.entries().toList().filter { it.name.endsWith(".so") }.forEach { e ->
+                val found = runCatching { z.getInputStream(e).use { streamContains(it, needleBytes) } }.getOrDefault(false)
+                if (found) Log.d("hot", "$needle inside ${e.name}")
+            }
+        }
+
         val classPats = (if (classes.isEmpty()) listOf(Regex(".*")) else classes.map { Regex(Regex.escape(it)) }) +
             words.map { Regex(Regex.escape(it)) }
         val methodPats = (if (bypass) Dex.bypassMethods else rule(r.app).bans) +
@@ -1114,7 +1183,7 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
 
         dexes.forEachIndexed { i, name ->
             val bytes = ZipFile(src).use { z -> z.getInputStream(z.getEntry(name)).use { it.readBytes() } }
-            val patched = Dex.patch(bytes, Dex.Cfg(classPats, methodPats, strings))
+            val patched = Dex.patch(bytes, Dex.Cfg(classPats, methodPats, strings, hot))
             if (!patched.contentEquals(bytes)) b.replaced[name] = patched
             emit(Progress(Stage.DEX, 0.34f + 0.2f * (i + 1) / dexes.size))
         }
@@ -1136,7 +1205,7 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
             signed.delete()
             Log.d("sign", "apksig ok")
         }.onFailure {
-            Log.d("sign", "apksig failed: ${it.message} — falling back to built-in")
+            Log.d("sign", "apksig failed: ${it.message} — falling back")
             SignV2.sign(out, id.first, id.second, id.third)
         }
         Log.d("sign", SignV2.selfCheck(out))
