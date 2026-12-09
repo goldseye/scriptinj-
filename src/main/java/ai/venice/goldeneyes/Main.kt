@@ -74,6 +74,7 @@ private const val GADGET = "unityext"
 private const val GADGET_FILE = "lib/arm64-v8a/lib$GADGET.so"
 private const val CFG_FILE = "lib/arm64-v8a/lib$GADGET.config.so"
 private const val SCRIPT_FILE = "lib/arm64-v8a/libhook.so"
+private const val ATTR_EXTRACT = 0x010104ea
 
 private val Grey900 = Color(0xFF141414)
 private val Grey850 = Color(0xFF1C1C1C)
@@ -102,36 +103,45 @@ data class Progress(val stage: Stage, val fraction: Float, val note: String = ""
 
 // ---------------- axml ----------------
 object Axml {
-    private fun u16(b: ByteArray, o: Int) = ByteBuffer.wrap(b, o, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
-    private fun u32(b: ByteArray, o: Int) = ByteBuffer.wrap(b, o, 4).order(ByteOrder.LITTLE_ENDIAN).int
+    private fun i16(b: ByteArray, o: Int): Int =
+        if (o >= 0 && o + 2 <= b.size) ByteBuffer.wrap(b, o, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF else -1
 
-    // returns the pool chunk offset and its strings
+    private fun i32(b: ByteArray, o: Int): Int =
+        if (o >= 0 && o + 4 <= b.size) ByteBuffer.wrap(b, o, 4).order(ByteOrder.LITTLE_ENDIAN).int else -1
+
     private fun poolAt(b: ByteArray): Pair<Int, List<String>>? {
         if (b.size < 40) return null
-        if (u16(b, 0) != 0x0003) return null
+        if (i16(b, 0) != 0x0003) return null
         val off = 8
-        if (u16(b, off) != 0x0001) return null
-        val hdr = u16(b, off + 2)
-        val size = u32(b, off + 4)
-        val count = u32(b, off + 8)
-        if (size <= 0 || count <= 0 || count > 400_000) return null
-        val flags = u32(b, off + 16)
-        val start = u32(b, off + 20)
+        if (i16(b, off) != 0x0001) return null
+        val hdr = i16(b, off + 2)
+        val size = i32(b, off + 4)
+        val count = i32(b, off + 8)
+        if (hdr <= 0 || size <= 0 || count <= 0 || count > 400_000) return null
         if (hdr + count * 4 > size) return null
+        val flags = i32(b, off + 16)
+        val start = i32(b, off + 20)
+        if (start < 0) return null
         val utf8 = flags and 0x100 != 0
         val out = ArrayList<String>(count)
         for (k in 0 until count) {
-            val p = off + start + u32(b, off + hdr + k * 4)
-            if (p < 0 || p >= b.size) { out += ""; continue }
+            val p = off + start + i32(b, off + hdr + k * 4)
+            if (p < 0 || p + 2 > b.size) { out += ""; continue }
             runCatching {
                 if (utf8) {
                     var i = p
                     var len = b[i].toInt() and 0xFF
-                    if (len and 0x80 != 0) { len = ((len and 0x7F) shl 8) or (b[i + 1].toInt() and 0xFF); i += 2 } else i += 1
+                    if (len and 0x80 != 0) { if (i + 1 >= b.size) { out += ""; return@runCatching }; len = ((len and 0x7F) shl 8) or (b[i + 1].toInt() and 0xFF); i += 2 } else i += 1
+                    if (i >= b.size) { out += ""; return@runCatching }
                     var bl = b[i].toInt() and 0xFF
-                    if (bl and 0x80 != 0) { bl = ((bl and 0x7F) shl 8) or (b[i + 1].toInt() and 0xFF); i += 2 } else i += 1
+                    if (bl and 0x80 != 0) { if (i + 1 >= b.size) { out += ""; return@runCatching }; bl = ((bl and 0x7F) shl 8) or (b[i + 1].toInt() and 0xFF); i += 2 } else i += 1
+                    if (i + bl > b.size) { out += ""; return@runCatching }
                     out += String(b, i, bl, Charsets.UTF_8)
-                } else out += String(b, p + 2, u16(b, p) * 2, Charsets.UTF_16LE)
+                } else {
+                    val len = i16(b, p)
+                    if (len < 0 || p + 2 + len * 2 > b.size) { out += ""; return@runCatching }
+                    out += String(b, p + 2, len * 2, Charsets.UTF_16LE)
+                }
             }.onFailure { out += "" }
         }
         return off to out
@@ -139,34 +149,44 @@ object Axml {
 
     fun forceExtract(b: ByteArray): Pair<ByteArray, String> {
         val (poolOff, strings) = poolAt(b) ?: return b to "nopool"
-        var i = poolOff + u32(b, poolOff + 4)
-        while (i + 36 <= b.size) {
-            val type = u16(b, i)
-            val size = u32(b, i + 4)
-            if (size <= 0) break
-            if (type == 0x0002) {
-                val el = strings.getOrNull(u32(b, i + 20)) ?: ""
-                if (el == "application") {
-                    val astart = u16(b, i + 24)
-                    val asize = u16(b, i + 26).let { if (it <= 0) 20 else it }
-                    val acount = u16(b, i + 28)
-                    var j = i + 16 + astart
-                    for (k in 0 until acount) {
-                        if (j + asize > b.size) break
-                        val an = strings.getOrNull(u32(b, j + 4)) ?: ""
-                        if (an == "extractNativeLibs") {
-                            val out = b.copyOf()
-                            ByteBuffer.wrap(out, j + 16, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(-1)
-                            return out to "flipped"
-                        }
-                        j += asize
+        val poolSize = i32(b, poolOff + 4)
+        val poolEnd = poolOff + poolSize
+        if (poolSize <= 0 || poolEnd > b.size) return b to "nopool"
+
+        var map: IntArray? = null
+        var sawApp = false
+        var i = poolEnd
+        while (i + 8 <= b.size) {
+            val type = i16(b, i)
+            val size = i32(b, i + 4)
+            if (type < 0 || size <= 0 || i + size > b.size) break
+            if (type == 0x0180) {
+                val n = (size - 8) / 4
+                if (n > 0) map = IntArray(n) { k -> i32(b, i + 8 + k * 4) }
+            } else if (type == 0x0002) {
+                val el = strings.getOrNull(i32(b, i + 20)) ?: ""
+                if (el == "application") sawApp = true
+                val astart = i16(b, i + 24).let { if (it < 0) 20 else it }
+                val asize = i16(b, i + 26).let { if (it <= 0) 20 else it }
+                val acount = i16(b, i + 28).let { if (it < 0) 0 else it }
+                var j = i + 16 + astart
+                for (k in 0 until acount) {
+                    if (j + 20 > b.size) break
+                    val idx = i32(b, j + 4)
+                    val m = map
+                    val byMap = m != null && idx >= 0 && idx < m.size && m[idx] == ATTR_EXTRACT
+                    val byName = !byMap && strings.getOrNull(idx) == "extractNativeLibs"
+                    if (byMap || byName) {
+                        val out = b.copyOf()
+                        ByteBuffer.wrap(out, j + 16, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(-1)
+                        return out to "flipped"
                     }
-                    return b to "absent"
+                    j += asize
                 }
             }
             i += size
         }
-        return b to "noapp"
+        return b to if (sawApp) "absent" else "noapp"
     }
 }
 
@@ -280,7 +300,7 @@ object Der {
     }
 
     fun tlvLen(b: ByteArray, p: Int): Int {
-        if (p + 2 > b.size) return -1
+        if (p < 0 || p + 2 > b.size) return -1
         var i = p + 1
         var len = b[i].toInt() and 0xFF
         if (len and 0x80 != 0) {
@@ -360,7 +380,7 @@ fun originalCert(apk: File): ByteArray? = runCatching {
     }
     if (eocd < 0) { raf.close(); return@runCatching null }
     val cdOff = ByteBuffer.wrap(tail, eocd + 16, 4).order(ByteOrder.LITTLE_ENDIAN).int
-    if (cdOff < 24) { raf.close(); return@runCatching null }
+    if (cdOff < 24 || cdOff > len) { raf.close(); return@runCatching null }
     val foot = ByteArray(24)
     raf.seek((cdOff - 24).toLong()); raf.readFully(foot)
     if (String(foot, 8, 16, Charsets.US_ASCII) != "APK Sig Block 42") { raf.close(); return@runCatching null }
@@ -371,7 +391,7 @@ fun originalCert(apk: File): ByteArray? = runCatching {
     raf.seek(start.toLong()); raf.readFully(blk)
     raf.close()
 
-    fun i32(o: Int) = if (o + 4 <= blk.size) ByteBuffer.wrap(blk, o, 4).order(ByteOrder.LITTLE_ENDIAN).int else -1
+    fun i32(o: Int) = if (o >= 0 && o + 4 <= blk.size) ByteBuffer.wrap(blk, o, 4).order(ByteOrder.LITTLE_ENDIAN).int else -1
     var p = 8
     while (p + 12 <= blk.size - 24) {
         val pairLen = ByteBuffer.wrap(blk, p, 8).order(ByteOrder.LITTLE_ENDIAN).long.toInt()
@@ -395,6 +415,7 @@ fun originalCert(apk: File): ByteArray? = runCatching {
 }.getOrNull()
 
 fun certSubject(cert: ByteArray): ByteArray? = runCatching {
+    if (cert.size < 16) return@runCatching null
     val seqLen = Der.tlvLen(cert, 0)
     if (seqLen < 0) return@runCatching null
     var p = 2
@@ -600,7 +621,7 @@ class ApkBuilder(private val src: File, private val out: File) {
 
     private fun padding(pos: Long, headerAndName: Int, align: Int): ByteArray {
         var pad = align - ((pos + headerAndName) % align).toInt()
-        if (pad < 4) pad += align
+        if (pad < 8) pad += align
         val b = ByteArray(pad)
         b[0] = 0xD9.toByte(); b[1] = 0x35
         b[2] = ((pad - 4) and 0xFF).toByte(); b[3] = (((pad - 4) shr 8) and 0xFF).toByte()
@@ -650,6 +671,7 @@ class ApkBuilder(private val src: File, private val out: File) {
         val count = ByteBuffer.wrap(tail, eocd + 10, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
         val cdSize = ByteBuffer.wrap(tail, eocd + 12, 4).order(ByteOrder.LITTLE_ENDIAN).int
         val cdOff = ByteBuffer.wrap(tail, eocd + 16, 4).order(ByteOrder.LITTLE_ENDIAN).int
+        if (cdOff < 0 || cdSize < 0 || cdOff + cdSize > len) { raf.close(); return emptyList() }
         val cd = ByteArray(cdSize)
         raf.seek(cdOff.toLong()); raf.readFully(cd)
         val out = ArrayList<E>(count)
@@ -667,6 +689,7 @@ class ApkBuilder(private val src: File, private val out: File) {
             val name = String(cd, p + 46, nl, Charsets.UTF_8)
             val extra = cd.copyOfRange(p + 46 + nl, minOf(p + 46 + nl + el, cd.size))
             val lho = ByteBuffer.wrap(cd, p + 42, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
+            if (lho + 30 > len) { p += 46 + nl + el + cl; continue }
             raf.seek(lho)
             val lh = ByteArray(30)
             raf.readFully(lh)
@@ -766,25 +789,29 @@ fun pipeline(ctx: Context, o: Options) = flow {
     val work = File(ctx.cacheDir, "ge_${System.currentTimeMillis()}").apply { mkdirs() }
     try {
         emit(Progress(Stage.PREPARE, 0.03f))
+        Log.d("stage", "prepare")
         val src = File(work, "base.apk")
         val ok = withContext(Dispatchers.IO) { runCatching { File(o.target.apk).copyTo(src, true) }.isSuccess }
         require(ok && src.length() > 0) { "cannot read ${o.target.label}" }
 
         emit(Progress(Stage.MANIFEST, 0.12f))
+        Log.d("stage", "manifest")
         val manEntry = ZipFile(src).use { z -> z.getEntry("AndroidManifest.xml") }
         require(manEntry != null) { "no AndroidManifest.xml" }
         val man = ZipFile(src).use { z -> z.getInputStream(manEntry).use { it.readBytes() } }
+        Log.d("man", "manifest ${man.size} bytes")
         val (manOut, state) = Axml.forceExtract(man)
         when (state) {
             "flipped" -> Log.d("man", "extractNativeLibs set to true")
-            "absent" -> Log.d("man", "extractNativeLibs absent, platform default is true — fine")
-            "noapp" -> Log.d("man", "no <application> tag found")
+            "absent" -> Log.d("man", "extractNativeLibs absent, default is true — fine")
+            "noapp" -> Log.d("man", "no application element matched")
             else -> Log.d("man", "manifest pool unreadable")
         }
         val b = ApkBuilder(src, File(work, "out.apk"))
         b.replaced["AndroidManifest.xml"] = manOut
 
         emit(Progress(Stage.DEX, 0.22f))
+        Log.d("stage", "dex")
         val dexes = ZipFile(src).use { z ->
             z.entries().toList().map { it.name }.filter { it.matches(Regex("classes\\d*\\.dex")) }
         }
@@ -802,6 +829,7 @@ fun pipeline(ctx: Context, o: Options) = flow {
         require(injected) { "no Activity or Application class found — cannot place the loader" }
 
         emit(Progress(Stage.LIB, 0.45f))
+        Log.d("stage", "lib")
         val gadget = withContext(Dispatchers.IO) {
             runCatching { ctx.assets.open("unityext.so").use { it.readBytes() } }.getOrNull()
         } ?: error("gadget asset missing from the build")
@@ -815,9 +843,12 @@ fun pipeline(ctx: Context, o: Options) = flow {
         Log.d("lib", "gadget + config + ${o.script.length} byte script embedded")
 
         emit(Progress(Stage.BUILD, 0.60f))
+        Log.d("stage", "build")
         b.build()
+        Log.d("stage", "build done")
 
         emit(Progress(Stage.SIGN, 0.72f))
+        Log.d("stage", "sign")
         val origCert = runCatching { originalCert(src) }.getOrNull()
         if (origCert != null) {
             val d = MessageDigest.getInstance("SHA-256").digest(origCert).joinToString("") { "%02x".format(it) }
@@ -853,6 +884,7 @@ fun pipeline(ctx: Context, o: Options) = flow {
         else Log.d("verify", "BROKEN: $bad")
 
         emit(Progress(Stage.SAVE, 0.90f))
+        Log.d("stage", "save")
         val saved = saveDownloads(ctx, out, "${o.target.pkg}-ge.apk")
         Log.d("save", saved ?: "save failed")
         if (o.live) runCatching {
@@ -871,7 +903,7 @@ fun pipeline(ctx: Context, o: Options) = flow {
 
         emit(Progress(Stage.DONE, 1f, saved ?: ""))
     } catch (t: Throwable) {
-        Log.d("run", "FAILED ${t.message}")
+        Log.d("run", "FAILED ${t.javaClass.simpleName}: ${t.message}")
         throw t
     } finally {
         withContext(Dispatchers.IO) { work.deleteRecursively() }
@@ -1031,7 +1063,7 @@ private fun Shell() {
                         Text("saved to Downloads. uninstall the store copy first.", color = Muted, fontSize = 11.sp)
                         Spacer(Modifier.height(10.dp))
                         Text("checks", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        logs.filter { it.startsWith("[verify]") || it.startsWith("[sign]") || it.startsWith("[man]") }
+                        logs.filter { it.startsWith("[verify]") || it.startsWith("[sign]") || it.startsWith("[man]") || it.startsWith("[stage]") || it.startsWith("[run]") }
                             .forEach { Text(it, color = Ink, fontSize = 10.sp) }
                         if (live) {
                             Spacer(Modifier.height(12.dp))
