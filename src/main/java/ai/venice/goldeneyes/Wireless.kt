@@ -37,6 +37,7 @@ object Wireless {
     fun close() {
         runCatching { adb?.close() }
         adb = null
+        lastPort = 0
         state.value = St("idle", "disconnected")
     }
 
@@ -127,9 +128,10 @@ object Wireless {
         withContext(Dispatchers.IO) {
             state.value = St("connecting", "looking for the debug port")
             val port = when {
-                manualPort > 0 -> manualPort
                 lastPort > 0 && probe(lastPort) != null -> lastPort
-                else -> portOf(ctx, "_adb-tls-connect._tcp", 15_000) ?: scan()
+                else -> portOf(ctx, "_adb-tls-connect._tcp", 15_000)
+                    ?: scan()
+                    ?: manualPort.takeIf { it > 0 && probe(it) != null }
             }
             if (port == null) {
                 state.value = St("idle", "no debug port found, is wireless debugging on?")
@@ -153,14 +155,26 @@ object Wireless {
         }
     }
 
+    /**
+     * Scripts get big, so the payload goes up in chunks and is only moved into place
+     * at the end. The gadget's watcher never sees a half written file.
+     */
     suspend fun push(pkg: String, text: String): String = withContext(Dispatchers.IO) {
         val d = adb ?: return@withContext "not connected"
         val dir = "/sdcard/Android/data/$pkg/files"
         val b64 = android.util.Base64.encodeToString(text.toByteArray(), android.util.Base64.NO_WRAP)
         runCatching {
             d.shell("mkdir -p $dir")
-            d.shell("echo '$b64' | base64 -d > $dir/ge.js.tmp")
-            d.shell("mv $dir/ge.js.tmp $dir/ge.js")
+            d.shell("rm -f $dir/ge.js.part")
+            var i = 0
+            while (i < b64.length) {
+                val part = b64.substring(i, minOf(i + 60_000, b64.length))
+                d.shell("printf %s '$part' >> $dir/ge.js.part")
+                i += 60_000
+            }
+            d.shell("base64 -d $dir/ge.js.part > $dir/ge.js.next")
+            d.shell("mv $dir/ge.js.next $dir/ge.js")
+            d.shell("rm -f $dir/ge.js.part")
             "pushed ${text.length} bytes"
         }.getOrElse { "push failed: ${it.message}" }
     }
