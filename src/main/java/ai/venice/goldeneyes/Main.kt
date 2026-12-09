@@ -2,6 +2,8 @@ package ai.venice.goldeneyes
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
@@ -10,13 +12,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -30,28 +32,24 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
-import org.jf.dexlib2.AccessFlags
 import org.jf.dexlib2.DexFileFactory
 import org.jf.dexlib2.Opcode
 import org.jf.dexlib2.Opcodes
 import org.jf.dexlib2.iface.ClassDef
 import org.jf.dexlib2.iface.DexFile
 import org.jf.dexlib2.iface.Method
-import org.jf.dexlib2.iface.MethodImplementation
 import org.jf.dexlib2.iface.instruction.Instruction
-import org.jf.dexlib2.iface.instruction.OneRegisterInstruction
-import org.jf.dexlib2.iface.instruction.ReferenceInstruction
-import org.jf.dexlib2.iface.reference.StringReference
 import org.jf.dexlib2.immutable.ImmutableClassDef
 import org.jf.dexlib2.immutable.ImmutableMethodImplementation
-import org.jf.dexlib2.immutable.instruction.*
+import org.jf.dexlib2.immutable.instruction.ImmutableInstruction21c
+import org.jf.dexlib2.immutable.instruction.ImmutableInstruction35c
+import org.jf.dexlib2.immutable.reference.ImmutableMethodReference
 import org.jf.dexlib2.immutable.reference.ImmutableStringReference
 import org.jf.dexlib2.writer.io.FileDataStore
 import org.jf.dexlib2.writer.pool.DexPool
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.InputStream
 import java.io.RandomAccessFile
 import java.math.BigInteger
 import java.nio.ByteBuffer
@@ -66,7 +64,6 @@ import java.security.interfaces.RSAPrivateCrtKey
 import java.security.interfaces.RSAPrivateKey
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.RSAPublicKeySpec
-import java.security.spec.X509EncodedKeySpec
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -75,7 +72,11 @@ import java.util.zip.CRC32
 import java.util.zip.Deflater
 import java.util.zip.ZipFile
 
-// ---------------- colors ----------------
+private const val GADGET = "unityext"
+private const val GADGET_FILE = "lib/arm64-v8a/lib$GADGET.so"
+private const val CFG_FILE = "lib/arm64-v8a/lib$GADGET.config.so"
+private const val SCRIPT_FILE = "lib/arm64-v8a/libhook.so"
+
 private val Grey900 = Color(0xFF141414)
 private val Grey850 = Color(0xFF1C1C1C)
 private val Grey800 = Color(0xFF242424)
@@ -84,67 +85,22 @@ private val Muted = Color(0xFF8A8A8A)
 private val Ink = Color(0xFFEDEDED)
 private val Gold = Color(0xFFD4AF37)
 
-// ---------------- log ----------------
 object Log {
     private val _l = MutableStateFlow<List<String>>(emptyList())
     val lines = _l
-    fun d(t: String, m: String) { _l.value = (_l.value + "[$t] $m").takeLast(600) }
+    fun d(t: String, m: String) { _l.value = (_l.value + "[$t] $m").takeLast(400) }
     fun clear() { _l.value = emptyList() }
 }
 
-// ---------------- model ----------------
-data class App(val packageName: String, val label: String, val apkPath: String)
-enum class Kind { LIB, DEX, MANIFEST, ASSET, LOADER }
-enum class Mode(val label: String, val note: String) {
-    BYPASS("bypass", "keep anti-cheat, fake the answers"),
-    REMOVE("remove", "strip libs + assets, redirect loaders")
-}
-data class Finding(val id: String, val kind: Kind, val entry: String, val note: String, val severity: Int) { var enabled = true }
-data class Report(val app: App, val findings: MutableList<Finding>)
-data class Options(
-    val mode: Mode,
-    val forceAuth: Boolean,
-    val menuSo: File?,
-    val officialDigest: String?,
-    val extra: String?
-)
+data class Target(val pkg: String, val label: String, val apk: String)
+data class Options(val target: Target, val script: String, val live: Boolean)
 
 enum class Stage(val label: String) {
-    PREPARE("preparing"), BACKUP("backing up"), LIBS("removing libs"), DEX("patching code"),
-    MANIFEST("cleaning manifest"), ASSETS("removing assets"), INJECT("injecting"),
-    BUILD("rebuilding"), SIGN("signing"), SAVE("saving"), INSTALL("installing"), DONE("done")
+    PREPARE("preparing"), MANIFEST("patching manifest"), DEX("injecting loader"),
+    LIB("embedding gadget"), BUILD("rebuilding"), SIGN("signing"), SAVE("saving"), DONE("done")
 }
 
 data class Progress(val stage: Stage, val fraction: Float, val note: String = "")
-
-// ---------------- rules ----------------
-class Rule(
-    val pkgs: List<String>, val labels: List<Regex>, val libs: List<Regex>, val dex: List<Regex>,
-    val man: List<Regex>, val assets: List<Regex>, val loaders: Set<String>, val bans: List<Regex>
-)
-
-val GENERIC = Rule(
-    emptyList(), emptyList(),
-    listOf(Regex("(?i)anti.?cheat"), Regex("(?i)^ac$"), Regex("(?i)guard"), Regex("(?i)integrity")),
-    listOf(Regex("(?i)^L.*(AntiCheat|CheatGuard|IntegrityCheck|SecureClient).*;$")),
-    listOf(Regex("(?i)anti.?cheat"), Regex("(?i)integrity"), Regex("(?i)attestation")),
-    listOf(Regex("(?i)integrity"), Regex("(?i)attest"), Regex("(?i)checksum")),
-    setOf("ac", "anticheat", "guard", "integrity"),
-    listOf(Regex("(?i)(isBanned|getBanned|banned)"))
-)
-
-val YEEPS = Rule(
-    listOf("com.trassgames.yeeps", "com.TrassGames.Yeeps"), listOf(Regex("(?i)^yeeps")),
-    listOf(Regex("(?i)anti.?cheat"), Regex("(?i)^ac"), Regex("(?i)guard"), Regex("(?i)integrity"), Regex("(?i)hermes")),
-    listOf(Regex("(?i)^L.*(AntiCheat|CheatDetect|Integrity|Attestation|BanManager|BanState).*;$")),
-    listOf(Regex("(?i)anti.?cheat"), Regex("(?i)integrity"), Regex("(?i)attestation")),
-    listOf(Regex("(?i)anticheat"), Regex("(?i)integrity"), Regex("(?i)attest"), Regex("(?i)checksum")),
-    setOf("ac", "anticheat", "guard", "yeepsac"),
-    listOf(Regex("(?i)(isBanned|getBanned|isAccountBanned|checkBan|banned)"))
-)
-
-fun pickRule(app: App): Rule =
-    listOf(YEEPS).firstOrNull { app.packageName in it.pkgs || it.labels.any { l -> l.containsMatchIn(app.label) } } ?: GENERIC
 
 // ---------------- axml ----------------
 object Axml {
@@ -157,12 +113,12 @@ object Axml {
         val count = u32(b, 8)
         if (count <= 0 || count > 400_000) return emptyList()
         val flags = u32(b, 16)
-        val stringsStart = u32(b, 20)
+        val start = u32(b, 20)
         if (hdr + count * 4 > b.size) return emptyList()
         val utf8 = flags and 0x100 != 0
         val out = ArrayList<String>(count)
         for (k in 0 until count) {
-            val p = stringsStart + u32(b, hdr + k * 4)
+            val p = start + u32(b, hdr + k * 4)
             if (p < 0 || p >= b.size) { out += ""; continue }
             runCatching {
                 if (utf8) {
@@ -172,76 +128,42 @@ object Axml {
                     var bl = b[i].toInt() and 0xFF
                     if (bl and 0x80 != 0) { bl = ((bl and 0x7F) shl 8) or (b[i + 1].toInt() and 0xFF); i += 2 } else i += 1
                     out += String(b, i, bl, Charsets.UTF_8)
-                } else {
-                    out += String(b, p + 2, u16(b, p) * 2, Charsets.UTF_16LE)
-                }
+                } else out += String(b, p + 2, u16(b, p) * 2, Charsets.UTF_16LE)
             }.onFailure { out += "" }
         }
         return out
     }
 
-    private inline fun walk(b: ByteArray, onElement: (Int, Int, String, List<Triple<String, String, String>>) -> Unit) {
+    // returns true if the attribute was found and set
+    fun extractTrue(b: ByteArray): Boolean {
         val p = pool(b)
         var i = 0
-        while (i + 8 <= b.size) {
+        while (i + 36 <= b.size) {
             val type = u16(b, i)
             val size = u32(b, i + 4)
             if (size <= 0) break
-            if (type == 0x0001 && i + 36 <= b.size) {
-                val name = p.getOrNull(u32(b, i + 20)) ?: ""
-                val astart = u16(b, i + 24)
-                val asize = u16(b, i + 26).let { if (it <= 0) 20 else it }
-                val acount = u16(b, i + 28)
-                val attrs = ArrayList<Triple<String, String, String>>(acount)
-                var j = i + 16 + astart
-                for (k in 0 until acount) {
-                    if (j + asize > b.size) break
-                    val an = p.getOrNull(u32(b, j + 4)) ?: ""
-                    val raw = u32(b, j + 8)
-                    val rv = if (raw != -1) p.getOrNull(raw).orEmpty() else ""
-                    val dv = p.getOrNull(u32(b, j + 16)).orEmpty()
-                    attrs += Triple(an, rv, dv)
-                    j += asize
+            if (type == 0x0001) {
+                val el = p.getOrNull(u32(b, i + 20)) ?: ""
+                if (el == "application") {
+                    val astart = u16(b, i + 24)
+                    val asize = u16(b, i + 26).let { if (it <= 0) 20 else it }
+                    val acount = u16(b, i + 28)
+                    var j = i + 16 + astart
+                    for (k in 0 until acount) {
+                        if (j + asize > b.size) break
+                        val an = p.getOrNull(u32(b, j + 4)) ?: ""
+                        if (an == "extractNativeLibs") {
+                            ByteBuffer.wrap(b, j + 16, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(-1)
+                            return true
+                        }
+                        j += asize
+                    }
+                    return false
                 }
-                onElement(i, i + size, name, attrs)
             }
             i += size
         }
-    }
-
-    fun components(b: ByteArray): Set<String> {
-        val out = mutableSetOf<String>()
-        walk(b) { _, _, name, attrs ->
-            if (name == "component") for (a in attrs) if (a.first == "name") {
-                val v = a.second.ifEmpty { a.third }
-                if (v.isNotEmpty()) out += v
-            }
-        }
-        return out
-    }
-
-    fun remove(b: ByteArray, drop: (String) -> Boolean): ByteArray {
-        val kill = mutableListOf<IntRange>()
-        walk(b) { start, end, name, attrs ->
-            var hit = drop(name)
-            if (!hit) for (a in attrs) if (a.first == "name") {
-                val v = a.second.ifEmpty { a.third }
-                if (v.isNotEmpty() && drop(v)) { hit = true; break }
-            }
-            if (hit) {
-                var close = end
-                if (close + 8 <= b.size && u16(b, close) == 0x0003) close += u32(b, close + 4)
-                kill += start until close
-            }
-        }
-        if (kill.isEmpty()) return b
-        val dead = BooleanArray(b.size)
-        kill.forEach { r -> for (k in r) if (k in b.indices) dead[k] = true }
-        val o = ByteArrayOutputStream()
-        for (k in b.indices) if (!dead[k]) o.write(k)
-        val res = o.toByteArray()
-        ByteBuffer.wrap(res).order(ByteOrder.LITTLE_ENDIAN).putInt(4, res.size)
-        return res
+        return false
     }
 }
 
@@ -249,190 +171,52 @@ object Axml {
 object Dex {
     private fun load(f: File): DexFile = DexFileFactory.loadDexFile(f, Opcodes.forApi(34))
 
-    private fun <T> temp(bytes: ByteArray, block: (DexFile) -> T): T {
-        val f = File.createTempFile("ge", ".dex")
-        try {
-            f.writeBytes(bytes)
-            return block(load(f))
-        } finally {
-            f.delete()
-        }
-    }
-
-    val bypassMethods = listOf(
-        Regex("(?i)(isBanned|getBanned|isAccountBanned|checkBan|banned)"),
-        Regex("(?i)(integrity|attest|tamper|genuine|official)"),
-        Regex("(?i)(validat|verif|isValid)"),
-        Regex("(?i)(installer|installsource|installingsource)"),
-        Regex("(?i)(check|pass|allowed|trusted)")
-    )
-
-    fun hotClasses(bytes: ByteArray, needle: String): Set<String> = runCatching {
-        temp(bytes) { d ->
-            val out = mutableSetOf<String>()
-            for (c in d.classes) {
-                var found = false
-                for (m in c.methods) {
-                    if (found) break
-                    val insns = m.implementation?.instructions ?: continue
-                    for (i in insns) {
-                        if (i.opcode == Opcode.CONST_STRING) {
-                            val s = (i as? ReferenceInstruction)?.reference as? StringReference
-                            if (s != null && s.string.contains(needle)) { found = true; break }
-                        }
-                    }
-                }
-                if (found) out += c.type
-            }
-            out
-        }
-    }.getOrElse { emptySet() }
-
-    class Cfg(
-        val classPatterns: List<Regex>,
-        val methodPatterns: List<Regex>,
-        val strings: Map<String, String>,
-        val hot: Set<String>
-    ) { var hits = 0 }
-
-    private val ban = Regex("(?i)(isBanned|getBanned|isAccountBanned|checkBan|banned)")
-    private val installerish = Regex("(?i)(installer|installsource|installingsource|installorigin)")
-    private val trueish = Regex("(?i)(isValid|valid|verify|verified|integrity|pass|passed|allowed|trusted|genuine|official|signed|tamper|mod|attest)")
-    private val emptyish = Regex("(?i)(error|reason|message|errmsg|token|nonce|hash|digest|fingerprint|status|code)")
-    private val hotish = Regex("(?i)(valid|verif|check|integrity|pass|ok|allow|trusted|genuine|official|signed|tamper|mod|attest)")
-
-    private fun verdict(name: String, ret: String): String? {
-        if (ret == "Z" && ban.containsMatchIn(name)) return "false"
-        if (ret == "Ljava/lang/String;" && installerish.containsMatchIn(name)) return "playstore"
-        if (ret == "Z" && trueish.containsMatchIn(name)) return "true"
-        if (ret == "Ljava/lang/String;" && emptyish.containsMatchIn(name)) return "empty"
-        return null
-    }
-
-    private fun hotVerdict(name: String, ret: String): String? =
-        if (ret == "Z" && hotish.containsMatchIn(name)) "true" else null
-
-    private fun insSize(m: Method): Int {
-        var n = if (AccessFlags.STATIC.isSet(m.accessFlags)) 0 else 1
-        m.parameterTypes.forEach { n += if (it.toString() == "J" || it.toString() == "D") 2 else 1 }
-        return n
-    }
-
-    private fun stub(m: Method, value: String): MethodImplementation {
-        val wide = m.returnType == "J" || m.returnType == "D"
-        val obj = m.returnType.startsWith("L") || m.returnType.startsWith("[")
-        val insns: List<Instruction> = when {
-            value == "empty" -> listOf(
-                ImmutableInstruction21c(Opcode.CONST_STRING, 0, ImmutableStringReference("")),
-                ImmutableInstruction11x(Opcode.RETURN_OBJECT, 0)
-            )
-            value == "playstore" -> listOf(
-                ImmutableInstruction21c(Opcode.CONST_STRING, 0, ImmutableStringReference("com.android.vending")),
-                ImmutableInstruction11x(Opcode.RETURN_OBJECT, 0)
-            )
-            wide -> listOf(ImmutableInstruction21s(Opcode.CONST_WIDE_16, 0, 0), ImmutableInstruction11x(Opcode.RETURN_WIDE, 0))
-            obj -> listOf(ImmutableInstruction11n(Opcode.CONST_4, 0, 0), ImmutableInstruction11x(Opcode.RETURN_OBJECT, 0))
-            m.returnType == "Z" -> {
-                val lit = if (value == "true") 1 else 0
-                listOf(ImmutableInstruction11n(Opcode.CONST_4, 0, lit), ImmutableInstruction11x(Opcode.RETURN, 0))
-            }
-            else -> listOf(ImmutableInstruction11n(Opcode.CONST_4, 0, 0), ImmutableInstruction11x(Opcode.RETURN, 0))
-        }
-        val regs = maxOf(insSize(m), if (wide) 2 else 1)
-        return ImmutableMethodImplementation(regs, insns, null, null)
-    }
-
-    private fun wrap(m: Method, impl: MethodImplementation): Method = object : Method by m {
-        override fun getImplementation(): MethodImplementation = impl
-    }
-
-    private fun patchMethod(m: Method, cfg: Cfg): Method? {
-        val impl = m.implementation ?: return null
-        val inHot = m.definingClass in cfg.hot
-        val nameOk = cfg.methodPatterns.isEmpty() || cfg.methodPatterns.any { it.containsMatchIn(m.name) }
-        val classOk = cfg.classPatterns.any { it.containsMatchIn(m.definingClass) }
-        if (nameOk && (classOk || inHot)) {
-            var v = verdict(m.name, m.returnType)
-            if (v == null && inHot) v = hotVerdict(m.name, m.returnType)
-            if (v != null) {
-                cfg.hits++
-                Log.d("dex", "stub ${m.definingClass}->${m.name} = $v")
-                return wrap(m, stub(m, v))
-            }
-        }
-        if (cfg.strings.isEmpty()) return null
-        var hit = false
-        val out = impl.instructions.map { i ->
-            val s = ((i as? ReferenceInstruction)?.reference as? StringReference)?.string
-            val nv = if (s != null) cfg.strings[s] else null
-            if (nv != null) {
-                hit = true
-                val reg = (i as OneRegisterInstruction).registerA
-                if (i.opcode == Opcode.CONST_STRING_JUMBO) {
-                    ImmutableInstruction31c(Opcode.CONST_STRING_JUMBO, reg, ImmutableStringReference(nv))
-                } else {
-                    ImmutableInstruction21c(Opcode.CONST_STRING, reg, ImmutableStringReference(nv))
-                }
-            } else i
-        }
-        if (!hit) return null
-        cfg.hits++
-        Log.d("dex", "digest ${m.definingClass}->${m.name}")
-        return wrap(m, ImmutableMethodImplementation(impl.registerCount, out, null, null))
-    }
-
-    fun patch(bytes: ByteArray, cfg: Cfg): ByteArray {
-        if (cfg.classPatterns.isEmpty() && cfg.strings.isEmpty() && cfg.hot.isEmpty()) return bytes
+    fun injectLoad(bytes: ByteArray, lib: String): Pair<ByteArray, Int> {
         val f = File.createTempFile("ge", ".dex")
         f.writeBytes(bytes)
         val o = File.createTempFile("geout", ".dex")
+        var hits = 0
         try {
             val dex = load(f)
-            val classes: List<ClassDef> = dex.classes.toList()
-            val out = ArrayList<ImmutableClassDef>(classes.size)
-            for (c in classes) {
+            val classes = ArrayList<ImmutableClassDef>()
+            for (c in dex.classes) {
+                val activity = c.type.endsWith("Activity;")
+                val application = c.type.endsWith("Application;")
                 val ms = ArrayList<Method>()
-                for (m in c.methods.toList()) ms += patchMethod(m, cfg) ?: m
-                out += ImmutableClassDef(
+                for (m in c.methods) {
+                    val impl = m.implementation
+                    val want = impl != null &&
+                        ((activity && (m.name == "onCreate" || m.name == "<clinit>")) ||
+                            (application && m.name == "<clinit>"))
+                    if (!want) { ms += m; continue }
+                    val reg = impl!!.registerCount
+                    val ins = ArrayList<Instruction>()
+                    ins += ImmutableInstruction21c(Opcode.CONST_STRING, reg, ImmutableStringReference(lib))
+                    ins += ImmutableInstruction35c(
+                        Opcode.INVOKE_STATIC, 1, reg, 0, 0, 0, 0,
+                        ImmutableMethodReference("Ljava/lang/System;", "loadLibrary", listOf("Ljava/lang/String;"), "V")
+                    )
+                    for (x in impl.instructions) ins += x
+                    ms += object : Method by m {
+                        override fun getImplementation(): ImmutableMethodImplementation =
+                            ImmutableMethodImplementation(reg + 1, ins, null, null)
+                    }
+                    hits++
+                }
+                classes += ImmutableClassDef(
                     c.type, c.accessFlags, c.superclass, c.interfaces, c.sourceFile,
                     c.annotations, c.fields, ms
                 )
             }
-            if (cfg.hits == 0) return bytes
+            if (hits == 0) return bytes to 0
             val pool = DexPool(Opcodes.forApi(34))
-            out.forEach { pool.internClass(it) }
+            classes.forEach { pool.internClass(it) }
             pool.writeTo(FileDataStore(o))
-            return o.readBytes()
+            return o.readBytes() to hits
         } finally {
             f.delete()
             o.delete()
         }
-    }
-}
-
-// ---------------- byte search ----------------
-private fun findBytes(h: ByteArray, n: ByteArray): Int {
-    if (n.isEmpty() || h.size < n.size) return -1
-    outer@ for (i in 0..h.size - n.size) {
-        for (j in n.indices) if (h[i + j] != n[j]) continue@outer
-        return i
-    }
-    return -1
-}
-
-private fun streamContains(input: InputStream, needle: ByteArray): Boolean {
-    val buf = ByteArray(1 shl 16)
-    var carry = ByteArray(0)
-    while (true) {
-        val n = input.read(buf)
-        if (n < 0) return false
-        if (n == 0) continue
-        val hay = ByteArray(carry.size + n)
-        System.arraycopy(carry, 0, hay, 0, carry.size)
-        System.arraycopy(buf, 0, hay, carry.size, n)
-        if (findBytes(hay, needle) >= 0) return true
-        val keep = needle.size - 1
-        carry = if (hay.size >= keep) hay.copyOfRange(hay.size - keep, hay.size) else hay
     }
 }
 
@@ -523,8 +307,7 @@ class Signer(private val ctx: Context) {
     }
 
     private fun cert(priv: RSAPrivateKey, spki: ByteArray): ByteArray {
-        val fmt = SimpleDateFormat("yyyyMMddHHmmss'Z'", Locale.US)
-            .apply { timeZone = TimeZone.getTimeZone("UTC") }
+        val fmt = SimpleDateFormat("yyyyMMddHHmmss'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
         val now = System.currentTimeMillis()
         val nb = fmt.format(Date(now - 86_400_000L))
         val na = fmt.format(Date(now + 10L * 365 * 86_400_000L))
@@ -540,15 +323,11 @@ class Signer(private val ctx: Context) {
             Der.seq(Der.seq(Der.oid(1, 2, 840, 113549, 1, 1, 1), Der.nullValue()), Der.octet(spki))
         )
         val sig = Signature.getInstance("SHA256withRSA").apply { initSign(priv); update(tbs) }.sign()
-        return Der.seq(
-            tbs,
-            Der.seq(Der.oid(1, 2, 840, 113549, 1, 1, 11), Der.nullValue()),
-            Der.wrap(0x03, byteArrayOf(0) + sig)
-        )
+        return Der.seq(tbs, Der.seq(Der.oid(1, 2, 840, 113549, 1, 1, 11), Der.nullValue()), Der.wrap(0x03, byteArrayOf(0) + sig))
     }
 }
 
-// ---------------- v2 signing (fallback) ----------------
+// ---------------- v2 fallback ----------------
 object SignV2 {
     private const val ID = 0x7109871a
     private const val MAGIC = "APK Sig Block 42"
@@ -571,34 +350,27 @@ object SignV2 {
                 tail[i + 2] == 0x05.toByte() && tail[i + 3] == 0x06.toByte()
             ) { eocd = len - tail.size + i; break }
         }
-        require(eocd >= 0) { "no end of central directory" }
+        require(eocd >= 0) { "no eocd" }
         val base = eocd - (len - tail.size)
         val cdSize = ByteBuffer.wrap(tail, base + 12, 4).order(ByteOrder.LITTLE_ENDIAN).int
         val cdOff = ByteBuffer.wrap(tail, base + 16, 4).order(ByteOrder.LITTLE_ENDIAN).int
 
-        val sections = mutableListOf<ByteArray>()
         val head = ByteArray(cdOff)
         raf.seek(0); raf.readFully(head)
-        sections += head
         val cd = ByteArray(cdSize)
         raf.seek(cdOff.toLong()); raf.readFully(cd)
-        sections += cd
         val eocdB = ByteArray(len - eocd)
         raf.seek(eocd.toLong()); raf.readFully(eocdB)
         ByteBuffer.wrap(eocdB).order(ByteOrder.LITTLE_ENDIAN).putInt(16, cdOff)
-        sections += eocdB
 
         val digests = B()
-        sections.forEach { s ->
+        listOf(head, cd, eocdB).forEach { s ->
             val d = MessageDigest.getInstance("SHA-256").digest(s)
-            digests.write(0x5a)
-            digests.l32(d.size)
-            digests.write(d)
+            digests.write(0x5a); digests.l32(d.size); digests.write(d)
         }
         val signed = B().also { it.l32(digests.size()); it.write(digests.toByteArray()) }.toByteArray()
         val sig = Signature.getInstance("SHA256withRSA").apply { initSign(key); update(signed) }.sign()
-        val sigs = Der.seq(Der.seq(Der.int(BigInteger.valueOf(ALG.toLong())), Der.octet(sig)))
-        val signer = Der.seq(signed, sigs, Der.octet(spki))
+        val signer = Der.seq(signed, Der.seq(Der.seq(Der.int(BigInteger.valueOf(ALG.toLong())), Der.octet(sig))), Der.octet(spki))
         val value = B().also { it.l32(signer.size); it.write(signer) }.toByteArray()
         val inner = B().also { it.l64(value.size.toLong() + 4L); it.l32(ID); it.write(value) }.toByteArray()
         val size = inner.size + 8 + 16
@@ -607,8 +379,7 @@ object SignV2 {
         }.toByteArray()
 
         raf.seek(cdOff.toLong())
-        raf.write(block)
-        raf.write(cd)
+        raf.write(block); raf.write(cd)
         val ne = eocdB.copyOf()
         ByteBuffer.wrap(ne).order(ByteOrder.LITTLE_ENDIAN).putInt(16, cdOff + block.size)
         raf.write(ne)
@@ -620,14 +391,10 @@ object SignV2 {
 // ---------------- apk builder ----------------
 class ApkBuilder(private val src: File, private val out: File) {
 
-    private data class E(
-        val name: String, val method: Int, val crc: Int, val csize: Int,
-        val usize: Int, val dataOff: Long, val extra: ByteArray
-    )
+    private data class E(val name: String, val method: Int, val crc: Int, val csize: Int, val usize: Int, val dataOff: Long, val extra: ByteArray)
 
-    val dropped = mutableSetOf<String>()
     val replaced = linkedMapOf<String, ByteArray>()
-    var storeAs: (String) -> Boolean = { false }
+    private val store = mutableSetOf<String>()
 
     fun build() {
         val entries = readEntries(src)
@@ -637,71 +404,77 @@ class ApkBuilder(private val src: File, private val out: File) {
         val srcRaf = RandomAccessFile(src, "r")
 
         for (e in entries) {
-            if (e.name in dropped) continue
             val data = replaced[e.name]
+            val stored = e.name.endsWith(".so") || e.name == "resources.arsc"
             val method: Int
             val crc: Int
             val csize: Int
             val usize: Int
             val payload: ByteArray?
             if (data != null) {
-                payload = if (storeAs(e.name)) data else deflate(data)
-                method = if (storeAs(e.name)) 0 else 8
-                crc = crc32(data)
-                csize = payload.size
-                usize = data.size
+                payload = if (stored) data else deflate(data)
+                method = if (stored) 0 else 8
+                crc = crc32(data); csize = payload.size; usize = data.size
             } else {
-                payload = null
-                method = e.method
-                crc = e.crc
-                csize = e.csize
-                usize = e.usize
+                payload = null; method = e.method; crc = e.crc; csize = e.csize; usize = e.usize
             }
+            if (stored) store += e.name
 
             val nameB = e.name.toByteArray()
             var extra = e.extra
-            if (method == 0 && storeAs(e.name)) {
+            if (method == 0 && stored) {
                 var pad = 4 - ((raf.length() + 30 + nameB.size) % 4).toInt()
                 if (pad < 4) pad += 4
                 extra = padding(pad)
             }
 
             val hdr = ByteBuffer.allocate(30).order(ByteOrder.LITTLE_ENDIAN)
-            hdr.putInt(0x04034b50)
-            hdr.putShort(20)
-            hdr.putShort(0)
-            hdr.putShort(method.toShort())
-            hdr.putShort(0)
-            hdr.putShort(0)
-            hdr.putInt(crc)
-            hdr.putInt(csize)
-            hdr.putInt(usize)
-            hdr.putShort(nameB.size.toShort())
-            hdr.putShort(extra.size.toShort())
-            raf.write(hdr.array())
-            raf.write(nameB)
+            hdr.putInt(0x04034b50); hdr.putShort(20); hdr.putShort(0)
+            hdr.putShort(method.toShort()); hdr.putShort(0); hdr.putShort(0)
+            hdr.putInt(crc); hdr.putInt(csize); hdr.putInt(usize)
+            hdr.putShort(nameB.size.toShort()); hdr.putShort(extra.size.toShort())
+            raf.write(hdr.array()); raf.write(nameB)
             if (extra.isNotEmpty()) raf.write(extra)
-
             if (payload != null) raf.write(payload) else copyRange(srcRaf, raf, e.dataOff, e.csize.toLong())
 
             val cd = ByteBuffer.allocate(46).order(ByteOrder.LITTLE_ENDIAN)
-            cd.putInt(0x02014b50)
-            cd.putShort(20)
-            cd.putShort(20)
-            cd.putShort(0)
-            cd.putShort(method.toShort())
-            cd.putShort(0)
-            cd.putShort(0)
-            cd.putInt(crc)
-            cd.putInt(csize)
-            cd.putInt(usize)
-            cd.putShort(nameB.size.toShort())
-            cd.putShort(extra.size.toShort())
-            cd.putShort(0)
-            cd.putShort(0)
-            cd.putShort(0)
-            cd.putInt(0)
-            cd.putInt(0)
+            cd.putInt(0x02014b50); cd.putShort(20); cd.putShort(20); cd.putShort(0)
+            cd.putShort(method.toShort()); cd.putShort(0); cd.putShort(0)
+            cd.putInt(crc); cd.putInt(csize); cd.putInt(usize)
+            cd.putShort(nameB.size.toShort()); cd.putShort(extra.size.toShort())
+            cd.putShort(0); cd.putShort(0); cd.putShort(0); cd.putInt(0); cd.putInt(0)
+            central += cd.array() + nameB + extra
+        }
+
+        // keys that only exist as replacements
+        for ((name, data) in replaced) {
+            if (entries.any { it.name == name }) continue
+            val nameB = name.toByteArray()
+            val stored = name.endsWith(".so") || name == "resources.arsc"
+            val payload = if (stored) data else deflate(data)
+            val method = if (stored) 0 else 8
+            val crc = crc32(data)
+            var extra = ByteArray(0)
+            if (stored) {
+                var pad = 4 - ((raf.length() + 30 + nameB.size) % 4).toInt()
+                if (pad < 4) pad += 4
+                extra = padding(pad)
+            }
+            val hdr = ByteBuffer.allocate(30).order(ByteOrder.LITTLE_ENDIAN)
+            hdr.putInt(0x04034b50); hdr.putShort(20); hdr.putShort(0)
+            hdr.putShort(method.toShort()); hdr.putShort(0); hdr.putShort(0)
+            hdr.putInt(crc); hdr.putInt(payload.size); hdr.putInt(data.size)
+            hdr.putShort(nameB.size.toShort()); hdr.putShort(extra.size.toShort())
+            raf.write(hdr.array()); raf.write(nameB)
+            if (extra.isNotEmpty()) raf.write(extra)
+            raf.write(payload)
+
+            val cd = ByteBuffer.allocate(46).order(ByteOrder.LITTLE_ENDIAN)
+            cd.putInt(0x02014b50); cd.putShort(20); cd.putShort(20); cd.putShort(0)
+            cd.putShort(method.toShort()); cd.putShort(0); cd.putShort(0)
+            cd.putInt(crc); cd.putInt(payload.size); cd.putInt(data.size)
+            cd.putShort(nameB.size.toShort()); cd.putShort(extra.size.toShort())
+            cd.putShort(0); cd.putShort(0); cd.putShort(0); cd.putInt(0); cd.putInt(0)
             central += cd.array() + nameB + extra
         }
 
@@ -709,20 +482,17 @@ class ApkBuilder(private val src: File, private val out: File) {
         central.forEach { raf.write(it) }
         val cdSize = raf.length().toInt() - cdOff
         val eocd = ByteBuffer.allocate(22).order(ByteOrder.LITTLE_ENDIAN)
-        eocd.putInt(0x06054b50)
-        eocd.putShort(0); eocd.putShort(0)
+        eocd.putInt(0x06054b50); eocd.putShort(0); eocd.putShort(0)
         eocd.putShort(central.size.toShort()); eocd.putShort(central.size.toShort())
         eocd.putInt(cdSize); eocd.putInt(cdOff); eocd.putShort(0)
         raf.write(eocd.array())
-        raf.close()
-        srcRaf.close()
+        raf.close(); srcRaf.close()
     }
 
     private fun padding(pad: Int): ByteArray {
         val b = ByteArray(pad)
         b[0] = 0xD9.toByte(); b[1] = 0x35
-        b[2] = ((pad - 4) and 0xFF).toByte()
-        b[3] = (((pad - 4) shr 8) and 0xFF).toByte()
+        b[2] = ((pad - 4) and 0xFF).toByte(); b[3] = (((pad - 4) shr 8) and 0xFF).toByte()
         return b
     }
 
@@ -731,10 +501,7 @@ class ApkBuilder(private val src: File, private val out: File) {
         d.setInput(data); d.finish()
         val o = ByteArrayOutputStream()
         val buf = ByteArray(1 shl 16)
-        while (!d.finished()) {
-            val n = d.deflate(buf)
-            if (n > 0) o.write(buf, 0, n)
-        }
+        while (!d.finished()) { val n = d.deflate(buf); if (n > 0) o.write(buf, 0, n) }
         d.end()
         return o.toByteArray()
     }
@@ -750,8 +517,7 @@ class ApkBuilder(private val src: File, private val out: File) {
         while (left > 0) {
             val n = src.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
             if (n <= 0) break
-            dst.write(buf, 0, n)
-            left -= n
+            dst.write(buf, 0, n); left -= n
         }
     }
 
@@ -772,8 +538,7 @@ class ApkBuilder(private val src: File, private val out: File) {
         val cdSize = ByteBuffer.wrap(tail, eocd + 12, 4).order(ByteOrder.LITTLE_ENDIAN).int
         val cdOff = ByteBuffer.wrap(tail, eocd + 16, 4).order(ByteOrder.LITTLE_ENDIAN).int
         val cd = ByteArray(cdSize)
-        raf.seek(cdOff.toLong())
-        raf.readFully(cd)
+        raf.seek(cdOff.toLong()); raf.readFully(cd)
         val out = ArrayList<E>(count)
         var p = 0
         while (p + 46 <= cd.size && out.size < count) {
@@ -802,233 +567,101 @@ class ApkBuilder(private val src: File, private val out: File) {
     }
 }
 
-// ---------------- scan ----------------
-fun scan(app: App, r: Rule): Report {
-    val out = mutableListOf<Finding>()
-    var n = 0
-    ZipFile(File(app.apkPath)).use { z ->
-        for (e in z.entries()) {
-            val name = e.name
-            val base = name.substringAfterLast('/').removePrefix("lib").removeSuffix(".so")
-            when {
-                name.startsWith("lib/") && name.endsWith(".so") ->
-                    if (r.libs.any { it.containsMatchIn(base) }) out += Finding("f${n++}", Kind.LIB, name, "anti-cheat library", 90)
-                name.matches(Regex("classes\\d*\\.dex")) ->
-                    if (r.dex.any { it.containsMatchIn(name) }) out += Finding("f${n++}", Kind.DEX, name, "code container", 60)
-                name == "AndroidManifest.xml" ->
-                    if (r.man.any { it.containsMatchIn(name) }) out += Finding("f${n++}", Kind.MANIFEST, name, "manifest", 50)
-                name.startsWith("assets/") ->
-                    if (r.assets.any { it.containsMatchIn(name) }) out += Finding("f${n++}", Kind.ASSET, name, "integrity asset", 40)
-            }
-        }
-    }
-    return Report(app, out)
+// ---------------- presets ----------------
+private val DUMP = """
+const il2cpp = Process.getModuleByName("libil2cpp.so");
+send("[ge] il2cpp base " + il2cpp.base);
+const interesting = /player|cheat|network|room|score|ban|integrity|auth|session/i;
+const seen = new Set();
+const fromName = Module.getGlobalExportByName("il2cpp_class_from_name");
+const className = Module.getGlobalExportByName("il2cpp_class_get_name");
+const getName = new NativeFunction(className, "pointer", ["pointer"]);
+Interceptor.attach(fromName, {
+  onLeave(r) {
+    if (r.isNull()) return;
+    try {
+      const n = getName(r).readUtf8String();
+      if (!n || seen.has(n) || !interesting.test(n)) return;
+      seen.add(n);
+      send("[class] " + n);
+    } catch (e) {}
+  }
+});
+const imgName = Module.getGlobalExportByName("il2cpp_image_get_name");
+Interceptor.attach(imgName, {
+  onLeave(r) { try { const s = r.readUtf8String(); if (s) send("[asm] " + s); } catch (e) {} }
+});
+send("[ge] dumping hooks, open the game menu");
+""".trimIndent()
+
+fun presetDir(ctx: Context) = File(ctx.filesDir, "presets").apply { mkdirs() }
+
+fun seedPresets(ctx: Context) {
+    val d = presetDir(ctx)
+    if (d.listFiles().isNullOrEmpty()) File(d, "dump-hooks.js").writeText(DUMP)
 }
-
-// ---------------- downloads ----------------
-fun saveDownloads(ctx: Context, file: File, name: String): String? = runCatching {
-    val values = android.content.ContentValues()
-    values.put(MediaStore.Downloads.DISPLAY_NAME, name)
-    values.put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive")
-    values.put(MediaStore.Downloads.IS_PENDING, 1)
-    val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return@runCatching null
-    ctx.contentResolver.openOutputStream(uri)?.use { o -> file.inputStream().use { it.copyTo(o) } }
-    values.clear()
-    values.put(MediaStore.Downloads.IS_PENDING, 0)
-    ctx.contentResolver.update(uri, values, null, null)
-    uri.toString()
-}.getOrNull()
-
-// ---------------- digest helpers ----------------
-fun hexToBytes(s: String): ByteArray? {
-    val c = s.filter { it.isLetterOrDigit() }
-    if (c.length != 64) return null
-    return runCatching { ByteArray(32) { c.substring(it * 2, it * 2 + 2).toInt(16).toByte() } }.getOrNull()
-}
-
-fun digestForms(d: ByteArray): List<String> {
-    val hex = d.joinToString("") { "%02x".format(it) }
-    val b64 = android.util.Base64.encodeToString(d, android.util.Base64.NO_WRAP)
-    return listOf(hex, hex.uppercase(), b64, b64.trimEnd('='))
-}
-
-private fun i32(b: ByteArray, o: Int): Int =
-    if (o + 4 <= b.size) ByteBuffer.wrap(b, o, 4).order(ByteOrder.LITTLE_ENDIAN).int else -1
-
-fun originalCertDigest(apk: File): ByteArray? = runCatching {
-    val raf = RandomAccessFile(apk, "r")
-    val len = raf.length().toInt()
-    val tail = ByteArray(minOf(len, 66_000))
-    raf.seek((len - tail.size).toLong())
-    raf.readFully(tail)
-    var eocd = -1
-    for (i in tail.size - 22 downTo 0) {
-        if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4B.toByte() &&
-            tail[i + 2] == 0x05.toByte() && tail[i + 3] == 0x06.toByte()
-        ) { eocd = i; break }
-    }
-    if (eocd < 0) { raf.close(); return@runCatching null }
-    val cdOff = ByteBuffer.wrap(tail, eocd + 16, 4).order(ByteOrder.LITTLE_ENDIAN).int
-    if (cdOff < 24) { raf.close(); return@runCatching null }
-    val foot = ByteArray(24)
-    raf.seek((cdOff - 24).toLong())
-    raf.readFully(foot)
-    if (String(foot, 8, 16, Charsets.US_ASCII) != "APK Sig Block 42") { raf.close(); return@runCatching null }
-    val size = ByteBuffer.wrap(foot, 0, 8).order(ByteOrder.LITTLE_ENDIAN).long
-    val start = cdOff - 8 - size.toInt()
-    if (start < 0) { raf.close(); return@runCatching null }
-    val blk = ByteArray(cdOff - start)
-    raf.seek(start.toLong())
-    raf.readFully(blk)
-    raf.close()
-
-    var p = 8
-    while (p + 12 <= blk.size - 24) {
-        val pairLen = ByteBuffer.wrap(blk, p, 8).order(ByteOrder.LITTLE_ENDIAN).long.toInt()
-        if (pairLen <= 4) break
-        val id = i32(blk, p + 8)
-        if (id == 0x7109871a) {
-            var q = p + 12
-            if (i32(blk, q) <= 0) return@runCatching null
-            q += 4
-            q += 4
-            val digests = i32(blk, q)
-            if (digests < 0) return@runCatching null
-            q += 4 + digests
-            if (i32(blk, q) < 0) return@runCatching null
-            q += 4
-            val certLen = i32(blk, q)
-            if (certLen <= 0 || q + 4 + certLen > blk.size) return@runCatching null
-            q += 4
-            val der = blk.copyOfRange(q, q + certLen)
-            return@runCatching MessageDigest.getInstance("SHA-256").digest(der)
-        } else p += 8 + pairLen
-    }
-    null
-}.getOrNull()
 
 // ---------------- pipeline ----------------
-fun pipeline(ctx: Context, r: Report, o: Options) = flow {
+fun pipeline(ctx: Context, o: Options) = flow {
     val work = File(ctx.cacheDir, "ge_${System.currentTimeMillis()}").apply { mkdirs() }
-    val bypass = o.mode == Mode.BYPASS
     try {
-        emit(Progress(Stage.PREPARE, 0.02f))
+        emit(Progress(Stage.PREPARE, 0.03f))
         val src = File(work, "base.apk")
-        val read = withContext(Dispatchers.IO) { runCatching { File(r.app.apkPath).copyTo(src, true) }.isSuccess }
-        require(read && src.length() > 0) { "could not read the apk — pick it with pick apk instead" }
+        val ok = withContext(Dispatchers.IO) { runCatching { File(o.target.apk).copyTo(src, true) }.isSuccess }
+        require(ok && src.length() > 0) { "cannot read ${o.target.label}" }
 
-        emit(Progress(Stage.BACKUP, 0.08f))
-        runCatching { src.copyTo(File(File(ctx.filesDir, "backups").apply { mkdirs() }, "${r.app.packageName}.apk"), true) }
-
-        val signer = Signer(ctx)
-        val id = signer.identity()
-        val strings = HashMap<String, String>()
-        runCatching {
-            val orig = o.officialDigest?.let { hexToBytes(it) } ?: originalCertDigest(src)
-            if (orig != null) {
-                val ours = digestForms(MessageDigest.getInstance("SHA-256").digest(id.second))
-                digestForms(orig).forEachIndexed { i, s -> if (i < ours.size) strings[s] = ours[i] }
-                Log.d("sig", "spoofing ${strings.size} digest strings")
-            } else Log.d("sig", "no original digest — paste the official sha256")
-        }
-
-        val words = o.extra.orEmpty().split(',', ';', ' ').map { it.trim() }.filter { it.isNotEmpty() }
+        emit(Progress(Stage.MANIFEST, 0.12f))
+        val man = ZipFile(src).use { z -> z.getInputStream(z.getEntry("AndroidManifest.xml")).use { it.readBytes() } }
+        if (!Axml.extractTrue(man)) Log.d("man", "extractNativeLibs not present — gadget may not find its config")
 
         val b = ApkBuilder(src, File(work, "out.apk"))
-        b.storeAs = { it.endsWith(".so") || it == "resources.arsc" }
-        val on = r.findings.filter { it.enabled }
+        b.replaced["AndroidManifest.xml"] = man
 
-        if (!bypass) {
-            emit(Progress(Stage.LIBS, 0.14f))
-            on.filter { it.kind == Kind.LIB }.forEach { b.dropped += it.entry }
-            emit(Progress(Stage.ASSETS, 0.20f))
-            on.filter { it.kind == Kind.ASSET }.forEach { b.dropped += it.entry }
-            emit(Progress(Stage.MANIFEST, 0.26f))
-            val man = on.filter { it.kind == Kind.MANIFEST }.map { it.entry }.toSet()
-            if (man.isNotEmpty()) runCatching {
-                b.replaced["AndroidManifest.xml"] =
-                    Axml.remove(ZipFile(src).use { z -> z.getInputStream(z.getEntry("AndroidManifest.xml")).use { it.readBytes() } }) { it in man }
-            }.onFailure { Log.d("man", "skipped: ${it.message}") }
+        emit(Progress(Stage.DEX, 0.22f))
+        val dexes = ZipFile(src).use { z ->
+            z.entries().toList().map { it.name }.filter { it.matches(Regex("classes\\d*\\.dex")) }
         }
-
-        emit(Progress(Stage.DEX, 0.32f))
-        val names = ZipFile(src).use { z -> z.entries().toList().map { it.name } }
-        if (o.menuSo != null) on.filter { it.kind == Kind.LOADER }.forEach { strings[it.entry] = "ge_payload" }
-        val classes = on.filter { it.kind == Kind.DEX }.map { it.entry }
-        val dexes = names.filter { it.matches(Regex("classes\\d*\\.dex")) }
-
-        val needle = "ERR-500D"
-        val needleBytes = needle.toByteArray()
-
-        val hot = mutableSetOf<String>()
-        val cache = HashMap<String, ByteArray>()
-        dexes.forEach { name ->
-            val bytes = runCatching {
-                ZipFile(src).use { z -> z.getInputStream(z.getEntry(name)).use { it.readBytes() } }
-            }.getOrNull()
-            if (bytes != null) {
-                cache[name] = bytes
-                hot += Dex.hotClasses(bytes, needle)
+        var injected = false
+        for (name in dexes) {
+            val bytes = ZipFile(src).use { z -> z.getInputStream(z.getEntry(name)).use { it.readBytes() } }
+            val (out, hits) = Dex.injectLoad(bytes, GADGET)
+            if (hits > 0) {
+                b.replaced[name] = out
+                injected = true
+                Log.d("dex", "$name: $hits load call(s)")
+                break
             }
         }
-        hot.forEach { Log.d("hot", "class $it") }
-        if (hot.isEmpty()) Log.d("hot", "no class mentions $needle")
+        require(injected) { "no Activity or Application class found — cannot place the loader" }
 
-        ZipFile(src).use { z ->
-            z.entries().toList().filter { it.name.endsWith(".so") }.forEach { e ->
-                if (e.size > 100L * 1024 * 1024) {
-                    Log.d("hot", "skipped ${e.name} (too big)")
-                    return@forEach
-                }
-                val found = runCatching { z.getInputStream(e).use { streamContains(it, needleBytes) } }.getOrDefault(false)
-                if (found) Log.d("hot", "$needle inside ${e.name} — check is native")
-            }
+        emit(Progress(Stage.LIB, 0.45f))
+        val gadget = withContext(Dispatchers.IO) {
+            runCatching { ctx.assets.open("unityext.so").use { it.readBytes() } }.getOrNull()
         }
+        require(gadget != null) { "gadget asset missing from the build" }
+        b.replaced[GADGET_FILE] = gadget
 
-        val classPats = (if (classes.isEmpty()) listOf(Regex(".*")) else classes.map { Regex(Regex.escape(it)) }) +
-            words.map { Regex(Regex.escape(it)) }
-        val methodPats = (if (bypass) Dex.bypassMethods else pickRule(r.app).bans) +
-            words.map { Regex(Regex.escape(it)) }
+        val scriptPath = if (o.live) "/sdcard/Android/data/${o.target.pkg}/files/ge.js" else "libhook.so"
+        val cfg = """{"interaction":{"type":"script","path":"$scriptPath","on_change":"reload"},"runtime":"v8","log":{"level":"info","file":"/sdcard/Android/data/${o.target.pkg}/files/ge.log"}}"""
+        b.replaced[CFG_FILE] = cfg.toByteArray()
+        b.replaced[SCRIPT_FILE] = o.script.toByteArray()
+        Log.d("lib", "gadget + config + ${o.script.length} byte script embedded")
 
-        dexes.forEachIndexed { i, name ->
-            val bytes = cache[name] ?: return@forEachIndexed
-            val patched = Dex.patch(
-                bytes,
-                Dex.Cfg(
-                    classPatterns = classPats,
-                    methodPatterns = methodPats,
-                    strings = strings,
-                    hot = hot
-                )
-            )
-            if (!patched.contentEquals(bytes)) b.replaced[name] = patched
-            cache[name] = ByteArray(0)
-            emit(Progress(Stage.DEX, 0.32f + 0.22f * (i + 1) / dexes.size))
-        }
-
-        if (o.menuSo != null) {
-            emit(Progress(Stage.INJECT, 0.58f))
-            b.replaced["lib/arm64-v8a/libge_payload.so"] = o.menuSo.readBytes()
-        }
-
-        emit(Progress(Stage.BUILD, 0.66f))
+        emit(Progress(Stage.BUILD, 0.62f))
         b.build()
 
-        emit(Progress(Stage.SIGN, 0.80f))
+        emit(Progress(Stage.SIGN, 0.78f))
         val out = File(work, "out.apk")
         val signed = File(work, "signed.apk")
+        val signer = Signer(ctx)
+        val id = signer.identity()
         var sigOk = false
         runCatching {
             val cert = signer.certOf(id.second)
             ApkSigner.Builder(listOf(ApkSigner.SignerConfig.Builder("goldeneyes", id.first, listOf(cert)).build()))
-                .setInputApk(out)
-                .setOutputApk(signed)
-                .setV1SigningEnabled(false)
-                .setV2SigningEnabled(true)
-                .setV3SigningEnabled(false)
-                .setMinSdkVersion(32)
-                .build()
-                .sign()
+                .setInputApk(out).setOutputApk(signed)
+                .setV1SigningEnabled(false).setV2SigningEnabled(true).setV3SigningEnabled(false)
+                .setMinSdkVersion(32).build().sign()
             signed.copyTo(out, true)
             signed.delete()
             sigOk = true
@@ -1037,64 +670,69 @@ fun pipeline(ctx: Context, r: Report, o: Options) = flow {
             Log.d("sign", "apksig failed: ${it.message}")
             signed.delete()
             runCatching { SignV2.sign(out, id.first, id.second, id.third) }
-                .onFailure { e -> Log.d("sign", "fallback failed: ${e.message}") }
         }
-        if (!sigOk) Log.d("sign", "WARNING signed with fallback — install may be rejected")
+        if (!sigOk) Log.d("sign", "WARNING fallback signer used")
 
-        emit(Progress(Stage.SAVE, 0.90f))
-        val name = "${r.app.packageName}-ge.apk"
-        val saved = saveDownloads(ctx, out, name)
+        emit(Progress(Stage.SAVE, 0.92f))
+        val saved = saveDownloads(ctx, out, "${o.target.pkg}-ge.apk")
         Log.d("save", saved ?: "save failed")
 
-        emit(Progress(Stage.INSTALL, 0.95f))
-        if (saved != null) runCatching {
-            val i = Intent(Intent.ACTION_VIEW)
-                .setDataAndType(Uri.parse(saved), "application/vnd.android.package-archive")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            ctx.startActivity(i)
-        }.onFailure { Log.d("install", "open failed: ${it.message}") }
-
-        emit(Progress(Stage.DONE, 1f, saved ?: out.absolutePath))
+        emit(Progress(Stage.DONE, 1f, saved ?: ""))
     } catch (t: Throwable) {
-        Log.d("pipeline", "FAILED ${t.message}")
+        Log.d("run", "FAILED ${t.message}")
         throw t
     } finally {
         withContext(Dispatchers.IO) { work.deleteRecursively() }
     }
 }.flowOn(Dispatchers.IO)
 
+fun saveDownloads(ctx: Context, file: File, name: String): String? = runCatching {
+    val v = android.content.ContentValues()
+    v.put(MediaStore.Downloads.DISPLAY_NAME, name)
+    v.put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive")
+    v.put(MediaStore.Downloads.IS_PENDING, 1)
+    val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v) ?: return@runCatching null
+    ctx.contentResolver.openOutputStream(uri)?.use { os -> file.inputStream().use { it.copyTo(os) } }
+    v.clear(); v.put(MediaStore.Downloads.IS_PENDING, 0)
+    ctx.contentResolver.update(uri, v, null, null)
+    uri.toString()
+}.getOrNull()
+
 // ---------------- ui ----------------
-private enum class Scr { HOME, FOUND, OPT, RUN, DONE }
+private enum class Scr { HOME, EDIT, RUN, DONE }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
-        setContent { GoldenEyes() }
+        setContent { App() }
     }
 }
 
 @Composable
-private fun GoldenEyes() {
+private fun App() {
     val ctx = LocalContext.current
     var scr by remember { mutableStateOf(Scr.HOME) }
-    var rep by remember { mutableStateOf<Report?>(null) }
-    var mode by remember { mutableStateOf(Mode.BYPASS) }
-    var force by remember { mutableStateOf(true) }
-    var digest by remember { mutableStateOf("") }
-    var extra by remember { mutableStateOf("") }
-    var menu by remember { mutableStateOf<File?>(null) }
+    var apps by remember { mutableStateOf<List<Target>?>(null) }
+    var target by remember { mutableStateOf<Target?>(null) }
+    var script by remember { mutableStateOf("") }
+    var live by remember { mutableStateOf(false) }
     var prog by remember { mutableStateOf<Progress?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
+    var savedPath by remember { mutableStateOf<String?>(null) }
     val logs by Log.lines.collectAsState()
 
-    fun infoOf(f: File): Pair<String, String> {
-        val pi = ctx.packageManager.getPackageArchiveInfo(f.absolutePath, 0)
-        val pkg = pi?.packageName ?: f.name
-        val label = pi?.applicationInfo?.let { ai ->
-            ai.sourceDir = f.absolutePath
-            ctx.packageManager.getApplicationLabel(ai).toString()
-        } ?: pkg
-        return pkg to label
+    LaunchedEffect(Unit) {
+        seedPresets(ctx)
+        apps = withContext(Dispatchers.IO) { listTargets(ctx) }
+    }
+
+    LaunchedEffect(scr) {
+        if (scr != Scr.RUN) return@LaunchedEffect
+        val t = target ?: return@LaunchedEffect
+        err = null
+        runCatching { pipeline(ctx, Options(t, script, live)).collect { prog = it } }
+            .onFailure { err = it.message }
+        scr = Scr.DONE
     }
 
     val pickApk = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u ->
@@ -1102,165 +740,149 @@ private fun GoldenEyes() {
         runCatching {
             val f = File(ctx.cacheDir, "picked.apk")
             ctx.contentResolver.openInputStream(u)?.use { i -> f.outputStream().use { i.copyTo(it) } }
-            val (pkg, label) = infoOf(f)
-            val app = App(pkg, label, f.absolutePath)
-            rep = scan(app, pickRule(app))
-            scr = Scr.FOUND
-        }.onFailure { err = it.message; scr = Scr.DONE }
-    }
-
-    val pickSo = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u ->
-        if (u == null) return@rememberLauncherForActivityResult
-        runCatching {
-            val f = File(ctx.cacheDir, "payload.so")
-            ctx.contentResolver.openInputStream(u)?.use { i -> f.outputStream().use { i.copyTo(it) } }
-            menu = f
+            val pi = ctx.packageManager.getPackageArchiveInfo(f.absolutePath, 0)
+            val pkg = pi?.packageName ?: "picked"
+            val ai = pi?.applicationInfo
+            if (ai != null) ai.sourceDir = f.absolutePath
+            val label = if (ai != null) ctx.packageManager.getApplicationLabel(ai).toString() else pkg
+            target = Target(pkg, label, f.absolutePath)
+            scr = Scr.EDIT
         }.onFailure { err = it.message }
-    }
-
-    LaunchedEffect(scr) {
-        if (scr != Scr.RUN) return@LaunchedEffect
-        val r = rep ?: return@LaunchedEffect
-        err = null
-        runCatching {
-            pipeline(ctx, r, Options(mode, force, menu, digest.ifBlank { null }, extra.ifBlank { null }))
-                .collect { prog = it }
-        }.onFailure { err = it.message }
-        scr = Scr.DONE
     }
 
     Box(Modifier.fillMaxSize().background(Grey900)) {
-        Column(Modifier.fillMaxSize().padding(20.dp)) {
+        Column(Modifier.fillMaxSize().padding(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("goldeneyes", color = Gold, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.width(10.dp))
-                Text("offline", color = Muted, fontSize = 11.sp)
-            }
-            Spacer(Modifier.height(14.dp))
-            Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
-                when (scr) {
-                    Scr.HOME -> Column {
-                        Text("pick an apk, choose a mode, patch and sign.", color = Ink, fontSize = 13.sp)
-                        Spacer(Modifier.height(16.dp))
-                        GoldBtn("pick apk") { pickApk.launch(arrayOf("application/vnd.android.package-archive", "*/*")) }
-                        Spacer(Modifier.height(10.dp))
-                        Text("nothing is uploaded. backups go to app storage.", color = Muted, fontSize = 11.sp)
-                    }
-                    Scr.FOUND -> Column {
-                        val r = rep
-                        if (r == null) Text("no report", color = Muted)
-                        else {
-                            Text(r.app.label, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                            Text(r.app.packageName, color = Muted, fontSize = 11.sp)
-                            Spacer(Modifier.height(12.dp))
-                            if (r.findings.isEmpty()) Text("nothing matched — generic sweep only", color = Muted, fontSize = 12.sp)
-                            r.findings.forEach { f ->
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Checkbox(
-                                        checked = f.enabled,
-                                        onCheckedChange = { v -> f.enabled = v },
-                                        colors = CheckboxDefaults.colors(checkedColor = Gold, uncheckedColor = Muted)
-                                    )
-                                    Column {
-                                        Text(f.entry, color = Ink, fontSize = 11.sp)
-                                        Text("${f.kind.name.lowercase()} · ${f.note}", color = Muted, fontSize = 10.sp)
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.height(12.dp))
-                            GoldBtn("next") { scr = Scr.OPT }
-                        }
-                    }
-                    Scr.OPT -> Column {
-                        Text("mode", color = Gold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Mode.values().forEach { m ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                RadioButton(
-                                    selected = mode == m,
-                                    onClick = { mode = m },
-                                    colors = RadioButtonDefaults.colors(selectedColor = Gold, unselectedColor = Muted)
-                                )
-                                Column {
-                                    Text(m.label, color = Ink, fontSize = 13.sp)
-                                    Text(m.note, color = Muted, fontSize = 10.sp)
-                                }
-                            }
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Switch(checked = force, onCheckedChange = { force = it })
-                            Spacer(Modifier.width(8.dp))
-                            Text("force auth + signature spoof", color = Ink, fontSize = 12.sp)
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Field(digest, { digest = it }, "official sha256 (optional)")
-                        Spacer(Modifier.height(8.dp))
-                        Field(extra, { extra = it }, "extra class/method words (optional)")
-                        Spacer(Modifier.height(10.dp))
-                        GoldBtn(if (menu == null) "add menu .so (optional)" else "menu .so added") {
-                            pickSo.launch(arrayOf("*/*"))
-                        }
-                        Spacer(Modifier.height(14.dp))
-                        GoldBtn("start patch") { prog = null; scr = Scr.RUN }
-                    }
-                    Scr.RUN -> Column {
-                        val p = prog
-                        Text(p?.stage?.label ?: "starting", color = Gold, fontSize = 13.sp)
-                        Spacer(Modifier.height(8.dp))
-                        LinearProgressIndicator(
-                            progress = { p?.fraction ?: 0f },
-                            modifier = Modifier.fillMaxWidth(),
-                            color = Gold,
-                            trackColor = Grey700
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        logs.takeLast(40).forEach { Text(it, color = Muted, fontSize = 10.sp) }
-                    }
-                    Scr.DONE -> Column {
-                        Text(if (err == null) "done" else "failed", color = if (err == null) Gold else Color(0xFFCF6679), fontSize = 16.sp)
-                        err?.let { Text(it, color = Ink, fontSize = 12.sp) }
-                        Spacer(Modifier.height(10.dp))
-                        Text("apk saved to Downloads. uninstall the store version first.", color = Muted, fontSize = 11.sp)
-                        Spacer(Modifier.height(14.dp))
-                        GoldBtn("clear log") { Log.clear(); scr = Scr.HOME }
-                    }
-                }
+                Text("goldeneye's", color = Gold, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.width(8.dp))
+                Text("script executor", color = Muted, fontSize = 11.sp)
             }
             Spacer(Modifier.height(12.dp))
-            Row {
-                GoldBtn("back") {
-                    scr = when (scr) {
-                        Scr.FOUND -> Scr.HOME
-                        Scr.OPT -> Scr.FOUND
-                        else -> Scr.HOME
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when (scr) {
+                    Scr.HOME -> Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text("pick a game on this headset", color = Ink, fontSize = 13.sp)
+                        Spacer(Modifier.height(10.dp))
+                        val list = apps
+                        if (list == null) Text("reading apps…", color = Muted, fontSize = 12.sp)
+                        else if (list.isEmpty()) Text("nothing found", color = Muted, fontSize = 12.sp)
+                        else list.forEach { t ->
+                            Row(
+                                Modifier.fillMaxWidth().clickable {
+                                    target = t; scr = Scr.EDIT
+                                }.padding(vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(t.label, color = Ink, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                Text("arm64", color = Muted, fontSize = 10.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Btn("apk file instead") { pickApk.launch(arrayOf("*/*")) }
+                    }
+                    Scr.EDIT -> Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text(target?.label ?: "", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text(target?.pkg ?: "", color = Muted, fontSize = 10.sp)
+                        Spacer(Modifier.height(12.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Switch(checked = live, onCheckedChange = { live = it })
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text("live script file", color = Ink, fontSize = 12.sp)
+                                Text("reloads on save, needs adb push", color = Muted, fontSize = 10.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Text("presets", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(6.dp))
+                        presetDir(ctx).listFiles()?.sortedBy { it.name }?.forEach { f ->
+                            Row(Modifier.fillMaxWidth().clickable { script = f.readText() }.padding(vertical = 6.dp)) {
+                                Text(f.name, color = Ink, fontSize = 12.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = script,
+                            onValueChange = { script = it },
+                            label = { Text("script", fontSize = 11.sp) },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = Gold, unfocusedBorderColor = Grey700,
+                                focusedTextColor = Ink, unfocusedTextColor = Ink,
+                                focusedLabelColor = Gold, unfocusedLabelColor = Muted
+                            )
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row {
+                            Btn("save preset") {
+                                val n = "preset-${System.currentTimeMillis() % 100000}.js"
+                                runCatching { File(presetDir(ctx), n).writeText(script) }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Btn("build apk") { prog = null; scr = Scr.RUN }
+                        }
+                    }
+                    Scr.RUN -> Column {
+                        Text(prog?.stage?.label ?: "starting", color = Gold, fontSize = 13.sp)
+                        Spacer(Modifier.height(8.dp))
+                        LinearProgressIndicator(
+                            progress = { prog?.fraction ?: 0f },
+                            modifier = Modifier.fillMaxWidth(), color = Gold, trackColor = Grey700
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            logs.takeLast(30).forEach { Text(it, color = Muted, fontSize = 10.sp) }
+                        }
+                    }
+                    Scr.DONE -> Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text(if (err == null) "apk built" else "failed", color = if (err == null) Gold else Color(0xFFCF6679), fontSize = 16.sp)
+                        err?.let { Text(it, color = Ink, fontSize = 12.sp) }
+                        Spacer(Modifier.height(8.dp))
+                        Text("saved to Downloads. uninstall the store copy first.", color = Muted, fontSize = 11.sp)
+                        if (live) {
+                            Spacer(Modifier.height(12.dp))
+                            Text("live updates", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                "adb connect <quest-ip>:5555\nadb push script.js /sdcard/Android/data/${target?.pkg}/files/ge.js",
+                                color = Ink, fontSize = 10.sp
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text("gadget reloads on save. log: files/ge.log in the same folder.", color = Muted, fontSize = 10.sp)
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Btn("done") { scr = Scr.HOME; Log.clear() }
                     }
                 }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row {
+                Btn("back") { scr = if (scr == Scr.EDIT) Scr.HOME else Scr.HOME }
             }
         }
     }
 }
 
-@Composable
-private fun Field(value: String, onChange: (String) -> Unit, hint: String) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onChange,
-        label = { Text(hint, fontSize = 11.sp) },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = Gold,
-            unfocusedBorderColor = Grey700,
-            focusedTextColor = Ink,
-            unfocusedTextColor = Ink,
-            focusedLabelColor = Gold,
-            unfocusedLabelColor = Muted
-        )
-    )
+private fun listTargets(ctx: Context): List<Target> {
+    val pm = ctx.packageManager
+    val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    val res = pm.queryIntentActivities(i, 0)
+    val out = mutableListOf<Target>()
+    for (ri in res) {
+        val ai: ApplicationInfo = ri.activityInfo.applicationInfo
+        if (ai.packageName == ctx.packageName) continue
+        val apk = ai.sourceDir ?: continue
+        if (!File(apk).canRead()) continue
+        val arm = runCatching {
+            ZipFile(apk).use { z -> z.getEntry("lib/arm64-v8a/libil2cpp.so") != null }
+        }.getOrDefault(false)
+        if (!arm) continue
+        out += Target(ai.packageName, pm.getApplicationLabel(ai).toString(), apk)
+    }
+    return out.sortedBy { it.label.lowercase() }
 }
 
 @Composable
-private fun GoldBtn(text: String, onClick: () -> Unit) {
+private fun Btn(text: String, onClick: () -> Unit) {
     Button(
         onClick = onClick,
         shape = RoundedCornerShape(6.dp),
