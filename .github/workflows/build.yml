@@ -2,12 +2,20 @@ name: build
 
 on:
   push:
-    branches: [main]
+  pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   apk:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -17,26 +25,75 @@ jobs:
           java-version: "17"
 
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+          cache-read-only: false
 
       - name: fetch gadget
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PIN: "17.31.1"
+          WANT: ${{ vars.GADGET_SHA256 }}
         run: |
-          set -e
+          set -euo pipefail
           mkdir -p src/main/assets
           BASE=https://github.com/zer0def/undetected-frida/releases/download
-          if ! curl -fsSL -o g.xz "$BASE/17.31.1/undetected-frida-gadget-17.31.1-android-arm64.so.xz"; then
-            U=$(curl -fsSL https://api.github.com/repos/zer0def/undetected-frida/releases/latest \
+          NAME=undetected-frida-gadget-${PIN}-android-arm64.so.xz
+          if ! curl -fsSL -o g.xz "$BASE/$PIN/$NAME"; then
+            echo "pinned tag $PIN unavailable, falling back to latest"
+            U=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+              https://api.github.com/repos/zer0def/undetected-frida/releases/latest \
               | grep -o 'https://[^"]*android-arm64\.so\.xz' | head -1)
+            test -n "$U"
             curl -fsSL -o g.xz "$U"
+          fi
+          GOT=$(sha256sum g.xz | cut -d' ' -f1)
+          echo "gadget sha256 $GOT"
+          if [ -n "${WANT:-}" ] && [ "$GOT" != "$WANT" ]; then
+            echo "::error::gadget hash mismatch, expected $WANT got $GOT"
+            exit 1
           fi
           xz -dk g.xz
           mv g src/main/assets/unityext.so
-          ls -l src/main/assets src/main/assets/presets
+          test -s src/main/assets/unityext.so
+          ls -l src/main/assets || true
+          ls -l src/main/assets/presets || true
+
+      - name: sign config
+        id: sign
+        env:
+          KS: ${{ secrets.GE_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "${KS:-}" ]; then
+            echo "$KS" | base64 -d > "$GITHUB_WORKSPACE/ge-release.jks"
+            echo "signed=1" >> "$GITHUB_OUTPUT"
+            echo "task=assembleRelease" >> "$GITHUB_OUTPUT"
+            echo "glob=build/outputs/apk/release/*.apk" >> "$GITHUB_OUTPUT"
+          else
+            echo "no keystore secret, building debug"
+            echo "signed=0" >> "$GITHUB_OUTPUT"
+            echo "task=assembleDebug" >> "$GITHUB_OUTPUT"
+            echo "glob=build/outputs/apk/debug/*.apk" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: build
-        run: gradle assembleDebug --no-daemon --stacktrace
+        env:
+          GE_STORE_FILE: ${{ github.workspace }}/ge-release.jks
+          GE_STORE_PASSWORD: ${{ secrets.GE_STORE_PASSWORD }}
+          GE_KEY_ALIAS: ${{ secrets.GE_KEY_ALIAS }}
+          GE_KEY_PASSWORD: ${{ secrets.GE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          gradle --version
+          gradle ${{ steps.sign.outputs.task }} --no-daemon --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:
           name: goldeneyes-executor
-          path: build/outputs/apk/debug/*.apk
+          path: ${{ steps.sign.outputs.glob }}
           if-no-files-found: error
+          retention-days: 14
+
+      - name: hash
+        run: sha256sum ${{ steps.sign.outputs.glob }}
