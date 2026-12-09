@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
@@ -32,20 +33,25 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jf.dexlib2.DexFileFactory
 import org.jf.dexlib2.Opcode
 import org.jf.dexlib2.Opcodes
 import org.jf.dexlib2.iface.DexFile
 import org.jf.dexlib2.iface.Method
+import org.jf.dexlib2.iface.MethodImplementation
 import org.jf.dexlib2.iface.instruction.Instruction
 import org.jf.dexlib2.iface.instruction.ReferenceInstruction
 import org.jf.dexlib2.iface.reference.StringReference
 import org.jf.dexlib2.immutable.ImmutableClassDef
+import org.jf.dexlib2.immutable.ImmutableExceptionHandler
 import org.jf.dexlib2.immutable.ImmutableMethodImplementation
+import org.jf.dexlib2.immutable.ImmutableTryBlock
 import org.jf.dexlib2.immutable.instruction.ImmutableInstruction21c
 import org.jf.dexlib2.immutable.instruction.ImmutableInstruction31c
 import org.jf.dexlib2.immutable.instruction.ImmutableInstruction35c
+import org.jf.dexlib2.immutable.instruction.ImmutableInstruction3rc
 import org.jf.dexlib2.immutable.reference.ImmutableMethodReference
 import org.jf.dexlib2.immutable.reference.ImmutableStringReference
 import org.jf.dexlib2.writer.io.FileDataStore
@@ -85,6 +91,7 @@ private const val ATTR_EXTRACT = 0x010104ea
 private const val ATTR_VERSION_CODE = 0x0101021b
 private const val TYPE_INT_BOOLEAN = 0x12
 private const val TYPE_INT_DEC = 0x10
+private const val MAX_APK = 2L * 1024 * 1024 * 1024
 
 private val Grey900 = Color(0xFF141414)
 private val Grey800 = Color(0xFF242424)
@@ -269,6 +276,40 @@ object Dex {
     }
 
     /**
+     * Try blocks are stored as (startCodeAddress, codeUnitCount), so anything inserted
+     * shifts every address at or after the insert point. Rebuild the ranges on top of
+     * the new instruction list instead of dropping them.
+     */
+    private fun remap(
+        impl: MethodImplementation, all: List<Instruction>, at: Int, units: Int
+    ): List<ImmutableTryBlock> {
+        if (impl.tryBlocks.none()) return emptyList()
+        val starts = IntArray(all.size + 1)
+        var a = 0
+        for (i in all.indices) { starts[i] = a; a += all[i].codeUnits }
+        starts[all.size] = a
+        val byAddr = HashMap<Int, Int>(starts.size * 2)
+        for (i in starts.indices) byAddr[starts[i]] = i
+        fun map(old: Int): Int {
+            val i = byAddr[old] ?: return old
+            return if (i >= at) starts[i] + units else starts[i]
+        }
+        val out = ArrayList<ImmutableTryBlock>(impl.tryBlocks.size)
+        for (tb in impl.tryBlocks) {
+            val s = map(tb.startCodeAddress)
+            val e = map(tb.startCodeAddress + tb.codeUnitCount)
+            if (e <= s) continue
+            out += ImmutableTryBlock(
+                s, e - s,
+                tb.exceptionHandlers.map {
+                    ImmutableExceptionHandler(it.exceptionType, map(it.handlerCodeAddress))
+                }
+            )
+        }
+        return out
+    }
+
+    /**
      * late = false: load the gadget before the original body of <clinit>/onCreate/onResume.
      * late = true: load it at the very end of onResume, after the app's own code has run.
      */
@@ -293,34 +334,40 @@ object Dex {
                         )
                     if (!want) { ms += m; continue }
                     val reg = impl!!.registerCount
-                    val loadIns = ArrayList<Instruction>()
-                    if (reg > 255) {
-                        loadIns += ImmutableInstruction31c(Opcode.CONST_STRING_JUMBO, reg, ImmutableStringReference(lib))
-                    } else {
-                        loadIns += ImmutableInstruction21c(Opcode.CONST_STRING, reg, ImmutableStringReference(lib))
-                    }
-                    loadIns += ImmutableInstruction35c(
-                        Opcode.INVOKE_STATIC, 1, reg, 0, 0, 0, 0,
-                        ImmutableMethodReference(
-                            "Ljava/lang/System;", "loadLibrary",
-                            listOf("Ljava/lang/String;"), "V"
-                        )
+                    if (reg >= 0xFFFF) { ms += m; continue }
+
+                    val ref = ImmutableMethodReference(
+                        "Ljava/lang/System;", "loadLibrary", listOf("Ljava/lang/String;"), "V"
                     )
-                    val body = ArrayList<Instruction>()
+                    val loadIns = ArrayList<Instruction>(2)
+                    loadIns += if (reg > 255)
+                        ImmutableInstruction31c(Opcode.CONST_STRING_JUMBO, reg, ImmutableStringReference(lib))
+                    else
+                        ImmutableInstruction21c(Opcode.CONST_STRING, reg, ImmutableStringReference(lib))
+                    loadIns += if (reg > 15)
+                        ImmutableInstruction3rc(Opcode.INVOKE_STATIC_RANGE, reg, 1, ref)
+                    else
+                        ImmutableInstruction35c(Opcode.INVOKE_STATIC, 1, reg, 0, 0, 0, 0, ref)
+                    val units = loadIns.sumOf { it.codeUnits }
+
+                    val all = impl.instructions.toList()
+                    val at: Int
+                    val body = ArrayList<Instruction>(all.size + 2)
                     if (late) {
-                        val all = impl.instructions.toList()
                         val idx = all.indexOfLast { it.opcode == Opcode.RETURN_VOID }
-                        val at = if (idx < 0) all.size else idx
+                        at = if (idx < 0) all.size else idx
                         body += all.subList(0, at)
                         body += loadIns
                         body += all.subList(at, all.size)
                     } else {
+                        at = 0
                         body += loadIns
-                        body += impl.instructions
+                        body += all
                     }
                     ms += object : Method by m {
-                        override fun getImplementation(): ImmutableMethodImplementation =
-                            ImmutableMethodImplementation(reg + 1, body, null, null)
+                        override fun getImplementation() = ImmutableMethodImplementation(
+                            reg + 1, body, remap(impl, all, at, units), impl.debugItems
+                        )
                     }
                     hits++
                 }
@@ -771,6 +818,7 @@ class ZipWriter(private val out: File) {
     }
 
     fun finish() {
+        require(pos < 0xFFFFFFFFL) { "zip grew past 4 GiB" }
         val cdOff = pos
         w(cd.toByteArray())
         val cdSize = (pos - cdOff).toInt()
@@ -962,6 +1010,9 @@ fun pipeline(ctx: Context, o: Options) = flow {
         val src = File(work, "base.apk")
         val ok = withContext(Dispatchers.IO) { runCatching { File(o.target.apk).copyTo(src, true) }.isSuccess }
         require(ok && src.length() > 0) { "cannot read ${o.target.label}" }
+        require(src.length() < MAX_APK) {
+            "apk is ${src.length() / (1024 * 1024)} MiB, the writer is 32-bit so 2048 MiB is the ceiling"
+        }
         Log.d("Source apk copied, ${src.length() / 1024} KiB.")
 
         emit(Progress(Stage.MANIFEST, 0.12f))
@@ -1022,6 +1073,7 @@ fun pipeline(ctx: Context, o: Options) = flow {
         val origCert = runCatching { originalCert(src) }.getOrNull()
         val body = if (o.guard && origCert != null) guardScript(o.target.pkg, origCert, o.delay) + "\n" + o.script
         else o.script
+        runCatching { File(ctx.filesDir, "armed.js").writeText(body) }
         zw.add(SCRIPT_FILE, body.toByteArray(), true, 4096)
         Log.d("Gadget, config and ${body.length} bytes of script embedded, arming after ${o.delay}ms.")
 
@@ -1082,11 +1134,6 @@ fun pipeline(ctx: Context, o: Options) = flow {
         emit(Progress(Stage.SAVE, 0.92f))
         val saved = saveDownloads(ctx, unsigned, "${o.target.pkg}-ge.apk")
         Log.d(if (saved != null) "Saved to Downloads." else "Save to Downloads failed.")
-        if (o.live) runCatching {
-            val f = File(work, "ge.js")
-            f.writeText(body)
-            saveDownloads(ctx, f, "ge.js")
-        }
 
         if (saved != null && good) runCatching {
             ctx.startActivity(
@@ -1144,7 +1191,12 @@ private fun Shell() {
     var delay by remember { mutableStateOf(4000) }
     var prog by remember { mutableStateOf<Progress?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
+    var pairCode by remember { mutableStateOf("") }
+    var pairPort by remember { mutableStateOf("") }
     val logs by Log.lines.collectAsState()
+    val wst by Wireless.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     LaunchedEffect(Unit) {
         seedPresets(ctx)
@@ -1241,8 +1293,64 @@ private fun Shell() {
                             Spacer(Modifier.width(8.dp))
                             Column {
                                 Text("live script file", color = Ink, fontSize = 12.sp)
-                                Text("reloads on save, needs adb push", color = Muted, fontSize = 10.sp)
+                                Text("reloads on save, pushes over wireless adb", color = Muted, fontSize = 10.sp)
                             }
+                        }
+                        if (live) {
+                            Spacer(Modifier.height(10.dp))
+                            Text("wireless debugging", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(wst.note, color = if (wst.connected) Gold else Muted, fontSize = 10.sp)
+                            Spacer(Modifier.height(4.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(
+                                    value = pairCode,
+                                    onValueChange = { pairCode = it.filter(Char::isDigit).take(6) },
+                                    label = { Text("code", fontSize = 10.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = Gold, unfocusedBorderColor = Grey700,
+                                        focusedTextColor = Ink, unfocusedTextColor = Ink,
+                                        focusedLabelColor = Gold, unfocusedLabelColor = Muted
+                                    )
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                OutlinedTextField(
+                                    value = pairPort,
+                                    onValueChange = { pairPort = it.filter(Char::isDigit) },
+                                    label = { Text("port", fontSize = 10.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.width(96.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = Gold, unfocusedBorderColor = Grey700,
+                                        focusedTextColor = Ink, unfocusedTextColor = Ink,
+                                        focusedLabelColor = Gold, unfocusedLabelColor = Muted
+                                    )
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Row {
+                                Btn("pair") {
+                                    scope.launch {
+                                        if (Build.VERSION.SDK_INT >= 33) {
+                                            notifPerm.launch("android.permission.POST_NOTIFICATIONS")
+                                        }
+                                        LiveService.start(ctx)
+                                        Wireless.pair(ctx, pairCode, pairPort.toIntOrNull() ?: 0)
+                                    }
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Btn("connect") {
+                                    scope.launch { Wireless.connect(ctx, pairPort.toIntOrNull() ?: 0) }
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Btn("off") { Wireless.close(); LiveService.stop(ctx) }
+                            }
+                            Text(
+                                "settings > developer > wireless debugging > pair with code. " +
+                                    "type the 6 digits and the pairing port, hit pair, then connect.",
+                                color = Muted, fontSize = 9.sp
+                            )
                         }
                         Spacer(Modifier.height(12.dp))
                         Text("presets", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -1308,27 +1416,55 @@ private fun Shell() {
                             "Saved to Downloads. Uninstall the store copy first, the key is different.",
                             color = Muted, fontSize = 11.sp
                         )
+                        if (live) {
+                            Spacer(Modifier.height(12.dp))
+                            Text("live", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(wst.note, color = if (wst.connected) Gold else Muted, fontSize = 10.sp)
+                            Spacer(Modifier.height(6.dp))
+                            Row {
+                                Btn("push + run") {
+                                    scope.launch {
+                                        val t = target ?: return@launch
+                                        val f = File(ctx.filesDir, "armed.js")
+                                        val body = if (f.exists()) f.readText() else script
+                                        val r = Wireless.push(t.pkg, body)
+                                        Log.d(r)
+                                        if (r.startsWith("pushed")) {
+                                            runCatching {
+                                                val i = ctx.packageManager.getLaunchIntentForPackage(t.pkg)
+                                                if (i != null) {
+                                                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    ctx.startActivity(i)
+                                                }
+                                            }.onFailure { Log.d("launch failed: ${it.message}") }
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Btn("push again") {
+                                    scope.launch {
+                                        val t = target ?: return@launch
+                                        val f = File(ctx.filesDir, "armed.js")
+                                        if (f.exists()) Log.d(Wireless.push(t.pkg, f.readText()))
+                                    }
+                                }
+                            }
+                            Text(
+                                "push lands before the launch so the gadget reads it at arm time. " +
+                                    "edit the script and push again to hot reload, no restart.",
+                                color = Muted, fontSize = 9.sp
+                            )
+                        }
                         Spacer(Modifier.height(10.dp))
                         Text("log", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         logs.forEach { Text(it, color = Ink, fontSize = 10.sp) }
-                        if (live) {
-                            Spacer(Modifier.height(12.dp))
-                            Text("live updates", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            Text(
-                                "1. adb pair + adb connect <headset-ip>:<port>\n" +
-                                    "2. adb push ge.js /sdcard/Android/data/${target?.pkg}/files/ge.js.tmp\n" +
-                                    "3. adb shell mv /sdcard/Android/data/${target?.pkg}/files/ge.js.tmp /sdcard/Android/data/${target?.pkg}/files/ge.js",
-                                color = Ink, fontSize = 10.sp
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                "Push to .tmp then mv so the watcher only sees a finished file. " +
-                                    "The old hooks detach themselves on reload, no restart needed.",
-                                color = Muted, fontSize = 10.sp
-                            )
-                        }
                         Spacer(Modifier.height(14.dp))
-                        Btn("done") { scr = Scr.HOME; Log.clear() }
+                        Btn("done") {
+                            Wireless.close()
+                            LiveService.stop(ctx)
+                            scr = Scr.HOME
+                            Log.clear()
+                        }
                     }
                 }
             }
