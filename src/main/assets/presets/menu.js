@@ -1,0 +1,197 @@
+// floating overlay that calls il2cpp methods directly
+function exp(n) { try { return Module.getGlobalExportByName(n); } catch (e) { return null; } }
+
+let tries = 0;
+const timer = setInterval(() => {
+  tries++;
+  try {
+    const d = exp('il2cpp_domain_get');
+    if (!d) { if (tries > 120) clearInterval(timer); return; }
+    const dom = new NativeFunction(d, 'pointer', []);
+    if (dom().isNull()) { if (tries > 120) clearInterval(timer); return; }
+    clearInterval(timer);
+    boot();
+  } catch (e) { if (tries > 120) clearInterval(timer); }
+}, 500);
+
+const GE = {};
+
+function boot() {
+  try {
+    const E = n => {
+      const p = exp(n);
+      if (!p) throw new Error('missing export ' + n);
+      return p;
+    };
+    const ps = Process.pointerSize;
+
+    GE.dom = new NativeFunction(E('il2cpp_domain_get'), 'pointer', []);
+    GE.attach = new NativeFunction(E('il2cpp_thread_attach'), 'pointer', ['pointer']);
+    GE.asms = new NativeFunction(E('il2cpp_domain_get_assemblies'), 'pointer', ['pointer', 'pointer']);
+    GE.asmImg = new NativeFunction(E('il2cpp_assembly_get_image'), 'pointer', ['pointer']);
+    GE.fromName = new NativeFunction(E('il2cpp_class_from_name'), 'pointer', ['pointer', 'pointer', 'pointer']);
+    GE.getMethod = new NativeFunction(E('il2cpp_class_get_method_from_name'), 'pointer', ['pointer', 'pointer', 'int']);
+    GE.invoke = new NativeFunction(E('il2cpp_runtime_invoke'), 'pointer', ['pointer', 'pointer', 'pointer', 'pointer']);
+    GE.newStr = new NativeFunction(E('il2cpp_string_new'), 'pointer', ['pointer']);
+    GE.className = new NativeFunction(E('il2cpp_class_get_name'), 'pointer', ['pointer']);
+
+    const d = GE.dom();
+    if (d.isNull()) throw new Error('il2cpp not up yet');
+    GE.attach(d);
+
+    const cnt = Memory.alloc(ps);
+    cnt.writeULong(0);
+    GE.arr = GE.asms(d, cnt);
+    GE.count = cnt.readULong().toNumber();
+
+    GE.findClass = function (ns, name) {
+      const nsP = Memory.allocUtf8String(ns);
+      const nP = Memory.allocUtf8String(name);
+      for (let i = 0; i < GE.count; i++) {
+        const img = GE.asmImg(GE.arr.add(i * ps).readPointer());
+        if (img.isNull()) continue;
+        const k = GE.fromName(img, nsP, nP);
+        if (!k.isNull()) return k;
+      }
+      return NULL;
+    };
+
+    GE.instanceOf = function (k) {
+      const names = ['get_Instance', 'get_instance', 'get_LocalPlayer', 'get_Local', 'get_Player'];
+      for (const n of names) {
+        try {
+          const m = GE.getMethod(k, Memory.allocUtf8String(n), 0);
+          if (m.isNull()) continue;
+          const exc = Memory.alloc(ps);
+          const r = GE.invoke(m, NULL, NULL, exc);
+          if (!r.isNull() && exc.readPointer().isNull()) return r;
+        } catch (e) {}
+      }
+      return NULL;
+    };
+
+    GE.call = function (ns, cls, meth, args) {
+      const k = GE.findClass(ns, cls);
+      if (k.isNull()) return 'no class ' + cls;
+      const m = GE.getMethod(k, Memory.allocUtf8String(meth), args.length);
+      if (m.isNull()) return 'no method ' + meth;
+
+      const params = Memory.alloc(ps * Math.max(args.length, 1));
+      const hold = [];
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        const slot = Memory.alloc(8);
+        if (typeof a === 'number') {
+          if (Number.isInteger(a)) slot.writeInt(a);
+          else slot.writeFloat(a);
+        } else {
+          slot.writePointer(GE.newStr(Memory.allocUtf8String(String(a))));
+        }
+        hold.push(slot);
+        params.add(i * ps).writePointer(slot);
+      }
+
+      GE.attach(GE.dom());
+      const exc = Memory.alloc(ps);
+      GE.invoke(m, GE.instanceOf(k), params, exc);
+      const e = exc.readPointer();
+      if (!e.isNull()) return 'threw';
+      return 'ok';
+    };
+
+    GE.dump = function () {
+      const interesting = /player|cheat|network|room|score|ban|auth|session|shop|item|coin/i;
+      const seen = new Set();
+      Interceptor.attach(exp('il2cpp_class_from_name'), {
+        onLeave(r) {
+          if (r.isNull()) return;
+          try {
+            const s = GE.className(r).readUtf8String();
+            if (s && !seen.has(s) && interesting.test(s)) { seen.add(s); send('[class] ' + s); }
+          } catch (e) {}
+        }
+      });
+      send('[menu] dump armed');
+    };
+
+    send('[menu] il2cpp ready');
+    hookActivity();
+  } catch (e) {
+    send('[menu] boot failed ' + e);
+  }
+}
+
+function hookActivity() {
+  Java.perform(() => {
+    const Act = Java.use('android.app.Activity');
+    let built = false;
+    Act.onResume.implementation = function () {
+      this.onResume();
+      if (built) return;
+      built = true;
+      const act = this;
+      Java.scheduleOnMainThread(() => {
+        try { ui(act); } catch (e) { send('[menu] ui ' + e); }
+      });
+    };
+    send('[menu] waiting for a resume, open a menu');
+  });
+}
+
+function ui(act) {
+  const V = Java.use('android.widget.LinearLayout');
+  const B = Java.use('android.widget.Button');
+  const T = Java.use('android.widget.TextView');
+  const LP = Java.use('android.view.ViewGroup$LayoutParams');
+  const G = Java.use('android.graphics.Color');
+  const CL = Java.use('android.view.View$OnClickListener');
+
+  const box = V.$new(act);
+  box.setOrientation(1);
+  box.setBackgroundColor(G.parseColor('#E6141414'));
+  box.setPadding(24, 24, 24, 24);
+  box.setX(60);
+  box.setY(160);
+
+  const title = T.$new(act);
+  title.setText('GOLDENEYE');
+  title.setTextColor(G.parseColor('#FFD4AF37'));
+  title.setTextSize(15);
+  box.addView(title);
+
+  function btn(label, fn) {
+    const b = B.$new(act);
+    b.setText(label);
+    b.setTextColor(G.parseColor('#FFD4AF37'));
+    b.setBackgroundColor(G.parseColor('#FF242424'));
+    b.setOnClickListener(CL.$new({
+      onClick: () => {
+        try {
+          const r = fn();
+          if (r) send('[menu] ' + label + ': ' + r);
+        } catch (e) { send('[menu] ' + label + ' ' + e); }
+      }
+    }));
+    box.addView(b);
+  }
+
+  btn('dump hooks', () => { GE.dump(); return 'armed'; });
+  btn('2x speed', () => GE.call('UnityEngine', 'Time', 'set_timeScale', [2.0]));
+  btn('normal speed', () => GE.call('UnityEngine', 'Time', 'set_timeScale', [1.0]));
+  btn('long arms', () => GE.call('', 'PlayerArms', 'set_armLength', [1.8]));
+  btn('own cosmetics', () => GE.call('', 'Cosmetics', 'UnlockAll', []));
+  btn('own items', () => GE.call('', 'Inventory', 'UnlockAll', []));
+  btn('own blocks', () => GE.call('', 'Blocks', 'UnlockAll', []));
+  btn('mod powers', () => GE.call('', 'Player', 'set_IsModerator', [1]));
+  btn('dev powers', () => GE.call('', 'Player', 'set_IsDeveloper', [1]));
+  btn('spawn present', () => GE.call('', 'Spawner', 'SpawnPresent', []));
+
+  const close = B.$new(act);
+  close.setText('hide');
+  close.setTextColor(G.parseColor('#FF8A8A8A'));
+  close.setOnClickListener(CL.$new({ onClick: () => box.setVisibility(8) }));
+  box.addView(close);
+
+  act.addContentView(box, LP.$new(-2, -2));
+  send('[menu] ready');
+}
