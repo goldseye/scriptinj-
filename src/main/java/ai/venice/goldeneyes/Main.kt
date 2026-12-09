@@ -105,18 +105,23 @@ object Axml {
     private fun u16(b: ByteArray, o: Int) = ByteBuffer.wrap(b, o, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
     private fun u32(b: ByteArray, o: Int) = ByteBuffer.wrap(b, o, 4).order(ByteOrder.LITTLE_ENDIAN).int
 
-    private fun pool(b: ByteArray): List<String> {
-        if (b.size < 32 || u16(b, 0) != 0x0001) return emptyList()
-        val hdr = u16(b, 2)
-        val count = u32(b, 8)
-        if (count <= 0 || count > 400_000) return emptyList()
-        val flags = u32(b, 16)
-        val start = u32(b, 20)
-        if (hdr + count * 4 > b.size) return emptyList()
+    // returns the pool chunk offset and its strings
+    private fun poolAt(b: ByteArray): Pair<Int, List<String>>? {
+        if (b.size < 40) return null
+        if (u16(b, 0) != 0x0003) return null
+        val off = 8
+        if (u16(b, off) != 0x0001) return null
+        val hdr = u16(b, off + 2)
+        val size = u32(b, off + 4)
+        val count = u32(b, off + 8)
+        if (size <= 0 || count <= 0 || count > 400_000) return null
+        val flags = u32(b, off + 16)
+        val start = u32(b, off + 20)
+        if (hdr + count * 4 > size) return null
         val utf8 = flags and 0x100 != 0
         val out = ArrayList<String>(count)
         for (k in 0 until count) {
-            val p = start + u32(b, hdr + k * 4)
+            val p = off + start + u32(b, off + hdr + k * 4)
             if (p < 0 || p >= b.size) { out += ""; continue }
             runCatching {
                 if (utf8) {
@@ -129,20 +134,18 @@ object Axml {
                 } else out += String(b, p + 2, u16(b, p) * 2, Charsets.UTF_16LE)
             }.onFailure { out += "" }
         }
-        return out
+        return off to out
     }
 
-    // "absent" | "flipped" | "nopool"
     fun forceExtract(b: ByteArray): Pair<ByteArray, String> {
-        val p = pool(b)
-        if (p.isEmpty()) return b to "nopool"
-        var i = 0
+        val (poolOff, strings) = poolAt(b) ?: return b to "nopool"
+        var i = poolOff + u32(b, poolOff + 4)
         while (i + 36 <= b.size) {
             val type = u16(b, i)
             val size = u32(b, i + 4)
             if (size <= 0) break
-            if (type == 0x0001) {
-                val el = p.getOrNull(u32(b, i + 20)) ?: ""
+            if (type == 0x0002) {
+                val el = strings.getOrNull(u32(b, i + 20)) ?: ""
                 if (el == "application") {
                     val astart = u16(b, i + 24)
                     val asize = u16(b, i + 26).let { if (it <= 0) 20 else it }
@@ -150,7 +153,7 @@ object Axml {
                     var j = i + 16 + astart
                     for (k in 0 until acount) {
                         if (j + asize > b.size) break
-                        val an = p.getOrNull(u32(b, j + 4)) ?: ""
+                        val an = strings.getOrNull(u32(b, j + 4)) ?: ""
                         if (an == "extractNativeLibs") {
                             val out = b.copyOf()
                             ByteBuffer.wrap(out, j + 16, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(-1)
@@ -276,7 +279,6 @@ object Der {
         return wrap(0x06, o.toByteArray())
     }
 
-    // total length of the TLV at p, or -1
     fun tlvLen(b: ByteArray, p: Int): Int {
         if (p + 2 > b.size) return -1
         var i = p + 1
@@ -392,7 +394,6 @@ fun originalCert(apk: File): ByteArray? = runCatching {
     null
 }.getOrNull()
 
-// subject Name TLV of a certificate, or null
 fun certSubject(cert: ByteArray): ByteArray? = runCatching {
     val seqLen = Der.tlvLen(cert, 0)
     if (seqLen < 0) return@runCatching null
@@ -402,9 +403,8 @@ fun certSubject(cert: ByteArray): ByteArray? = runCatching {
     if (tbs < 0) return@runCatching null
     var q = p + 2
     if (cert[p + 1].toInt() and 0x80 != 0) q += cert[p + 1].toInt() and 0x7F
-    // version [0] is optional
-    if (cert[q] == 0xA0.toByte()) { val l = Der.tlvLen(cert, q); if (l < 0) return@runCatching null; q += l }
-    repeat(4) { val l = Der.tlvLen(cert, q); if (l < 0) return@runCatching null; q += l }  // serial, alg, issuer, validity
+    if (q < cert.size && cert[q] == 0xA0.toByte()) { val l = Der.tlvLen(cert, q); if (l < 0) return@runCatching null; q += l }
+    repeat(4) { val l = Der.tlvLen(cert, q); if (l < 0) return@runCatching null; q += l }
     val sl = Der.tlvLen(cert, q)
     if (sl < 0) return@runCatching null
     cert.copyOfRange(q, q + sl)
@@ -424,9 +424,24 @@ fun hasV2(apk: File): Boolean = runCatching {
     }
     if (eocd < 0) return@runCatching false
     val cdOff = ByteBuffer.wrap(tail, eocd + 16, 4).order(ByteOrder.LITTLE_ENDIAN).int
-    if (cdOff < 24) return@runCatching false
-    String(tail, eocd - (len - tail.size) - 16, 16, Charsets.US_ASCII) == "APK Sig Block 42"
+    val idx = cdOff - (len - tail.size) - 16
+    if (idx < 0 || idx + 16 > tail.size) return@runCatching false
+    String(tail, idx, 16, Charsets.US_ASCII) == "APK Sig Block 42"
 }.getOrDefault(false)
+
+fun verifyApk(ctx: Context, f: File): String? = runCatching {
+    val n = ZipFile(f).use { it.size() }
+    if (n < 10) return@runCatching "only $n entries"
+    val man = ZipFile(f).use { z ->
+        val e = z.getEntry("AndroidManifest.xml") ?: return@runCatching "manifest missing"
+        z.getInputStream(e).use { it.readBytes() }
+    }
+    if (man.size < 8) return@runCatching "manifest empty"
+    if (ByteBuffer.wrap(man, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int != 0x00080003) return@runCatching "manifest not binary xml"
+    val pi = ctx.packageManager.getPackageArchiveInfo(f.absolutePath, 0) ?: return@runCatching "parser rejected the package"
+    if (pi.packageName.isNullOrEmpty()) return@runCatching "no package name"
+    null
+}.getOrElse { "verify threw: ${it.message}" }
 
 // ---------------- v2 fallback ----------------
 object SignV2 {
@@ -498,6 +513,7 @@ class ApkBuilder(private val src: File, private val out: File) {
 
     fun build() {
         val entries = readEntries(src)
+        val known = entries.map { it.name }.toHashSet()
         val raf = RandomAccessFile(out, "rw")
         raf.setLength(0)
         val central = mutableListOf<ByteArray>()
@@ -524,6 +540,7 @@ class ApkBuilder(private val src: File, private val out: File) {
             var extra = e.extra
             if (method == 0 && stored) extra = padding(raf.length(), 30 + nameB.size, if (native) 4096 else 4)
 
+            val lho = raf.length().toInt()
             val hdr = ByteBuffer.allocate(30).order(ByteOrder.LITTLE_ENDIAN)
             hdr.putInt(0x04034b50); hdr.putShort(20); hdr.putShort(0)
             hdr.putShort(method.toShort()); hdr.putShort(0); hdr.putShort(0)
@@ -533,11 +550,11 @@ class ApkBuilder(private val src: File, private val out: File) {
             if (extra.isNotEmpty()) raf.write(extra)
             if (payload != null) raf.write(payload) else copyRange(srcRaf, raf, e.dataOff, e.csize.toLong())
 
-            central += cdEntry(nameB, extra, method, crc, csize, usize)
+            central += cdEntry(nameB, extra, method, crc, csize, usize, lho)
         }
 
         for ((name, data) in replaced) {
-            if (entries.any { it.name == name }) continue
+            if (known.contains(name)) continue
             val nameB = name.toByteArray()
             val native = name.endsWith(".so")
             val stored = native || name == "resources.arsc"
@@ -547,6 +564,7 @@ class ApkBuilder(private val src: File, private val out: File) {
             var extra = ByteArray(0)
             if (stored) extra = padding(raf.length(), 30 + nameB.size, if (native) 4096 else 4)
 
+            val lho = raf.length().toInt()
             val hdr = ByteBuffer.allocate(30).order(ByteOrder.LITTLE_ENDIAN)
             hdr.putInt(0x04034b50); hdr.putShort(20); hdr.putShort(0)
             hdr.putShort(method.toShort()); hdr.putShort(0); hdr.putShort(0)
@@ -555,7 +573,7 @@ class ApkBuilder(private val src: File, private val out: File) {
             raf.write(hdr.array()); raf.write(nameB)
             if (extra.isNotEmpty()) raf.write(extra)
             raf.write(payload)
-            central += cdEntry(nameB, extra, method, crc, payload.size, data.size)
+            central += cdEntry(nameB, extra, method, crc, payload.size, data.size, lho)
         }
 
         val cdOff = raf.length().toInt()
@@ -569,13 +587,14 @@ class ApkBuilder(private val src: File, private val out: File) {
         raf.close(); srcRaf.close()
     }
 
-    private fun cdEntry(nameB: ByteArray, extra: ByteArray, method: Int, crc: Int, csize: Int, usize: Int): ByteArray {
+    private fun cdEntry(nameB: ByteArray, extra: ByteArray, method: Int, crc: Int, csize: Int, usize: Int, lho: Int): ByteArray {
         val cd = ByteBuffer.allocate(46).order(ByteOrder.LITTLE_ENDIAN)
         cd.putInt(0x02014b50); cd.putShort(20); cd.putShort(20); cd.putShort(0)
         cd.putShort(method.toShort()); cd.putShort(0); cd.putShort(0)
         cd.putInt(crc); cd.putInt(csize); cd.putInt(usize)
         cd.putShort(nameB.size.toShort()); cd.putShort(extra.size.toShort())
-        cd.putShort(0); cd.putShort(0); cd.putShort(0); cd.putInt(0); cd.putInt(0)
+        cd.putShort(0); cd.putShort(0); cd.putShort(0); cd.putInt(0)
+        cd.putInt(lho)
         return cd.array() + nameB + extra
     }
 
@@ -585,6 +604,8 @@ class ApkBuilder(private val src: File, private val out: File) {
         val b = ByteArray(pad)
         b[0] = 0xD9.toByte(); b[1] = 0x35
         b[2] = ((pad - 4) and 0xFF).toByte(); b[3] = (((pad - 4) shr 8) and 0xFF).toByte()
+        b[4] = (align and 0xFF).toByte(); b[5] = ((align shr 8) and 0xFF).toByte()
+        b[6] = ((pad - 4) and 0xFF).toByte(); b[7] = (((pad - 4) shr 8) and 0xFF).toByte()
         return b
     }
 
@@ -757,8 +778,8 @@ fun pipeline(ctx: Context, o: Options) = flow {
         when (state) {
             "flipped" -> Log.d("man", "extractNativeLibs set to true")
             "absent" -> Log.d("man", "extractNativeLibs absent, platform default is true — fine")
-            "noapp" -> Log.d("man", "no <application> tag — gadget may not find its config")
-            else -> Log.d("man", "manifest string pool unreadable — gadget may not find its config")
+            "noapp" -> Log.d("man", "no <application> tag found")
+            else -> Log.d("man", "manifest pool unreadable")
         }
         val b = ApkBuilder(src, File(work, "out.apk"))
         b.replaced["AndroidManifest.xml"] = manOut
@@ -824,8 +845,12 @@ fun pipeline(ctx: Context, o: Options) = flow {
             runCatching { SignV2.sign(out, id.first, id.second, id.third) }
                 .onFailure { e -> Log.d("sign", "fallback FAILED: ${e.message}") }
         }
-        if (hasV2(out)) Log.d("sign", "v2 block verified present")
-        else Log.d("sign", "NO v2 BLOCK — install will fail")
+        if (hasV2(out)) Log.d("sign", "v2 block present")
+        else Log.d("sign", "NO v2 BLOCK")
+
+        val bad = verifyApk(ctx, out)
+        if (bad == null) Log.d("verify", "package parses ok")
+        else Log.d("verify", "BROKEN: $bad")
 
         emit(Progress(Stage.SAVE, 0.90f))
         val saved = saveDownloads(ctx, out, "${o.target.pkg}-ge.apk")
@@ -1005,8 +1030,9 @@ private fun Shell() {
                         Spacer(Modifier.height(8.dp))
                         Text("saved to Downloads. uninstall the store copy first.", color = Muted, fontSize = 11.sp)
                         Spacer(Modifier.height(10.dp))
-                        Text("signer", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        logs.filter { it.startsWith("[sign]") }.forEach { Text(it, color = Ink, fontSize = 10.sp) }
+                        Text("checks", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        logs.filter { it.startsWith("[verify]") || it.startsWith("[sign]") || it.startsWith("[man]") }
+                            .forEach { Text(it, color = Ink, fontSize = 10.sp) }
                         if (live) {
                             Spacer(Modifier.height(12.dp))
                             Text("live updates", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
