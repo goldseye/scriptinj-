@@ -7,7 +7,6 @@ import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
-import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -54,7 +53,6 @@ import org.jf.dexlib2.writer.pool.DexPool
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.math.BigInteger
 import java.nio.ByteBuffer
@@ -104,7 +102,7 @@ object Log {
 }
 
 data class Target(val pkg: String, val label: String, val apk: String)
-data class Options(val target: Target, val script: String, val live: Boolean, val guard: Boolean)
+data class Options(val target: Target, val script: String, val live: Boolean, val guard: Boolean, val delay: Int)
 
 enum class Stage(val label: String) {
     PREPARE("reading the apk"),
@@ -177,10 +175,6 @@ object Axml {
         return off to out
     }
 
-    /**
-     * Flips android:extractNativeLibs to true and bumps android:versionCode by one.
-     * Returns the patched bytes plus human readable notes.
-     */
     fun patch(b: ByteArray): Pair<ByteArray, List<String>> {
         val notes = ArrayList<String>()
         val pool = poolAt(b) ?: return b to listOf("manifest string pool unreadable, left as is")
@@ -274,7 +268,11 @@ object Dex {
         return false
     }
 
-    fun injectLoad(bytes: ByteArray, lib: String): Pair<ByteArray, Int> {
+    /**
+     * late = false: load the gadget before the original body of <clinit>/onCreate/onResume.
+     * late = true: load it at the very end of onResume, after the app's own code has run.
+     */
+    fun injectLoad(bytes: ByteArray, lib: String, late: Boolean): Pair<ByteArray, Int> {
         val f = File.createTempFile("gex", ".dex")
         f.writeBytes(bytes)
         val o = File.createTempFile("gexout", ".dex")
@@ -289,28 +287,40 @@ object Dex {
                 for (m in c.methods) {
                     val impl = m.implementation
                     val want = impl != null && !already(m, lib) && (
-                        (activity && (m.name == "onResume" || m.name == "onCreate")) ||
+                        if (late) activity && m.name == "onResume"
+                        else (activity && (m.name == "onResume" || m.name == "onCreate")) ||
                             (application && m.name == "<clinit>")
                         )
                     if (!want) { ms += m; continue }
                     val reg = impl!!.registerCount
-                    val ins = ArrayList<Instruction>()
+                    val loadIns = ArrayList<Instruction>()
                     if (reg > 255) {
-                        ins += ImmutableInstruction31c(Opcode.CONST_STRING_JUMBO, reg, ImmutableStringReference(lib))
+                        loadIns += ImmutableInstruction31c(Opcode.CONST_STRING_JUMBO, reg, ImmutableStringReference(lib))
                     } else {
-                        ins += ImmutableInstruction21c(Opcode.CONST_STRING, reg, ImmutableStringReference(lib))
+                        loadIns += ImmutableInstruction21c(Opcode.CONST_STRING, reg, ImmutableStringReference(lib))
                     }
-                    ins += ImmutableInstruction35c(
+                    loadIns += ImmutableInstruction35c(
                         Opcode.INVOKE_STATIC, 1, reg, 0, 0, 0, 0,
                         ImmutableMethodReference(
                             "Ljava/lang/System;", "loadLibrary",
                             listOf("Ljava/lang/String;"), "V"
                         )
                     )
-                    for (x in impl.instructions) ins += x
+                    val body = ArrayList<Instruction>()
+                    if (late) {
+                        val all = impl.instructions.toList()
+                        val idx = all.indexOfLast { it.opcode == Opcode.RETURN_VOID }
+                        val at = if (idx < 0) all.size else idx
+                        body += all.subList(0, at)
+                        body += loadIns
+                        body += all.subList(at, all.size)
+                    } else {
+                        body += loadIns
+                        body += impl.instructions
+                    }
                     ms += object : Method by m {
                         override fun getImplementation(): ImmutableMethodImplementation =
-                            ImmutableMethodImplementation(reg + 1, ins, null, null)
+                            ImmutableMethodImplementation(reg + 1, body, null, null)
                     }
                     hits++
                 }
@@ -609,7 +619,7 @@ object V2 {
         val signedBase = 24 + digestsLen + certsLen
         val signerBase = 4 + signedBase + 4 + 4 + sigLen + 4 + pub.size
         val base = 32 + 12 + 4 + signerBase
-        var pad = (4096 - (base % 4096)) % 4096
+        val pad = (4096 - (base % 4096)) % 4096
         val blockLen = base + pad
         val newCdOff = cdOff + blockLen
 
@@ -641,7 +651,7 @@ object V2 {
             write(le32(cert.size)); write(cert)
         }.toByteArray()
         val attrs = ByteArrayOutputStream().apply {
-            write(le64((12 + pad - 12 + 12).toLong() - 8))
+            write(le64((12 + pad - 8).toLong()))
             write(le32(PAD_ID))
             write(ByteArray(pad))
         }.toByteArray()
@@ -670,9 +680,6 @@ object V2 {
         }.toByteArray()
 
         val pairsLen = pair.size
-        val actual = 8 + pairsLen + 8 + 16
-        if (actual != blockLen) pad += (blockLen - actual)
-
         val cd = ByteArray(cdSize)
         raf.seek(cdOff.toLong()); raf.readFully(cd)
 
@@ -786,12 +793,18 @@ private fun isSignatureFile(name: String): Boolean {
 
 // ---------------------------------------------------------------- guard
 
-fun guardScript(pkg: String, cert: ByteArray): String {
+fun guardScript(pkg: String, cert: ByteArray, delay: Int): String {
     val hex = cert.joinToString("") { "%02x".format(it) }
     return """
 // GoldenEyes guard - generated, do not edit
 const GE_PKG = "$pkg";
 const GE_HEX = "$hex";
+const GE_DELAY = $delay;
+
+if (globalThis.__geTimers) {
+  for (const t of globalThis.__geTimers) { try { clearTimeout(t); clearInterval(t); } catch (e) {} }
+}
+globalThis.__geTimers = [];
 
 function geBytes(h) {
   const n = h.length / 2, a = [];
@@ -809,7 +822,33 @@ function geSame(a, b) {
   return true;
 }
 
-setTimeout(() => {
+function geScrubThreads() {
+  try {
+    const setname = Module.getExportByName(null, 'pthread_setname_np');
+    const self = Module.getExportByName(null, 'pthread_self');
+    const fSet = new NativeFunction(setname, 'int', ['pointer', 'pointer']);
+    const fSelf = new NativeFunction(self, 'pointer', []);
+    fSet(fSelf(), Memory.allocUtf8String('UnityGfx'));
+    const map = { 'gmain': 'UnityWorker', 'pool-frida': 'UnityJob' };
+    const dir = new File('/proc/self/task', 'r');
+    const tids = dir.readAll().toString().split('\n').filter(Boolean);
+    dir.close();
+    for (const tid of tids) {
+      try {
+        const c = new File('/proc/self/task/' + tid + '/comm', 'r');
+        const name = c.readAll().toString().trim();
+        c.close();
+        let target = map[name];
+        if (!target && /gum|frida/i.test(name)) target = 'UnityThread';
+        if (target) fSet(ptr(parseInt(tid, 10)), Memory.allocUtf8String(target));
+      } catch (e) {}
+    }
+  } catch (e) {}
+}
+
+function geArm() {
+  Interceptor.detachAll();
+  geScrubThreads();
   Java.perform(() => {
     let orig, origBytes, origHash, origChars;
     try {
@@ -851,8 +890,7 @@ setTimeout(() => {
       } catch (e) {}
     }
 
-    const pmNames = ['android.app.ApplicationPackageManager', 'android.content.pm.PackageManager'];
-    for (const n of pmNames) {
+    for (const n of ['android.app.ApplicationPackageManager', 'android.content.pm.PackageManager']) {
       try {
         const PM = Java.use(n);
         PM.getPackageInfo.overload('java.lang.String', 'int').implementation = function (p, f) {
@@ -890,8 +928,12 @@ setTimeout(() => {
         return this.exists();
       };
     } catch (e) {}
+
+    send('[ge] armed after ' + GE_DELAY + 'ms');
   });
-}, 1200);
+}
+
+setTimeout(geArm, GE_DELAY);
 """.trimIndent()
 }
 
@@ -932,9 +974,8 @@ fun pipeline(ctx: Context, o: Options) = flow {
         val unsigned = File(work, "unsigned.apk")
         val zw = ZipWriter(unsigned)
         ZipInputStream(BufferedInputStream(src.inputStream(), 1 shl 20)).use { zis ->
-            var e: ZipEntry?
             while (true) {
-                e = zis.nextEntry ?: break
+                val e = zis.nextEntry ?: break
                 val name = e.name
                 if (isSignatureFile(name)) { zis.closeEntry(); continue }
                 if (name == "AndroidManifest.xml") {
@@ -944,7 +985,7 @@ fun pipeline(ctx: Context, o: Options) = flow {
                 }
                 val data = zis.readBytes()
                 val store = name.endsWith(".so") || name == "resources.arsc"
-                val align = if (name.endsWith(".so") || name == "resources.arsc") 4096 else 0
+                val align = if (store) 4096 else 0
                 zw.add(name, data, store, align)
                 zis.closeEntry()
             }
@@ -957,11 +998,11 @@ fun pipeline(ctx: Context, o: Options) = flow {
         var injected = false
         for (name in dexes) {
             val bytes = ZipFile(src).use { z -> z.getInputStream(z.getEntry(name)).use { it.readBytes() } }
-            val (outDex, hits) = Dex.injectLoad(bytes, GADGET)
+            val (outDex, hits) = Dex.injectLoad(bytes, GADGET, o.delay > 0)
             if (hits > 0) {
                 zw.add(name, outDex, false)
                 injected = true
-                Log.d("Loader call placed in $hits method(s) inside $name.")
+                Log.d("Loader placed at the ${if (o.delay > 0) "end of onResume" else "start of init"} in $hits method(s) of $name.")
                 break
             }
         }
@@ -979,10 +1020,10 @@ fun pipeline(ctx: Context, o: Options) = flow {
         zw.add(CFG_FILE, cfg.toByteArray(), true, 4096)
 
         val origCert = runCatching { originalCert(src) }.getOrNull()
-        val body = if (o.guard && origCert != null) guardScript(o.target.pkg, origCert) + "\n" + o.script
+        val body = if (o.guard && origCert != null) guardScript(o.target.pkg, origCert, o.delay) + "\n" + o.script
         else o.script
         zw.add(SCRIPT_FILE, body.toByteArray(), true, 4096)
-        Log.d("Gadget, config and ${body.length} bytes of script embedded.")
+        Log.d("Gadget, config and ${body.length} bytes of script embedded, arming after ${o.delay}ms.")
 
         emit(Progress(Stage.BUILD, 0.60f))
         zw.finish()
@@ -1100,6 +1141,7 @@ private fun Shell() {
     var script by remember { mutableStateOf("") }
     var live by remember { mutableStateOf(false) }
     var guard by remember { mutableStateOf(true) }
+    var delay by remember { mutableStateOf(4000) }
     var prog by remember { mutableStateOf<Progress?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
     val logs by Log.lines.collectAsState()
@@ -1113,7 +1155,7 @@ private fun Shell() {
         if (scr != Scr.RUN) return@LaunchedEffect
         val t = target ?: return@LaunchedEffect
         err = null
-        runCatching { pipeline(ctx, Options(t, script, live, guard)).collect { prog = it } }
+        runCatching { pipeline(ctx, Options(t, script, live, guard, delay)).collect { prog = it } }
             .onFailure { err = it.message }
         scr = Scr.DONE
     }
@@ -1172,10 +1214,28 @@ private fun Shell() {
                             Spacer(Modifier.width(8.dp))
                             Column {
                                 Text("signature guard", color = Ink, fontSize = 12.sp)
-                                Text("serves the original cert to the app", color = Muted, fontSize = 10.sp)
+                                Text("serves the original cert, hides gadget threads", color = Muted, fontSize = 10.sp)
                             }
                         }
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(10.dp))
+                        Text("load timing", color = Ink, fontSize = 12.sp)
+                        Text(
+                            when (delay) {
+                                0 -> "early: gadget loads before the app starts"
+                                4000 -> "normal: waits 4s after resume"
+                                else -> "late: waits 12s after resume"
+                            },
+                            color = Muted, fontSize = 10.sp
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Row {
+                            Btn(if (delay == 0) "[early]" else "early") { delay = 0 }
+                            Spacer(Modifier.width(6.dp))
+                            Btn(if (delay == 4000) "[normal]" else "normal") { delay = 4000 }
+                            Spacer(Modifier.width(6.dp))
+                            Btn(if (delay == 12000) "[late]" else "late") { delay = 12000 }
+                        }
+                        Spacer(Modifier.height(12.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Switch(checked = live, onCheckedChange = { live = it })
                             Spacer(Modifier.width(8.dp))
@@ -1255,10 +1315,16 @@ private fun Shell() {
                             Spacer(Modifier.height(12.dp))
                             Text("live updates", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             Text(
-                                "1. adb tcpip 5555 (once, over usb)\n" +
-                                    "2. adb connect <headset-ip>:5555\n" +
-                                    "3. adb push ge.js /sdcard/Android/data/${target?.pkg}/files/ge.js",
+                                "1. adb pair + adb connect <headset-ip>:<port>\n" +
+                                    "2. adb push ge.js /sdcard/Android/data/${target?.pkg}/files/ge.js.tmp\n" +
+                                    "3. adb shell mv /sdcard/Android/data/${target?.pkg}/files/ge.js.tmp /sdcard/Android/data/${target?.pkg}/files/ge.js",
                                 color = Ink, fontSize = 10.sp
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "Push to .tmp then mv so the watcher only sees a finished file. " +
+                                    "The old hooks detach themselves on reload, no restart needed.",
+                                color = Muted, fontSize = 10.sp
                             )
                         }
                         Spacer(Modifier.height(14.dp))
