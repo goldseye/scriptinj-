@@ -132,8 +132,10 @@ object Axml {
         return out
     }
 
-    fun extractTrue(b: ByteArray): Boolean {
+    // "absent" | "flipped" | "nopool"
+    fun forceExtract(b: ByteArray): Pair<ByteArray, String> {
         val p = pool(b)
+        if (p.isEmpty()) return b to "nopool"
         var i = 0
         while (i + 36 <= b.size) {
             val type = u16(b, i)
@@ -150,17 +152,18 @@ object Axml {
                         if (j + asize > b.size) break
                         val an = p.getOrNull(u32(b, j + 4)) ?: ""
                         if (an == "extractNativeLibs") {
-                            ByteBuffer.wrap(b, j + 16, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(-1)
-                            return true
+                            val out = b.copyOf()
+                            ByteBuffer.wrap(out, j + 16, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(-1)
+                            return out to "flipped"
                         }
                         j += asize
                     }
-                    return false
+                    return b to "absent"
                 }
             }
             i += size
         }
-        return false
+        return b to "noapp"
     }
 }
 
@@ -272,6 +275,22 @@ object Der {
         }
         return wrap(0x06, o.toByteArray())
     }
+
+    // total length of the TLV at p, or -1
+    fun tlvLen(b: ByteArray, p: Int): Int {
+        if (p + 2 > b.size) return -1
+        var i = p + 1
+        var len = b[i].toInt() and 0xFF
+        if (len and 0x80 != 0) {
+            val n = len and 0x7F
+            if (n <= 0 || n > 3 || i + 1 + n > b.size) return -1
+            len = 0
+            for (k in 0 until n) { len = (len shl 8) or (b[i + 1 + k].toInt() and 0xFF) }
+            i += n
+        }
+        val total = i + 1 - p + len
+        return if (p + total <= b.size) total else -1
+    }
 }
 
 // ---------------- signer ----------------
@@ -279,7 +298,7 @@ class Signer(private val ctx: Context) {
     private val kf = File(ctx.filesDir, "ge.pk8")
     private val cf = File(ctx.filesDir, "ge.crt")
 
-    fun identity(): Triple<RSAPrivateKey, ByteArray, ByteArray> {
+    fun identity(subject: ByteArray?): Triple<RSAPrivateKey, ByteArray, ByteArray> {
         val kfm = KeyFactory.getInstance("RSA")
         if (kf.exists() && cf.exists()) {
             val priv = kfm.generatePrivate(PKCS8EncodedKeySpec(kf.readBytes())) as RSAPrivateKey
@@ -289,7 +308,7 @@ class Signer(private val ctx: Context) {
         val kp = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
         val priv = kp.private as RSAPrivateKey
         val pub = kp.public.encoded
-        val cert = cert(priv, pub)
+        val cert = cert(priv, pub, subject)
         kf.writeBytes(kp.private.encoded)
         cf.writeBytes(cert)
         return Triple(priv, cert, pub)
@@ -303,12 +322,12 @@ class Signer(private val ctx: Context) {
         return KeyFactory.getInstance("RSA").generatePublic(RSAPublicKeySpec(crt.modulus, crt.publicExponent)).encoded
     }
 
-    private fun cert(priv: RSAPrivateKey, spki: ByteArray): ByteArray {
+    private fun cert(priv: RSAPrivateKey, spki: ByteArray, subject: ByteArray?): ByteArray {
         val fmt = SimpleDateFormat("yyyyMMddHHmmss'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
         val now = System.currentTimeMillis()
         val nb = fmt.format(Date(now - 86_400_000L))
         val na = fmt.format(Date(now + 10L * 365 * 86_400_000L))
-        val name = Der.seq(
+        val name = subject ?: Der.seq(
             Der.set(Der.seq(Der.oid(2, 5, 4, 3), Der.octet("GoldenEyes".toByteArray()))),
             Der.set(Der.seq(Der.oid(2, 5, 4, 6), Der.octet("GE".toByteArray())))
         )
@@ -323,6 +342,91 @@ class Signer(private val ctx: Context) {
         return Der.seq(tbs, Der.seq(Der.oid(1, 2, 840, 113549, 1, 1, 11), Der.nullValue()), Der.wrap(0x03, byteArrayOf(0) + sig))
     }
 }
+
+// ---------------- original signature ----------------
+fun originalCert(apk: File): ByteArray? = runCatching {
+    val raf = RandomAccessFile(apk, "r")
+    val len = raf.length().toInt()
+    val tail = ByteArray(minOf(len, 66_000))
+    raf.seek((len - tail.size).toLong())
+    raf.readFully(tail)
+    var eocd = -1
+    for (i in tail.size - 22 downTo 0) {
+        if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4B.toByte() &&
+            tail[i + 2] == 0x05.toByte() && tail[i + 3] == 0x06.toByte()
+        ) { eocd = i; break }
+    }
+    if (eocd < 0) { raf.close(); return@runCatching null }
+    val cdOff = ByteBuffer.wrap(tail, eocd + 16, 4).order(ByteOrder.LITTLE_ENDIAN).int
+    if (cdOff < 24) { raf.close(); return@runCatching null }
+    val foot = ByteArray(24)
+    raf.seek((cdOff - 24).toLong()); raf.readFully(foot)
+    if (String(foot, 8, 16, Charsets.US_ASCII) != "APK Sig Block 42") { raf.close(); return@runCatching null }
+    val size = ByteBuffer.wrap(foot, 0, 8).order(ByteOrder.LITTLE_ENDIAN).long
+    val start = cdOff - 8 - size.toInt()
+    if (start < 0) { raf.close(); return@runCatching null }
+    val blk = ByteArray(cdOff - start)
+    raf.seek(start.toLong()); raf.readFully(blk)
+    raf.close()
+
+    fun i32(o: Int) = if (o + 4 <= blk.size) ByteBuffer.wrap(blk, o, 4).order(ByteOrder.LITTLE_ENDIAN).int else -1
+    var p = 8
+    while (p + 12 <= blk.size - 24) {
+        val pairLen = ByteBuffer.wrap(blk, p, 8).order(ByteOrder.LITTLE_ENDIAN).long.toInt()
+        if (pairLen <= 4) break
+        if (i32(p + 8) == 0x7109871a) {
+            var q = p + 12
+            if (i32(q) <= 0) return@runCatching null
+            q += 4; q += 4
+            val dg = i32(q)
+            if (dg < 0) return@runCatching null
+            q += 4 + dg
+            if (i32(q) < 0) return@runCatching null
+            q += 4
+            val cl = i32(q)
+            if (cl <= 0 || q + 4 + cl > blk.size) return@runCatching null
+            q += 4
+            return@runCatching blk.copyOfRange(q, q + cl)
+        } else p += 8 + pairLen
+    }
+    null
+}.getOrNull()
+
+// subject Name TLV of a certificate, or null
+fun certSubject(cert: ByteArray): ByteArray? = runCatching {
+    val seqLen = Der.tlvLen(cert, 0)
+    if (seqLen < 0) return@runCatching null
+    var p = 2
+    if (cert[1].toInt() and 0x80 != 0) p += cert[1].toInt() and 0x7F
+    val tbs = Der.tlvLen(cert, p)
+    if (tbs < 0) return@runCatching null
+    var q = p + 2
+    if (cert[p + 1].toInt() and 0x80 != 0) q += cert[p + 1].toInt() and 0x7F
+    // version [0] is optional
+    if (cert[q] == 0xA0.toByte()) { val l = Der.tlvLen(cert, q); if (l < 0) return@runCatching null; q += l }
+    repeat(4) { val l = Der.tlvLen(cert, q); if (l < 0) return@runCatching null; q += l }  // serial, alg, issuer, validity
+    val sl = Der.tlvLen(cert, q)
+    if (sl < 0) return@runCatching null
+    cert.copyOfRange(q, q + sl)
+}.getOrNull()
+
+fun hasV2(apk: File): Boolean = runCatching {
+    val raf = RandomAccessFile(apk, "r")
+    val len = raf.length().toInt()
+    val tail = ByteArray(minOf(len, 66_000))
+    raf.seek((len - tail.size).toLong()); raf.readFully(tail)
+    raf.close()
+    var eocd = -1
+    for (i in tail.size - 22 downTo 0) {
+        if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4B.toByte() &&
+            tail[i + 2] == 0x05.toByte() && tail[i + 3] == 0x06.toByte()
+        ) { eocd = i; break }
+    }
+    if (eocd < 0) return@runCatching false
+    val cdOff = ByteBuffer.wrap(tail, eocd + 16, 4).order(ByteOrder.LITTLE_ENDIAN).int
+    if (cdOff < 24) return@runCatching false
+    String(tail, eocd - (len - tail.size) - 16, 16, Charsets.US_ASCII) == "APK Sig Block 42"
+}.getOrDefault(false)
 
 // ---------------- v2 fallback ----------------
 object SignV2 {
@@ -401,7 +505,8 @@ class ApkBuilder(private val src: File, private val out: File) {
 
         for (e in entries) {
             val data = replaced[e.name]
-            val stored = e.name.endsWith(".so") || e.name == "resources.arsc"
+            val native = e.name.endsWith(".so")
+            val stored = native || e.name == "resources.arsc"
             val method: Int
             val crc: Int
             val csize: Int
@@ -417,11 +522,7 @@ class ApkBuilder(private val src: File, private val out: File) {
 
             val nameB = e.name.toByteArray()
             var extra = e.extra
-            if (method == 0 && stored) {
-                var pad = 4 - ((raf.length() + 30 + nameB.size) % 4).toInt()
-                if (pad < 4) pad += 4
-                extra = padding(pad)
-            }
+            if (method == 0 && stored) extra = padding(raf.length(), 30 + nameB.size, if (native) 4096 else 4)
 
             val hdr = ByteBuffer.allocate(30).order(ByteOrder.LITTLE_ENDIAN)
             hdr.putInt(0x04034b50); hdr.putShort(20); hdr.putShort(0)
@@ -438,16 +539,14 @@ class ApkBuilder(private val src: File, private val out: File) {
         for ((name, data) in replaced) {
             if (entries.any { it.name == name }) continue
             val nameB = name.toByteArray()
-            val stored = name.endsWith(".so") || name == "resources.arsc"
+            val native = name.endsWith(".so")
+            val stored = native || name == "resources.arsc"
             val payload = if (stored) data else deflate(data)
             val method = if (stored) 0 else 8
             val crc = crc32(data)
             var extra = ByteArray(0)
-            if (stored) {
-                var pad = 4 - ((raf.length() + 30 + nameB.size) % 4).toInt()
-                if (pad < 4) pad += 4
-                extra = padding(pad)
-            }
+            if (stored) extra = padding(raf.length(), 30 + nameB.size, if (native) 4096 else 4)
+
             val hdr = ByteBuffer.allocate(30).order(ByteOrder.LITTLE_ENDIAN)
             hdr.putInt(0x04034b50); hdr.putShort(20); hdr.putShort(0)
             hdr.putShort(method.toShort()); hdr.putShort(0); hdr.putShort(0)
@@ -480,7 +579,9 @@ class ApkBuilder(private val src: File, private val out: File) {
         return cd.array() + nameB + extra
     }
 
-    private fun padding(pad: Int): ByteArray {
+    private fun padding(pos: Long, headerAndName: Int, align: Int): ByteArray {
+        var pad = align - ((pos + headerAndName) % align).toInt()
+        if (pad < 4) pad += align
         val b = ByteArray(pad)
         b[0] = 0xD9.toByte(); b[1] = 0x35
         b[2] = ((pad - 4) and 0xFF).toByte(); b[3] = (((pad - 4) shr 8) and 0xFF).toByte()
@@ -652,9 +753,15 @@ fun pipeline(ctx: Context, o: Options) = flow {
         val manEntry = ZipFile(src).use { z -> z.getEntry("AndroidManifest.xml") }
         require(manEntry != null) { "no AndroidManifest.xml" }
         val man = ZipFile(src).use { z -> z.getInputStream(manEntry).use { it.readBytes() } }
-        if (!Axml.extractTrue(man)) Log.d("man", "extractNativeLibs not present — gadget may not find its config")
+        val (manOut, state) = Axml.forceExtract(man)
+        when (state) {
+            "flipped" -> Log.d("man", "extractNativeLibs set to true")
+            "absent" -> Log.d("man", "extractNativeLibs absent, platform default is true — fine")
+            "noapp" -> Log.d("man", "no <application> tag — gadget may not find its config")
+            else -> Log.d("man", "manifest string pool unreadable — gadget may not find its config")
+        }
         val b = ApkBuilder(src, File(work, "out.apk"))
-        b.replaced["AndroidManifest.xml"] = man
+        b.replaced["AndroidManifest.xml"] = manOut
 
         emit(Progress(Stage.DEX, 0.22f))
         val dexes = ZipFile(src).use { z ->
@@ -686,35 +793,48 @@ fun pipeline(ctx: Context, o: Options) = flow {
         b.replaced[SCRIPT_FILE] = o.script.toByteArray()
         Log.d("lib", "gadget + config + ${o.script.length} byte script embedded")
 
-        emit(Progress(Stage.BUILD, 0.62f))
+        emit(Progress(Stage.BUILD, 0.60f))
         b.build()
 
-        emit(Progress(Stage.SIGN, 0.78f))
+        emit(Progress(Stage.SIGN, 0.72f))
+        val origCert = runCatching { originalCert(src) }.getOrNull()
+        if (origCert != null) {
+            val d = MessageDigest.getInstance("SHA-256").digest(origCert).joinToString("") { "%02x".format(it) }
+            Log.d("sig", "original cert sha256 $d")
+        } else Log.d("sig", "no v2 block in source")
+
         val out = File(work, "out.apk")
         val signed = File(work, "signed.apk")
         val signer = Signer(ctx)
-        val id = signer.identity()
+        val id = signer.identity(runCatching { certSubject(origCert ?: ByteArray(0)) }.getOrNull())
         var sigOk = false
         runCatching {
             val cert = signer.certOf(id.second)
             ApkSigner.Builder(listOf(ApkSigner.SignerConfig.Builder("goldeneyes", id.first, listOf(cert)).build()))
                 .setInputApk(out).setOutputApk(signed)
-                .setV1SigningEnabled(false).setV2SigningEnabled(true).setV3SigningEnabled(false)
+                .setV1SigningEnabled(false).setV2SigningEnabled(true).setV3SigningEnabled(true)
                 .setMinSdkVersion(32).build().sign()
             signed.copyTo(out, true)
             signed.delete()
             sigOk = true
-            Log.d("sign", "apksig ok")
+            Log.d("sign", "apksig ok v2+v3")
         }.onFailure {
-            Log.d("sign", "apksig failed: ${it.message}")
+            Log.d("sign", "apksig FAILED: ${it.javaClass.simpleName}: ${it.message}")
             signed.delete()
             runCatching { SignV2.sign(out, id.first, id.second, id.third) }
+                .onFailure { e -> Log.d("sign", "fallback FAILED: ${e.message}") }
         }
-        if (!sigOk) Log.d("sign", "WARNING fallback signer used")
+        if (hasV2(out)) Log.d("sign", "v2 block verified present")
+        else Log.d("sign", "NO v2 BLOCK — install will fail")
 
-        emit(Progress(Stage.SAVE, 0.92f))
+        emit(Progress(Stage.SAVE, 0.90f))
         val saved = saveDownloads(ctx, out, "${o.target.pkg}-ge.apk")
         Log.d("save", saved ?: "save failed")
+        if (o.live) runCatching {
+            val f = File(work, "ge.js")
+            f.writeText(o.script)
+            saveDownloads(ctx, f, "ge.js")
+        }
 
         if (saved != null) runCatching {
             ctx.startActivity(
@@ -736,7 +856,7 @@ fun pipeline(ctx: Context, o: Options) = flow {
 fun saveDownloads(ctx: Context, file: File, name: String): String? = runCatching {
     val v = android.content.ContentValues()
     v.put(MediaStore.Downloads.DISPLAY_NAME, name)
-    v.put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive")
+    v.put(MediaStore.Downloads.MIME_TYPE, if (name.endsWith(".js")) "text/javascript" else "application/vnd.android.package-archive")
     v.put(MediaStore.Downloads.IS_PENDING, 1)
     val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v) ?: return@runCatching null
     ctx.contentResolver.openOutputStream(uri)?.use { os -> file.inputStream().use { it.copyTo(os) } }
@@ -884,15 +1004,18 @@ private fun Shell() {
                         err?.let { Text(it, color = Ink, fontSize = 12.sp) }
                         Spacer(Modifier.height(8.dp))
                         Text("saved to Downloads. uninstall the store copy first.", color = Muted, fontSize = 11.sp)
+                        Spacer(Modifier.height(10.dp))
+                        Text("signer", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        logs.filter { it.startsWith("[sign]") }.forEach { Text(it, color = Ink, fontSize = 10.sp) }
                         if (live) {
                             Spacer(Modifier.height(12.dp))
                             Text("live updates", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             Text(
-                                "adb connect <quest-ip>:5555\nadb push script.js /sdcard/Android/data/${target?.pkg}/files/ge.js",
+                                "1. adb tcpip 5555 (once, over usb)\n2. adb connect <quest-ip>:5555\n3. adb push ge.js /sdcard/Android/data/${target?.pkg}/files/ge.js",
                                 color = Ink, fontSize = 10.sp
                             )
                             Spacer(Modifier.height(6.dp))
-                            Text("gadget reloads on save. log: files/ge.log in the same folder.", color = Muted, fontSize = 10.sp)
+                            Text("ge.js was also saved to Downloads so you can move it with a file manager instead.", color = Muted, fontSize = 10.sp)
                         }
                         Spacer(Modifier.height(14.dp))
                         Btn("done") { scr = Scr.HOME; Log.clear() }
