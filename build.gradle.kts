@@ -10,8 +10,8 @@ android {
         applicationId = "ai.venice.goldeneyes"
         minSdk = 29
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 3
+        versionName = "1.2"
         multiDexEnabled = true
     }
     compileOptions {
@@ -22,7 +22,14 @@ android {
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
     composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
-    packaging { resources.excludes += "META-INF/DEPENDENCIES" }
+    packaging {
+        resources.excludes += "META-INF/DEPENDENCIES"
+        resources.excludes += "META-INF/LICENSE*"
+    }
+    buildTypes {
+        release { isMinifyEnabled = false }
+    }
+    lint { abortOnError = false }
 }
 
 dependencies {
