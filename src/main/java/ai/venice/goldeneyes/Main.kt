@@ -45,9 +45,11 @@ import org.jf.dexlib2.immutable.reference.ImmutableMethodReference
 import org.jf.dexlib2.immutable.reference.ImmutableStringReference
 import org.jf.dexlib2.writer.io.FileDataStore
 import org.jf.dexlib2.writer.pool.DexPool
+import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.math.BigInteger
 import java.nio.ByteBuffer
@@ -67,8 +69,9 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.zip.CRC32
-import java.util.zip.Deflater
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 
 private const val GADGET = "unityext"
 private const val GADGET_FILE = "lib/arm64-v8a/lib$GADGET.so"
@@ -77,7 +80,6 @@ private const val SCRIPT_FILE = "lib/arm64-v8a/libhook.so"
 private const val ATTR_EXTRACT = 0x010104ea
 
 private val Grey900 = Color(0xFF141414)
-private val Grey850 = Color(0xFF1C1C1C)
 private val Grey800 = Color(0xFF242424)
 private val Grey700 = Color(0xFF303030)
 private val Muted = Color(0xFF8A8A8A)
@@ -209,7 +211,8 @@ object Dex {
                 for (m in c.methods) {
                     val impl = m.implementation
                     val want = impl != null &&
-                        ((activity && (m.name == "onCreate" || m.name == "<clinit>")) ||
+                        ((activity && m.name == "onResume") ||
+                            (activity && m.name == "onCreate") ||
                             (application && m.name == "<clinit>"))
                     if (!want) { ms += m; continue }
                     val reg = impl!!.registerCount
@@ -525,181 +528,65 @@ object SignV2 {
     }
 }
 
-// ---------------- apk builder ----------------
-class ApkBuilder(private val src: File, private val out: File) {
-
-    private data class E(val name: String, val method: Int, val crc: Int, val csize: Int, val usize: Int, val dataOff: Long, val extra: ByteArray)
+// ---------------- apk writer ----------------
+class ApkWriter(private val src: File, private val out: File) {
 
     val replaced = linkedMapOf<String, ByteArray>()
 
     fun build() {
-        val entries = readEntries(src)
-        val known = entries.map { it.name }.toHashSet()
-        val raf = RandomAccessFile(out, "rw")
-        raf.setLength(0)
-        val central = mutableListOf<ByteArray>()
-        val srcRaf = RandomAccessFile(src, "r")
-
-        for (e in entries) {
-            val data = replaced[e.name]
-            val native = e.name.endsWith(".so")
-            val stored = native || e.name == "resources.arsc"
-            val method: Int
-            val crc: Int
-            val csize: Int
-            val usize: Int
-            val payload: ByteArray?
-            if (data != null) {
-                payload = if (stored) data else deflate(data)
-                method = if (stored) 0 else 8
-                crc = crc32(data); csize = payload.size; usize = data.size
-            } else {
-                payload = null; method = e.method; crc = e.crc; csize = e.csize; usize = e.usize
+        val seen = HashSet<String>()
+        ZipFile(src).use { z ->
+            val bos = BufferedOutputStream(FileOutputStream(out), 1 shl 20)
+            ZipOutputStream(bos).use { zos ->
+                for (e in z.entries()) {
+                    if (!seen.add(e.name)) continue
+                    val data = replaced[e.name]
+                    val ne = ZipEntry(e.name)
+                    val keepTime = e.time
+                    if (keepTime > 0) ne.time = keepTime
+                    if (data != null) {
+                        val store = e.name.endsWith(".so") || e.name == "resources.arsc"
+                        if (store) {
+                            ne.method = ZipEntry.STORED
+                            ne.size = data.size.toLong()
+                            ne.compressedSize = data.size.toLong()
+                            ne.crc = crcOf(data)
+                        }
+                        zos.putNextEntry(ne)
+                        zos.write(data)
+                    } else {
+                        if (e.method == ZipEntry.STORED) {
+                            ne.method = ZipEntry.STORED
+                            ne.size = e.size
+                            ne.compressedSize = e.compressedSize
+                            ne.crc = e.crc
+                        }
+                        zos.putNextEntry(ne)
+                        z.getInputStream(e).use { it.copyTo(zos, 1 shl 16) }
+                    }
+                    zos.closeEntry()
+                }
+                for ((name, data) in replaced) {
+                    if (seen.contains(name)) continue
+                    val ne = ZipEntry(name)
+                    if (name.endsWith(".so") || name == "resources.arsc") {
+                        ne.method = ZipEntry.STORED
+                        ne.size = data.size.toLong()
+                        ne.compressedSize = data.size.toLong()
+                        ne.crc = crcOf(data)
+                    }
+                    zos.putNextEntry(ne)
+                    zos.write(data)
+                    zos.closeEntry()
+                }
+                zos.finish()
             }
-
-            val nameB = e.name.toByteArray()
-            var extra = e.extra
-            if (method == 0 && stored) extra = padding(raf.length(), 30 + nameB.size, if (native) 4096 else 4)
-
-            val lho = raf.length().toInt()
-            val hdr = ByteBuffer.allocate(30).order(ByteOrder.LITTLE_ENDIAN)
-            hdr.putInt(0x04034b50); hdr.putShort(20); hdr.putShort(0)
-            hdr.putShort(method.toShort()); hdr.putShort(0); hdr.putShort(0)
-            hdr.putInt(crc); hdr.putInt(csize); hdr.putInt(usize)
-            hdr.putShort(nameB.size.toShort()); hdr.putShort(extra.size.toShort())
-            raf.write(hdr.array()); raf.write(nameB)
-            if (extra.isNotEmpty()) raf.write(extra)
-            if (payload != null) raf.write(payload) else copyRange(srcRaf, raf, e.dataOff, e.csize.toLong())
-
-            central += cdEntry(nameB, extra, method, crc, csize, usize, lho)
-        }
-
-        for ((name, data) in replaced) {
-            if (known.contains(name)) continue
-            val nameB = name.toByteArray()
-            val native = name.endsWith(".so")
-            val stored = native || name == "resources.arsc"
-            val payload = if (stored) data else deflate(data)
-            val method = if (stored) 0 else 8
-            val crc = crc32(data)
-            var extra = ByteArray(0)
-            if (stored) extra = padding(raf.length(), 30 + nameB.size, if (native) 4096 else 4)
-
-            val lho = raf.length().toInt()
-            val hdr = ByteBuffer.allocate(30).order(ByteOrder.LITTLE_ENDIAN)
-            hdr.putInt(0x04034b50); hdr.putShort(20); hdr.putShort(0)
-            hdr.putShort(method.toShort()); hdr.putShort(0); hdr.putShort(0)
-            hdr.putInt(crc); hdr.putInt(payload.size); hdr.putInt(data.size)
-            hdr.putShort(nameB.size.toShort()); hdr.putShort(extra.size.toShort())
-            raf.write(hdr.array()); raf.write(nameB)
-            if (extra.isNotEmpty()) raf.write(extra)
-            raf.write(payload)
-            central += cdEntry(nameB, extra, method, crc, payload.size, data.size, lho)
-        }
-
-        val cdOff = raf.length().toInt()
-        central.forEach { raf.write(it) }
-        val cdSize = raf.length().toInt() - cdOff
-        val eocd = ByteBuffer.allocate(22).order(ByteOrder.LITTLE_ENDIAN)
-        eocd.putInt(0x06054b50); eocd.putShort(0); eocd.putShort(0)
-        eocd.putShort(central.size.toShort()); eocd.putShort(central.size.toShort())
-        eocd.putInt(cdSize); eocd.putInt(cdOff); eocd.putShort(0)
-        raf.write(eocd.array())
-        raf.close(); srcRaf.close()
-    }
-
-    private fun cdEntry(nameB: ByteArray, extra: ByteArray, method: Int, crc: Int, csize: Int, usize: Int, lho: Int): ByteArray {
-        val cd = ByteBuffer.allocate(46).order(ByteOrder.LITTLE_ENDIAN)
-        cd.putInt(0x02014b50); cd.putShort(20); cd.putShort(20); cd.putShort(0)
-        cd.putShort(method.toShort()); cd.putShort(0); cd.putShort(0)
-        cd.putInt(crc); cd.putInt(csize); cd.putInt(usize)
-        cd.putShort(nameB.size.toShort()); cd.putShort(extra.size.toShort())
-        cd.putShort(0); cd.putShort(0); cd.putShort(0); cd.putInt(0)
-        cd.putInt(lho)
-        return cd.array() + nameB + extra
-    }
-
-    private fun padding(pos: Long, headerAndName: Int, align: Int): ByteArray {
-        var pad = align - ((pos + headerAndName) % align).toInt()
-        if (pad < 8) pad += align
-        val b = ByteArray(pad)
-        b[0] = 0xD9.toByte(); b[1] = 0x35
-        b[2] = ((pad - 4) and 0xFF).toByte(); b[3] = (((pad - 4) shr 8) and 0xFF).toByte()
-        b[4] = (align and 0xFF).toByte(); b[5] = ((align shr 8) and 0xFF).toByte()
-        b[6] = ((pad - 4) and 0xFF).toByte(); b[7] = (((pad - 4) shr 8) and 0xFF).toByte()
-        return b
-    }
-
-    private fun deflate(data: ByteArray): ByteArray {
-        val d = Deflater(9, true)
-        d.setInput(data); d.finish()
-        val o = ByteArrayOutputStream()
-        val buf = ByteArray(1 shl 16)
-        while (!d.finished()) { val n = d.deflate(buf); if (n > 0) o.write(buf, 0, n) }
-        d.end()
-        return o.toByteArray()
-    }
-
-    private fun crc32(data: ByteArray): Int {
-        val c = CRC32(); c.update(data); return c.value.toInt()
-    }
-
-    private fun copyRange(src: RandomAccessFile, dst: RandomAccessFile, off: Long, len: Long) {
-        src.seek(off)
-        val buf = ByteArray(1 shl 15)
-        var left = len
-        while (left > 0) {
-            val n = src.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
-            if (n <= 0) break
-            dst.write(buf, 0, n); left -= n
+            bos.flush()
         }
     }
 
-    private fun readEntries(file: File): List<E> {
-        val raf = RandomAccessFile(file, "r")
-        val len = raf.length().toInt()
-        val tail = ByteArray(minOf(len, 66_000))
-        raf.seek((len - tail.size).toLong())
-        raf.readFully(tail)
-        var eocd = -1
-        for (i in tail.size - 22 downTo 0) {
-            if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4B.toByte() &&
-                tail[i + 2] == 0x05.toByte() && tail[i + 3] == 0x06.toByte()
-            ) { eocd = i; break }
-        }
-        if (eocd < 0) { raf.close(); return emptyList() }
-        val count = ByteBuffer.wrap(tail, eocd + 10, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
-        val cdSize = ByteBuffer.wrap(tail, eocd + 12, 4).order(ByteOrder.LITTLE_ENDIAN).int
-        val cdOff = ByteBuffer.wrap(tail, eocd + 16, 4).order(ByteOrder.LITTLE_ENDIAN).int
-        if (cdOff < 0 || cdSize < 0 || cdOff + cdSize > len) { raf.close(); return emptyList() }
-        val cd = ByteArray(cdSize)
-        raf.seek(cdOff.toLong()); raf.readFully(cd)
-        val out = ArrayList<E>(count)
-        var p = 0
-        while (p + 46 <= cd.size && out.size < count) {
-            if (ByteBuffer.wrap(cd, p, 4).order(ByteOrder.LITTLE_ENDIAN).int != 0x02014b50) break
-            val method = ByteBuffer.wrap(cd, p + 10, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
-            val crc = ByteBuffer.wrap(cd, p + 16, 4).order(ByteOrder.LITTLE_ENDIAN).int
-            val csize = ByteBuffer.wrap(cd, p + 20, 4).order(ByteOrder.LITTLE_ENDIAN).int
-            val usize = ByteBuffer.wrap(cd, p + 24, 4).order(ByteOrder.LITTLE_ENDIAN).int
-            val nl = ByteBuffer.wrap(cd, p + 28, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
-            val el = ByteBuffer.wrap(cd, p + 30, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
-            val cl = ByteBuffer.wrap(cd, p + 32, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
-            if (p + 46 + nl > cd.size) break
-            val name = String(cd, p + 46, nl, Charsets.UTF_8)
-            val extra = cd.copyOfRange(p + 46 + nl, minOf(p + 46 + nl + el, cd.size))
-            val lho = ByteBuffer.wrap(cd, p + 42, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
-            if (lho + 30 > len) { p += 46 + nl + el + cl; continue }
-            raf.seek(lho)
-            val lh = ByteArray(30)
-            raf.readFully(lh)
-            val lnl = ByteBuffer.wrap(lh, 26, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
-            val lel = ByteBuffer.wrap(lh, 28, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
-            out += E(name, method, crc, csize, usize, lho + 30 + lnl + lel, extra)
-            p += 46 + nl + el + cl
-        }
-        raf.close()
-        return out
+    private fun crcOf(d: ByteArray): Long {
+        val c = CRC32(); c.update(d); return c.value
     }
 }
 
@@ -774,6 +661,154 @@ Interceptor.attach(fromName, {
 send("[yeeps] armed, join a public server");
 """.trimIndent()
 
+private val MENU = """
+let ready = false;
+let img = NULL;
+
+function boot() {
+  const E = n => Module.getGlobalExportByName(n);
+  const dom = new NativeFunction(E("il2cpp_domain_get"), "pointer", []);
+  const asms = new NativeFunction(E("il2cpp_domain_get_assemblies"), "pointer", ["pointer", "pointer"]);
+  const asmImg = new NativeFunction(E("il2cpp_assembly_get_image"), "pointer", ["pointer"]);
+  const fromName = new NativeFunction(E("il2cpp_class_from_name"), "pointer", ["pointer", "pointer", "pointer"]);
+  const getMethod = new NativeFunction(E("il2cpp_class_get_method_from_name"), "pointer", ["pointer", "pointer", "int"]);
+  const invoke = new NativeFunction(E("il2cpp_runtime_invoke"), "pointer", ["pointer", "pointer", "pointer", "pointer"]);
+  const newStr = new NativeFunction(E("il2cpp_string_new"), "pointer", ["pointer"]);
+
+  const d = dom();
+  const cnt = Memory.alloc(4); cnt.writeInt(0);
+  const arr = asms(d, cnt);
+  const n = cnt.readInt();
+  const ps = Process.pointerSize;
+
+  function findClass(ns, name) {
+    const nsP = Memory.allocUtf8String(ns);
+    const nP = Memory.allocUtf8String(name);
+    for (let i = 0; i < n; i++) {
+      const k = fromName(asmImg(arr.add(i * ps).readPointer()), nsP, nP);
+      if (!k.isNull()) return k;
+    }
+    return NULL;
+  }
+
+  function call(ns, cls, meth, args) {
+    const k = findClass(ns, cls);
+    if (k.isNull()) return "no " + cls;
+    const m = getMethod(k, Memory.allocUtf8String(meth), args.length);
+    if (m.isNull()) return "no " + meth;
+    const params = Memory.alloc(ps * Math.max(args.length, 1));
+    const hold = [];
+    args.forEach((a, i) => {
+      const slot = Memory.alloc(8);
+      if (typeof a === "number") slot.writeFloat(a);
+      else slot.writePointer(newStr(Memory.allocUtf8String(String(a))));
+      hold.push(slot);
+      params.add(i * ps).writePointer(slot);
+    });
+    const exc = Memory.alloc(ps);
+    invoke(m, NULL, params, exc);
+    return "ok";
+  }
+
+  function dump() {
+    const seen = new Set();
+    const interesting = /player|cheat|network|room|score|ban|auth|session|shop|item|coin/i;
+    const cname = new NativeFunction(E("il2cpp_class_get_name"), "pointer", ["pointer"]);
+    Interceptor.attach(E("il2cpp_class_from_name"), {
+      onLeave(r) {
+        if (r.isNull()) return;
+        try {
+          const s = cname(r).readUtf8String();
+          if (s && !seen.has(s) && interesting.test(s)) { seen.add(s); send("[class] " + s); }
+        } catch (e) {}
+      }
+    });
+    send("[menu] dump armed");
+  }
+
+  ready = true;
+  menu(call, dump);
+}
+
+function menu(call, dump) {
+  Java.perform(() => {
+    const AT = Java.use("android.app.ActivityThread");
+    const Act = Java.use("android.app.Activity");
+    let built = false;
+
+    Act.onResume.implementation = function () {
+      this.onResume();
+      if (built) return;
+      built = true;
+      const act = this;
+      Java.scheduleOnMainThread(() => {
+        try { ui(act, call, dump); } catch (e) { send("[menu] ui " + e); }
+      });
+    };
+  });
+}
+
+function ui(act, call, dump) {
+  const V = Java.use("android.widget.LinearLayout");
+  const B = Java.use("android.widget.Button");
+  const T = Java.use("android.widget.TextView");
+  const LP = Java.use("android.view.ViewGroup\$LayoutParams");
+  const G = Java.use("android.graphics.Color");
+
+  const box = V.$new(act);
+  box.setOrientation(1);
+  box.setBackgroundColor(G.parseColor("#E6141414"));
+  box.setPadding(24, 24, 24, 24);
+  box.setX(60);
+  box.setY(160);
+
+  const title = T.$new(act);
+  title.setText("GOLDENEYE");
+  title.setTextColor(G.parseColor("#FFD4AF37"));
+  title.setTextSize(15);
+  box.addView(title);
+
+  function btn(label, fn) {
+    const b = B.$new(act);
+    b.setText(label);
+    b.setTextColor(G.parseColor("#FFD4AF37"));
+    b.setBackgroundColor(G.parseColor("#FF242424"));
+    b.setOnClickListener(Java.use("android.view.View\$OnClickListener").$new({
+      onClick: () => {
+        try { const r = fn(); if (r) send("[menu] " + label + ": " + r); } catch (e) { send("[menu] " + label + " " + e); }
+      }
+    }));
+    box.addView(b);
+  }
+
+  btn("dump hooks", () => { dump(); return "armed"; });
+  btn("2x speed", () => call("UnityEngine", "Time", "set_timeScale", [2.0]));
+  btn("long arms", () => call("", "PlayerArms", "set_armLength", [1.8]));
+  btn("own cosmetics", () => call("", "Cosmetics", "UnlockAll", []));
+  btn("own items", () => call("", "Inventory", "UnlockAll", []));
+  btn("own blocks", () => call("", "Blocks", "UnlockAll", []));
+  btn("mod powers", () => call("", "Player", "set_IsModerator", [1]));
+  btn("dev powers", () => call("", "Player", "set_IsDeveloper", [1]));
+  btn("set name", () => call("", "Player", "set_Username", ["[REDACTED]"]));
+  btn("spawn coin", () => call("", "Spawner", "SpawnPresent", []));
+
+  const close = B.$new(act);
+  close.setText("hide");
+  close.setTextColor(G.parseColor("#FF8A8A8A"));
+  close.setOnClickListener(Java.use("android.view.View\$OnClickListener").$new({
+    onClick: () => { box.setVisibility(8); }
+  }));
+  box.addView(close);
+
+  act.addContentView(box, LP.$new(-2, -2));
+  send("[menu] ready");
+}
+
+setTimeout(() => {
+  try { boot(); } catch (e) { send("[menu] boot " + e); }
+}, 2500);
+""".trimIndent()
+
 fun presetDir(ctx: Context) = File(ctx.filesDir, "presets").apply { mkdirs() }
 
 fun seedPresets(ctx: Context) {
@@ -781,6 +816,7 @@ fun seedPresets(ctx: Context) {
     if (d.listFiles().isNullOrEmpty()) {
         File(d, "dump-hooks.js").writeText(DUMP)
         File(d, "yeeps-unban.js").writeText(UNBAN)
+        File(d, "yeeps-menu.js").writeText(MENU)
     }
 }
 
@@ -807,8 +843,8 @@ fun pipeline(ctx: Context, o: Options) = flow {
             "noapp" -> Log.d("man", "no application element matched")
             else -> Log.d("man", "manifest pool unreadable")
         }
-        val b = ApkBuilder(src, File(work, "out.apk"))
-        b.replaced["AndroidManifest.xml"] = manOut
+        val w = ApkWriter(src, File(work, "out.apk"))
+        w.replaced["AndroidManifest.xml"] = manOut
 
         emit(Progress(Stage.DEX, 0.22f))
         Log.d("stage", "dex")
@@ -820,7 +856,7 @@ fun pipeline(ctx: Context, o: Options) = flow {
             val bytes = ZipFile(src).use { z -> z.getInputStream(z.getEntry(name)).use { it.readBytes() } }
             val (out, hits) = Dex.injectLoad(bytes, GADGET)
             if (hits > 0) {
-                b.replaced[name] = out
+                w.replaced[name] = out
                 injected = true
                 Log.d("dex", "$name: $hits load call(s)")
                 break
@@ -833,19 +869,19 @@ fun pipeline(ctx: Context, o: Options) = flow {
         val gadget = withContext(Dispatchers.IO) {
             runCatching { ctx.assets.open("unityext.so").use { it.readBytes() } }.getOrNull()
         } ?: error("gadget asset missing from the build")
-        b.replaced[GADGET_FILE] = gadget
+        w.replaced[GADGET_FILE] = gadget
 
         val dir = "/sdcard/Android/data/${o.target.pkg}/files"
         val scriptPath = if (o.live) "$dir/ge.js" else "libhook.so"
         val cfg = """{"interaction":{"type":"script","path":"$scriptPath","on_change":"reload"},"log":{"level":"info","file":"$dir/ge.log"}}"""
-        b.replaced[CFG_FILE] = cfg.toByteArray()
-        b.replaced[SCRIPT_FILE] = o.script.toByteArray()
+        w.replaced[CFG_FILE] = cfg.toByteArray()
+        w.replaced[SCRIPT_FILE] = o.script.toByteArray()
         Log.d("lib", "gadget + config + ${o.script.length} byte script embedded")
 
         emit(Progress(Stage.BUILD, 0.60f))
         Log.d("stage", "build")
-        b.build()
-        Log.d("stage", "build done")
+        w.build()
+        Log.d("stage", "build done ${File(work, "out.apk").length()} bytes")
 
         emit(Progress(Stage.SIGN, 0.72f))
         Log.d("stage", "sign")
