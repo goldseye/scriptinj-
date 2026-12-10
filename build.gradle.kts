@@ -1,5 +1,5 @@
 plugins {
-    id("com.android.application") version "8.5.2"
+    id("com.android.application") version "8.6.1"
     id("org.jetbrains.kotlin.android") version "1.9.24"
 }
 
@@ -7,13 +7,13 @@ val geStore = System.getenv("GE_STORE_FILE")
 
 android {
     namespace = "ai.venice.goldeneyes"
-    compileSdk = 34
+    compileSdk = 35
     defaultConfig {
         applicationId = "ai.venice.goldeneyes"
         minSdk = 29
         targetSdk = 34
-        versionCode = 4
-        versionName = "1.3"
+        versionCode = 5
+        versionName = "1.4"
         multiDexEnabled = true
     }
     compileOptions {
