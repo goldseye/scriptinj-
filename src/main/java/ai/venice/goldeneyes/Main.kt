@@ -14,6 +14,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -92,6 +93,8 @@ private const val ATTR_VERSION_CODE = 0x0101021b
 private const val TYPE_INT_BOOLEAN = 0x12
 private const val TYPE_INT_DEC = 0x10
 private const val MAX_APK = 2L * 1024 * 1024 * 1024
+private const val BLOCK_V2 = 0x7109871a
+private const val BLOCK_V3 = 0xf05368c0
 
 private val Grey900 = Color(0xFF141414)
 private val Grey800 = Color(0xFF242424)
@@ -536,7 +539,27 @@ class Signer(private val ctx: Context) {
 
 // ---------------------------------------------------------------- original cert
 
-fun originalCert(apk: File): ByteArray? = runCatching {
+/**
+ * Pull the original signer certificate off the apk. v2 block first, then v3, then the
+ * v1 PKCS#7 blob. Any of the three gives the guard something to serve.
+ */
+fun originalCert(apk: File): ByteArray? =
+    signingBlockCert(apk, BLOCK_V2) ?: signingBlockCert(apk, BLOCK_V3) ?: v1Cert(apk)
+
+private fun v1Cert(apk: File): ByteArray? = runCatching {
+    ZipFile(apk).use { z ->
+        val e = z.entries().toList().firstOrNull {
+            val n = it.name
+            n.startsWith("META-INF/") && !n.substring(9).contains('/') &&
+                (n.endsWith(".RSA", true) || n.endsWith(".DSA", true) || n.endsWith(".EC", true))
+        } ?: return@runCatching null
+        val bytes = z.getInputStream(e).use { it.readBytes() }
+        CertificateFactory.getInstance("X.509")
+            .generateCertificates(bytes.inputStream()).firstOrNull()?.encoded
+    }
+}.getOrNull()
+
+private fun signingBlockCert(apk: File, blockId: Int): ByteArray? = runCatching {
     val raf = RandomAccessFile(apk, "r")
     val len = raf.length().toInt()
     val tail = ByteArray(minOf(len, 66_000))
@@ -568,7 +591,7 @@ fun originalCert(apk: File): ByteArray? = runCatching {
     while (p + 12 <= blk.size - 24) {
         val pairLen = ByteBuffer.wrap(blk, p, 8).order(ByteOrder.LITTLE_ENDIAN).long.toInt()
         if (pairLen <= 4) break
-        if (i32(p + 8) == 0x7109871a) {
+        if (i32(p + 8) == blockId) {
             var q = p + 12
             if (i32(q) <= 0) return@runCatching null
             q += 4; q += 4
@@ -849,11 +872,6 @@ const GE_PKG = "$pkg";
 const GE_HEX = "$hex";
 const GE_DELAY = $delay;
 
-if (globalThis.__geTimers) {
-  for (const t of globalThis.__geTimers) { try { clearTimeout(t); clearInterval(t); } catch (e) {} }
-}
-globalThis.__geTimers = [];
-
 function geBytes(h) {
   const n = h.length / 2, a = [];
   for (let i = 0; i < n; i++) {
@@ -868,6 +886,31 @@ function geSame(a, b) {
   if (!a || !b || a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
   return true;
+}
+
+function geReset() {
+  try { Interceptor.detachAll(); } catch (e) {}
+  const t = globalThis.__geTimers || [];
+  for (const x of t) { try { clearTimeout(x); clearInterval(x); } catch (e) {} }
+  globalThis.__geTimers = [];
+}
+
+geReset();
+
+if (!globalThis.__geTimerWrapped) {
+  globalThis.__geTimerWrapped = true;
+  const st = globalThis.setTimeout;
+  const si = globalThis.setInterval;
+  globalThis.setTimeout = function (fn, ms) {
+    const id = st(function () { try { fn(); } catch (e) {} }, ms);
+    globalThis.__geTimers.push(id);
+    return id;
+  };
+  globalThis.setInterval = function (fn, ms) {
+    const id = si(fn, ms);
+    globalThis.__geTimers.push(id);
+    return id;
+  };
 }
 
 function geScrubThreads() {
@@ -894,10 +937,68 @@ function geScrubThreads() {
   } catch (e) {}
 }
 
+function geScrubMaps() {
+  try {
+    const app = Java.use('android.app.ActivityThread').currentApplication();
+    const tmp = app.getCacheDir().getAbsolutePath() + '/.gmaps';
+    const openF = new NativeFunction(Module.getExportByName(null, 'open'), 'int', ['pointer', 'int', 'int']);
+    const readF = new NativeFunction(Module.getExportByName(null, 'read'), 'long', ['int', 'pointer', 'ulong']);
+    const writeF = new NativeFunction(Module.getExportByName(null, 'write'), 'long', ['int', 'pointer', 'ulong']);
+    const closeF = new NativeFunction(Module.getExportByName(null, 'close'), 'int', ['int']);
+
+    const src = openF(Memory.allocUtf8String('/proc/self/maps'), 0, 0);
+    if (src < 0) return;
+    const buf = Memory.alloc(1 << 18);
+    let text = '';
+    while (true) {
+      const n = readF(src, buf, 1 << 18);
+      if (n <= 0) break;
+      text += buf.readUtf8String(n);
+    }
+    closeF(src);
+    const kept = text.split('\n')
+      .filter((l) => l && !/frida|gum-js|libhook/i.test(l))
+      .join('\n') + '\n';
+
+    const dst = openF(Memory.allocUtf8String(tmp), 0x241, 0x1a4);
+    if (dst < 0) return;
+    writeF(dst, Memory.allocUtf8String(kept), kept.length);
+    closeF(dst);
+    globalThis.__geMapsTmp = tmp;
+  } catch (e) {}
+}
+
+function geMapsHook() {
+  try {
+    if (!globalThis.__geMapsTmp) return;
+    const addr = Module.getExportByName(null, 'fopen');
+    const raw = new NativeFunction(addr, 'pointer', ['pointer', 'pointer']);
+    Interceptor.attach(addr, {
+      onEnter(a) {
+        try { this.p = a[0].isNull() ? null : a[0].readUtf8String(); } catch (e) { this.p = null; }
+      },
+      onLeave(ret) {
+        if (globalThis.__geMapsBusy || this.p !== '/proc/self/maps') return;
+        try {
+          globalThis.__geMapsBusy = true;
+          geScrubMaps();
+          if (!globalThis.__geMapsTmp) return;
+          const f = raw(
+            Memory.allocUtf8String(globalThis.__geMapsTmp),
+            Memory.allocUtf8String('r')
+          );
+          if (f && !f.isNull()) ret.replace(f);
+        } catch (e) {} finally { globalThis.__geMapsBusy = false; }
+      }
+    });
+  } catch (e) {}
+}
+
 function geArm() {
-  Interceptor.detachAll();
+  geReset();
   geScrubThreads();
   Java.perform(() => {
+    geScrubMaps();
     let orig, origBytes, origHash, origChars;
     try {
       const Sig = Java.use('android.content.pm.Signature');
@@ -924,6 +1025,10 @@ function geArm() {
       };
     } catch (e) {}
 
+    function geNoDebug(ai) {
+      try { ai.flags.value = ai.flags.value & ~0x2; } catch (e) {}
+    }
+
     function fix(pi) {
       try {
         if (!pi) return;
@@ -936,6 +1041,7 @@ function geArm() {
         const d = SD.${'$'}new(arr, 3, null, arr, 0);
         pi.signingInfo.value = SI.${'$'}new(d);
       } catch (e) {}
+      try { geNoDebug(pi.applicationInfo.value); } catch (e) {}
     }
 
     for (const n of ['android.app.ApplicationPackageManager', 'android.content.pm.PackageManager']) {
@@ -946,16 +1052,33 @@ function geArm() {
           if (p === GE_PKG) fix(r);
           return r;
         };
-        PM.getPackageInfo.overload('java.lang.String', 'int', 'int').implementation = function (p, f, u) {
-          const r = this.getPackageInfo(p, f, u);
-          if (p === GE_PKG) fix(r);
-          return r;
-        };
-        PM.getPackageArchiveInfo.overload('java.lang.String', 'int').implementation = function (p, f) {
-          const r = this.getPackageArchiveInfo(p, f);
-          if (r && r.packageName && r.packageName.value === GE_PKG) fix(r);
-          return r;
-        };
+        try {
+          PM.getPackageInfo.overload('java.lang.String', 'int', 'int').implementation = function (p, f, u) {
+            const r = this.getPackageInfo(p, f, u);
+            if (p === GE_PKG) fix(r);
+            return r;
+          };
+        } catch (e) {}
+        try {
+          PM.getPackageArchiveInfo.overload('java.lang.String', 'int').implementation = function (p, f) {
+            const r = this.getPackageArchiveInfo(p, f);
+            if (r && r.packageName && r.packageName.value === GE_PKG) fix(r);
+            return r;
+          };
+        } catch (e) {}
+        try {
+          PM.getApplicationInfo.overload('java.lang.String', 'int').implementation = function (p, f) {
+            const r = this.getApplicationInfo(p, f);
+            if (p === GE_PKG) geNoDebug(r);
+            return r;
+          };
+        } catch (e) {}
+        try {
+          PM.getInstallerPackageName.overload('java.lang.String').implementation = function (p) {
+            if (p === GE_PKG) return 'com.android.vending';
+            return this.getInstallerPackageName(p);
+          };
+        } catch (e) {}
       } catch (e) {}
     }
 
@@ -977,6 +1100,7 @@ function geArm() {
       };
     } catch (e) {}
 
+    geMapsHook();
     send('[ge] armed after ' + GE_DELAY + 'ms');
   });
 }
@@ -998,6 +1122,32 @@ fun seedPresets(ctx: Context) {
         runCatching {
             ctx.assets.open("presets/$n").use { i -> f.outputStream().use { i.copyTo(it) } }
         }
+    }
+}
+
+// ---------------------------------------------------------------- live helpers
+
+/**
+ * Wrap a script with a fresh guard and push it. The guard detaches the previous
+ * script and cancels every timer it registered, so a push always replaces rather
+ * than stacks. An empty script is a full unload.
+ */
+suspend fun injectScript(ctx: Context, t: Target, script: String, launch: Boolean) {
+    val hex = runCatching { File(ctx.filesDir, "origcert.hex").readText() }.getOrNull()
+    val body = if (hex != null) {
+        val cert = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        guardScript(t.pkg, cert, 0) + "\n" + script
+    } else script
+    val r = Wireless.push(t.pkg, body)
+    Log.d(r)
+    if (launch && r.startsWith("pushed") && !Wireless.running(t.pkg)) {
+        runCatching {
+            val i = ctx.packageManager.getLaunchIntentForPackage(t.pkg)
+            if (i != null) {
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                ctx.startActivity(i)
+            }
+        }.onFailure { Log.d("launch failed: ${it.message}") }
     }
 }
 
@@ -1071,6 +1221,12 @@ fun pipeline(ctx: Context, o: Options) = flow {
         zw.add(CFG_FILE, cfg.toByteArray(), true, 4096)
 
         val origCert = runCatching { originalCert(src) }.getOrNull()
+        if (origCert != null) {
+            runCatching {
+                File(ctx.filesDir, "origcert.hex")
+                    .writeText(origCert.joinToString("") { "%02x".format(it) })
+            }
+        }
         val body = if (o.guard && origCert != null) guardScript(o.target.pkg, origCert, o.delay) + "\n" + o.script
         else o.script
         runCatching { File(ctx.filesDir, "armed.js").writeText(body) }
@@ -1089,7 +1245,7 @@ fun pipeline(ctx: Context, o: Options) = flow {
                 .joinToString("") { "%02x".format(it) }
             Log.d("Original signer cert sha256 $d (kept as the subject name).")
         } else {
-            Log.d("Source had no v2 block, no subject to copy.")
+            Log.d("Source had no signing block and no v1 cert, no subject to copy.")
         }
 
         val signed = File(work, "signed.apk")
@@ -1266,7 +1422,7 @@ private fun Shell() {
                             Spacer(Modifier.width(8.dp))
                             Column {
                                 Text("signature guard", color = Ink, fontSize = 12.sp)
-                                Text("serves the original cert, hides gadget threads", color = Muted, fontSize = 10.sp)
+                                Text("serves the original cert, hides the gadget", color = Muted, fontSize = 10.sp)
                             }
                         }
                         Spacer(Modifier.height(10.dp))
@@ -1292,8 +1448,8 @@ private fun Shell() {
                             Switch(checked = live, onCheckedChange = { live = it })
                             Spacer(Modifier.width(8.dp))
                             Column {
-                                Text("live script file", color = Ink, fontSize = 12.sp)
-                                Text("reloads on save, pushes over wireless adb", color = Muted, fontSize = 10.sp)
+                                Text("live scripts", color = Ink, fontSize = 12.sp)
+                                Text("swap scripts without rebuilding", color = Muted, fontSize = 10.sp)
                             }
                         }
                         if (live) {
@@ -1353,7 +1509,7 @@ private fun Shell() {
                             )
                         }
                         Spacer(Modifier.height(12.dp))
-                        Text("presets", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("scripts", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(6.dp))
                         presetDir(ctx).listFiles()?.sortedBy { it.name }?.forEach { f ->
                             Row(
@@ -1421,37 +1577,49 @@ private fun Shell() {
                             Text("live", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             Text(wst.note, color = if (wst.connected) Gold else Muted, fontSize = 10.sp)
                             Spacer(Modifier.height(6.dp))
+                            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                                presetDir(ctx).listFiles()?.sortedBy { it.name }?.forEach { f ->
+                                    Btn(f.name.removeSuffix(".js")) {
+                                        scope.launch {
+                                            val t = target ?: return@launch
+                                            injectScript(ctx, t, f.readText(), true)
+                                        }
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
                             Row {
-                                Btn("push + run") {
+                                Btn("inject editor") {
                                     scope.launch {
                                         val t = target ?: return@launch
-                                        val f = File(ctx.filesDir, "armed.js")
-                                        val body = if (f.exists()) f.readText() else script
-                                        val r = Wireless.push(t.pkg, body)
-                                        Log.d(r)
-                                        if (r.startsWith("pushed")) {
-                                            runCatching {
-                                                val i = ctx.packageManager.getLaunchIntentForPackage(t.pkg)
-                                                if (i != null) {
-                                                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                    ctx.startActivity(i)
-                                                }
-                                            }.onFailure { Log.d("launch failed: ${it.message}") }
-                                        }
+                                        injectScript(ctx, t, script, true)
                                     }
                                 }
                                 Spacer(Modifier.width(6.dp))
-                                Btn("push again") {
+                                Btn("unload") {
                                     scope.launch {
                                         val t = target ?: return@launch
-                                        val f = File(ctx.filesDir, "armed.js")
-                                        if (f.exists()) Log.d(Wireless.push(t.pkg, f.readText()))
+                                        injectScript(ctx, t, "", false)
+                                    }
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Btn("run") {
+                                    scope.launch {
+                                        val t = target ?: return@launch
+                                        runCatching {
+                                            val i = ctx.packageManager.getLaunchIntentForPackage(t.pkg)
+                                            if (i != null) {
+                                                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                ctx.startActivity(i)
+                                            }
+                                        }.onFailure { Log.d("launch failed: ${it.message}") }
                                     }
                                 }
                             }
                             Text(
-                                "push lands before the launch so the gadget reads it at arm time. " +
-                                    "edit the script and push again to hot reload, no restart.",
+                                "tapping a script injects it and cancels whatever was loaded before, " +
+                                    "the game keeps running. unload clears everything.",
                                 color = Muted, fontSize = 9.sp
                             )
                         }
