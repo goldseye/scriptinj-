@@ -3,6 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android") version "1.9.24"
 }
 
+val geStore = System.getenv("GE_STORE_FILE")
+
 android {
     namespace = "ai.venice.goldeneyes"
     compileSdk = 34
@@ -26,8 +28,21 @@ android {
         resources.excludes += "META-INF/DEPENDENCIES"
         resources.excludes += "META-INF/LICENSE*"
     }
+    signingConfigs {
+        if (geStore != null) {
+            create("ge") {
+                storeFile = file(geStore)
+                storePassword = System.getenv("GE_STORE_PASSWORD")
+                keyAlias = System.getenv("GE_KEY_ALIAS")
+                keyPassword = System.getenv("GE_KEY_PASSWORD")
+            }
+        }
+    }
     buildTypes {
-        release { isMinifyEnabled = false }
+        release {
+            isMinifyEnabled = false
+            if (geStore != null) signingConfig = signingConfigs.getByName("ge")
+        }
     }
     lint { abortOnError = false }
 }
