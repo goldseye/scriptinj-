@@ -307,122 +307,19 @@ object Dex {
         return false
     }
 
-    /**
-     * Try blocks are (startCodeAddress, codeUnitCount) pairs, so every insert shifts each
-     * address at or after it. Rebuild the ranges over the new instruction list. Boundaries
-     * that do not land on an instruction start are snapped back to the nearest one.
-     *
-     * The shift for every index is precomputed into an IntArray so the body needs no
-     * helper named map.
-     */
-    private fun remap(
-        impl: MethodImplementation, all: List<Instruction>, points: IntArray, units: Int
-    ): List<ImmutableTryBlock> {
-        if (impl.tryBlocks.isEmpty()) return emptyList()
-
-        val starts = IntArray(all.size + 1)
-        var cursor = 0
-        for (i in all.indices) {
-            starts[i] = cursor
-            cursor += all[i].codeUnits
+    private fun snap(starts: IntArray, last: Int, addr: Int): Int {
+        var lo = 0
+        var hi = last
+        while (lo < hi) {
+            val mid = (lo + hi + 1) / 2
+            if (starts[mid] <= addr) lo = mid else hi = mid - 1
         }
-        starts[all.size] = cursor
-
-        val shift = IntArray(all.size + 1)
-        var inserted = 0
-        var next = 0
-        for (i in 0..all.size) {
-            while (next < points.size && points[next] == i) {
-                inserted++
-                next++
-            }
-            shift[i] = inserted * units
-        }
-
-        fun snap(addr: Int): Int {
-            var lo = 0
-            var hi = all.size
-            while (lo < hi) {
-                val mid = (lo + hi + 1) / 2
-                if (starts[mid] <= addr) lo = mid else hi = mid - 1
-            }
-            return lo
-        }
-
-        fun moved(addr: Int): Int {
-            val i = snap(addr)
-            return starts[i] + shift[i]
-        }
-
-        val rebuilt = ArrayList<ImmutableTryBlock>(impl.tryBlocks.size)
-        for (block in impl.tryBlocks) {
-            val s = moved(block.startCodeAddress)
-            val e = moved(block.startCodeAddress + block.codeUnitCount)
-            if (e <= s) continue
-            val handlers = ArrayList<ImmutableExceptionHandler>(block.exceptionHandlers.size)
-            for (h in block.exceptionHandlers) {
-                handlers.add(ImmutableExceptionHandler(h.exceptionType, moved(h.handlerCodeAddress)))
-            }
-            rebuilt.add(ImmutableTryBlock(s, e - s, handlers))
-        }
-        return rebuilt
+        return lo
     }
 
-    /**
-     * Build the replacement body for one method, or null when the frame is too large to
-     * take another register. The scratch register is v0 above 255 registers, because both
-     * const-string forms only carry an 8-bit register field and v0 is a local rather than
-     * a parameter at that size for every method we target.
-     */
-    private fun bodyFor(impl: MethodImplementation, lib: String, late: Boolean): ImmutableMethodImplementation? {
-        val reg = impl.registerCount
-        if (reg >= 0xFFFF) return null
-
-        val grow = if (reg > 255) 0 else 1
-        val slot = if (reg > 255) 0 else reg
-        val ref = ImmutableMethodReference(
-            "Ljava/lang/System;", "loadLibrary", listOf("Ljava/lang/String;"), "V"
-        )
-        val loadIns = ArrayList<Instruction>(2)
-        loadIns.add(ImmutableInstruction21c(Opcode.CONST_STRING, slot, ImmutableStringReference(lib)))
-        if (slot > 15) loadIns.add(ImmutableInstruction3rc(Opcode.INVOKE_STATIC_RANGE, slot, 1, ref))
-        else loadIns.add(ImmutableInstruction35c(Opcode.INVOKE_STATIC, 1, slot, 0, 0, 0, 0, ref))
-
-        var units = 0
-        for (ins in loadIns) units += ins.codeUnits
-
-        val all = impl.instructions.toList()
-        val points: IntArray
-        if (late) {
-            val list = ArrayList<Int>()
-            for (i in all.indices) {
-                if (all[i].opcode == Opcode.RETURN_VOID) list.add(i)
-            }
-            if (list.isEmpty()) {
-                points = intArrayOf(0)
-            } else {
-                points = IntArray(list.size)
-                for (i in list.indices) points[i] = list[i]
-            }
-        } else {
-            points = intArrayOf(0)
-        }
-
-        val body = ArrayList<Instruction>(all.size + points.size * 2)
-        var next = 0
-        for (i in all.indices) {
-            while (next < points.size && points[next] == i) {
-                body.addAll(loadIns)
-                next++
-            }
-            body.add(all[i])
-        }
-        while (next < points.size) {
-            body.addAll(loadIns)
-            next++
-        }
-
-        return ImmutableMethodImplementation(reg + grow, body, remap(impl, all, points, units), null)
+    private fun move(starts: IntArray, shift: IntArray, last: Int, addr: Int): Int {
+        val i = snap(starts, last, addr)
+        return starts[i] + shift[i]
     }
 
     fun injectLoad(bytes: ByteArray, lib: String, late: Boolean): Pair<ByteArray, Int> {
@@ -431,54 +328,140 @@ object Dex {
         val dst = File.createTempFile("gexout", ".dex")
         var hits = 0
         try {
-            val dex = load(src)
+            val dex: DexFile = load(src)
             val supers = HashMap<String, String>()
             for (c in dex.classes) {
-                val sc = c.superclass
+                val sc: String? = c.superclass
                 if (sc != null) supers[c.type] = sc
             }
 
-            val classes = ArrayList<ImmutableClassDef>()
+            val pool = DexPool(Opcodes.forApi(34))
             for (c in dex.classes) {
-                val activity = c.type.endsWith("Activity;") || descends(c.type, supers, ACTIVITY_BASES)
-                val application = c.type.endsWith("Application;") || descends(c.type, supers, APPLICATION_BASES)
-                val ms = ArrayList<Method>()
-
-                if (!activity && !application) {
-                    ms.addAll(c.methods)
-                } else {
-                    for (m in c.methods) {
-                        val impl = m.implementation
-                        if (impl == null || already(m, lib)) { ms.add(m); continue }
-                        val wanted: Boolean
-                        if (activity) {
-                            wanted = m.name == "onCreate" || m.name == "onStart" || m.name == "onResume"
-                        } else {
-                            wanted = m.name == "onCreate" || m.name == "attachBaseContext" || m.name == "<clinit>"
-                        }
-                        if (!wanted) { ms.add(m); continue }
-                        val built = bodyFor(impl, lib, late)
-                        if (built == null) { ms.add(m); continue }
-                        ms.add(
-                            ImmutableMethod(
-                                m.definingClass, m.name, m.parameters, m.returnType,
-                                m.accessFlags, m.annotations, built
-                            )
-                        )
-                        hits++
-                    }
+                val act: Boolean = c.type.endsWith("Activity;") || descends(c.type, supers, ACTIVITY_BASES)
+                val app: Boolean = c.type.endsWith("Application;") || descends(c.type, supers, APPLICATION_BASES)
+                if (!act && !app) {
+                    pool.internClass(c)
+                    continue
                 }
 
-                classes.add(
-                    ImmutableClassDef(
-                        c.type, c.accessFlags, c.superclass, c.interfaces, c.sourceFile,
-                        c.annotations, c.fields, ms
+                val methods = ArrayList<Method>()
+                for (m in c.methods) {
+                    val impl: MethodImplementation? = m.implementation
+                    if (impl == null || already(m, lib)) {
+                        methods.add(m)
+                        continue
+                    }
+                    val wanted: Boolean
+                    if (act) wanted = m.name == "onCreate" || m.name == "onStart" || m.name == "onResume"
+                    else wanted = m.name == "onCreate" || m.name == "attachBaseContext" || m.name == "<clinit>"
+                    if (!wanted) {
+                        methods.add(m)
+                        continue
+                    }
+
+                    val reg: Int = impl.registerCount
+                    if (reg >= 0xFFFF) {
+                        methods.add(m)
+                        continue
+                    }
+                    val grow: Int = if (reg > 255) 0 else 1
+                    val slot: Int = if (reg > 255) 0 else reg
+
+                    val ref = ImmutableMethodReference(
+                        "Ljava/lang/System;", "loadLibrary",
+                        listOf("Ljava/lang/String;"), "V"
                     )
+                    val injected = ArrayList<Instruction>(2)
+                    injected.add(
+                        ImmutableInstruction21c(Opcode.CONST_STRING, slot, ImmutableStringReference(lib))
+                    )
+                    if (slot > 15) {
+                        injected.add(ImmutableInstruction3rc(Opcode.INVOKE_STATIC_RANGE, slot, 1, ref))
+                    } else {
+                        injected.add(
+                            ImmutableInstruction35c(Opcode.INVOKE_STATIC, 1, slot, 0, 0, 0, 0, ref)
+                        )
+                    }
+                    var units: Int = 0
+                    for (ins in injected) units += ins.codeUnits
+
+                    val original: List<Instruction> = impl.instructions.toList()
+
+                    val points = ArrayList<Int>()
+                    if (late) {
+                        for (i in original.indices) {
+                            if (original[i].opcode == Opcode.RETURN_VOID) points.add(i)
+                        }
+                    }
+                    if (points.isEmpty()) points.add(0)
+
+                    val body = ArrayList<Instruction>(original.size + points.size * 2)
+                    var p = 0
+                    for (i in original.indices) {
+                        while (p < points.size && points[p] == i) {
+                            body.addAll(injected)
+                            p++
+                        }
+                        body.add(original[i])
+                    }
+                    while (p < points.size) {
+                        body.addAll(injected)
+                        p++
+                    }
+
+                    val blocks = ArrayList<ImmutableTryBlock>()
+                    if (impl.tryBlocks.isNotEmpty()) {
+                        val last: Int = original.size
+                        val starts = IntArray(last + 1)
+                        var cursor = 0
+                        for (i in original.indices) {
+                            starts[i] = cursor
+                            cursor += original[i].codeUnits
+                        }
+                        starts[last] = cursor
+
+                        val shift = IntArray(last + 1)
+                        var count = 0
+                        var k = 0
+                        for (i in 0..last) {
+                            while (k < points.size && points[k] == i) {
+                                count++
+                                k++
+                            }
+                            shift[i] = count * units
+                        }
+
+                        for (block in impl.tryBlocks) {
+                            val s: Int = move(starts, shift, last, block.startCodeAddress)
+                            val e: Int = move(starts, shift, last, block.startCodeAddress + block.codeUnitCount)
+                            if (e <= s) continue
+                            val handlers = ArrayList<ImmutableExceptionHandler>()
+                            for (h in block.exceptionHandlers) {
+                                val at: Int = move(starts, shift, last, h.handlerCodeAddress)
+                                handlers.add(ImmutableExceptionHandler(h.exceptionType, at))
+                            }
+                            blocks.add(ImmutableTryBlock(s, e - s, handlers))
+                        }
+                    }
+
+                    val built: ImmutableMethodImplementation =
+                        ImmutableMethodImplementation(reg + grow, body, blocks, null)
+                    val entry: ImmutableMethod = ImmutableMethod(
+                        m.definingClass, m.name, m.parameters, m.returnType,
+                        m.accessFlags, m.annotations, built
+                    )
+                    methods.add(entry)
+                    hits++
+                }
+
+                val rebuilt: ImmutableClassDef = ImmutableClassDef(
+                    c.type, c.accessFlags, c.superclass, c.interfaces, c.sourceFile,
+                    c.annotations, c.fields, methods
                 )
+                pool.internClass(rebuilt)
             }
+
             if (hits == 0) return Pair(bytes, 0)
-            val pool = DexPool(Opcodes.forApi(34))
-            for (c in classes) pool.internClass(c)
             pool.writeTo(FileDataStore(dst))
             return Pair(dst.readBytes(), hits)
         } finally {
@@ -656,12 +639,6 @@ private fun v1Cert(apk: File): ByteArray? = runCatching {
     }
 }.getOrNull()
 
-/**
- * Locate the signing block, walk to the requested id pair, then step through
- * value / signer / signed data / digests / certificates and return the first
- * certificate. Every offset is an Int; only the block size is a Long, and it is
- * narrowed right where it is used.
- */
 private fun signingBlockCert(apk: File, blockId: Int): ByteArray? = runCatching {
     val raf = RandomAccessFile(apk, "r")
     try {
@@ -692,7 +669,6 @@ private fun signingBlockCert(apk: File, blockId: Int): ByteArray? = runCatching 
             val pairLen: Int = ByteBuffer.wrap(blk, p, 8).order(ByteOrder.LITTLE_ENDIAN).long.toInt()
             if (pairLen <= 4) break
             if (i32(p + 8) == blockId) {
-                // value = len(signers) len(signer) len(signed data) digests certs signatures pubkey
                 var q = p + 12
                 val signersLen: Int = i32(q); if (signersLen <= 0) return@runCatching null
                 q += 4
@@ -716,7 +692,6 @@ private fun signingBlockCert(apk: File, blockId: Int): ByteArray? = runCatching 
     }
 }.getOrNull()
 
-/** True end of central directory: the record must be the last 22 + commentLen bytes. */
 private fun eocdOf(tail: ByteArray): Int? {
     for (i in tail.size - 22 downTo 0) {
         if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4B.toByte() &&
@@ -1277,11 +1252,6 @@ fun seedPresets(ctx: Context) {
 
 // ---------------------------------------------------------------- live helpers
 
-/**
- * Wrap a script with a fresh guard and push it. The guard detaches the previous
- * script and cancels every timer it registered, so a push always replaces rather
- * than stacks. An empty script is a full unload.
- */
 suspend fun injectScript(ctx: Context, t: Target, script: String, launch: Boolean) {
     val hex = runCatching { File(ctx.filesDir, "origcert.hex").readText() }.getOrNull()
     val cert = hex?.let {
@@ -1322,8 +1292,6 @@ fun pipeline(ctx: Context, o: Options) = flow {
         val (manOut, notes) = Axml.patch(man)
         notes.forEach { Log.d(it) }
 
-        // everything the writer needs is gathered before the file is opened, so a
-        // failure here cannot leave a half written apk behind
         val gadget = withContext(Dispatchers.IO) {
             runCatching { ctx.assets.open("unityext.so").use { it.readBytes() } }.getOrNull()
         } ?: error("unityext.so is missing from the build, the workflow must fetch it")
@@ -1378,13 +1346,11 @@ fun pipeline(ctx: Context, o: Options) = flow {
                     Log.d("$name could not be patched: ${res.exceptionOrNull()?.message}")
                     continue
                 }
-                val pair = res.getOrThrow()
-                val outDex = pair.first
-                val hits = pair.second
-                if (hits > 0) {
-                    zw.add(name, outDex, false)
+                val built = res.getOrThrow()
+                if (built.second > 0) {
+                    zw.add(name, built.first, false)
                     injected = true
-                    Log.d("Loader placed at the ${if (o.delay > 0) "exit" else "start"} of $hits method(s) in $name.")
+                    Log.d("Loader placed at the ${if (o.delay > 0) "exit" else "start"} of ${built.second} method(s) in $name.")
                     break
                 }
             }
