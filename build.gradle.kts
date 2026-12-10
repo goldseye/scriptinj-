@@ -59,6 +59,6 @@ dependencies {
     implementation("org.smali:dexlib2:2.5.2") { exclude(group = "com.google.guava") }
     implementation("com.google.guava:guava:33.2.1-android")
     implementation("com.android.tools.build:apksig:8.1.0")
-    implementation("dev.mobile:dadb:1.2.10")
+    implementation("dev.mobile:dadb:1.2.+")
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
 }
