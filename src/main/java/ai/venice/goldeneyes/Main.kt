@@ -47,6 +47,7 @@ import org.jf.dexlib2.iface.instruction.ReferenceInstruction
 import org.jf.dexlib2.iface.reference.StringReference
 import org.jf.dexlib2.immutable.ImmutableClassDef
 import org.jf.dexlib2.immutable.ImmutableExceptionHandler
+import org.jf.dexlib2.immutable.ImmutableMethod
 import org.jf.dexlib2.immutable.ImmutableMethodImplementation
 import org.jf.dexlib2.immutable.ImmutableTryBlock
 import org.jf.dexlib2.immutable.instruction.ImmutableInstruction21c
@@ -294,6 +295,18 @@ object Dex {
         return false
     }
 
+    private fun descends(type: String, supers: Map<String, String>, targets: Set<String>): Boolean {
+        var t: String? = type
+        var n = 0
+        val seen = HashSet<String>()
+        while (t != null && n < 64 && seen.add(t)) {
+            if (targets.contains(t)) return true
+            t = supers[t]
+            n++
+        }
+        return false
+    }
+
     /**
      * Try blocks are (startCodeAddress, codeUnitCount) pairs, so every insert shifts each
      * address at or after it. Rebuild the ranges over the new instruction list. Boundaries
@@ -356,106 +369,121 @@ object Dex {
     }
 
     /**
-     * late = false: load the gadget before the original body runs.
-     * late = true: load it before every exit, after the app's own code has run.
-     *
-     * Classes are matched by name suffix or by walking the in-dex superclass chain against
-     * the framework bases, so obfuscated names and plain names like Game still get hit.
-     * The scratch register is v0 when the method has more than 255 registers, because both
-     * const-string forms only carry an 8-bit register field and v0 is a local (not a
-     * parameter) at that point for every method we target.
+     * Build the replacement body for one method, or null when the frame is too large to
+     * take another register. The scratch register is v0 above 255 registers, because both
+     * const-string forms only carry an 8-bit register field and v0 is a local rather than
+     * a parameter at that size for every method we target.
      */
+    private fun bodyFor(impl: MethodImplementation, lib: String, late: Boolean): ImmutableMethodImplementation? {
+        val reg = impl.registerCount
+        if (reg >= 0xFFFF) return null
+
+        val grow = if (reg > 255) 0 else 1
+        val slot = if (reg > 255) 0 else reg
+        val ref = ImmutableMethodReference(
+            "Ljava/lang/System;", "loadLibrary", listOf("Ljava/lang/String;"), "V"
+        )
+        val loadIns = ArrayList<Instruction>(2)
+        loadIns.add(ImmutableInstruction21c(Opcode.CONST_STRING, slot, ImmutableStringReference(lib)))
+        if (slot > 15) loadIns.add(ImmutableInstruction3rc(Opcode.INVOKE_STATIC_RANGE, slot, 1, ref))
+        else loadIns.add(ImmutableInstruction35c(Opcode.INVOKE_STATIC, 1, slot, 0, 0, 0, 0, ref))
+
+        var units = 0
+        for (ins in loadIns) units += ins.codeUnits
+
+        val all = impl.instructions.toList()
+        val points: IntArray
+        if (late) {
+            val list = ArrayList<Int>()
+            for (i in all.indices) {
+                if (all[i].opcode == Opcode.RETURN_VOID) list.add(i)
+            }
+            if (list.isEmpty()) {
+                points = intArrayOf(0)
+            } else {
+                points = IntArray(list.size)
+                for (i in list.indices) points[i] = list[i]
+            }
+        } else {
+            points = intArrayOf(0)
+        }
+
+        val body = ArrayList<Instruction>(all.size + points.size * 2)
+        var next = 0
+        for (i in all.indices) {
+            while (next < points.size && points[next] == i) {
+                body.addAll(loadIns)
+                next++
+            }
+            body.add(all[i])
+        }
+        while (next < points.size) {
+            body.addAll(loadIns)
+            next++
+        }
+
+        return ImmutableMethodImplementation(reg + grow, body, remap(impl, all, points, units), null)
+    }
+
     fun injectLoad(bytes: ByteArray, lib: String, late: Boolean): Pair<ByteArray, Int> {
-        val f = File.createTempFile("gex", ".dex")
-        f.writeBytes(bytes)
-        val o = File.createTempFile("gexout", ".dex")
+        val src = File.createTempFile("gex", ".dex")
+        src.writeBytes(bytes)
+        val dst = File.createTempFile("gexout", ".dex")
         var hits = 0
         try {
-            val dex = load(f)
+            val dex = load(src)
             val supers = HashMap<String, String>()
-            for (c in dex.classes) c.superclass?.let { supers[c.type] = it }
-            fun descends(type: String, targets: Set<String>): Boolean {
-                var t: String? = type
-                var n = 0
-                val seen = HashSet<String>()
-                while (t != null && n++ < 64 && seen.add(t)) {
-                    if (targets.contains(t)) return true
-                    t = supers[t]
-                }
-                return false
+            for (c in dex.classes) {
+                val sc = c.superclass
+                if (sc != null) supers[c.type] = sc
             }
 
             val classes = ArrayList<ImmutableClassDef>()
             for (c in dex.classes) {
-                val activity = c.type.endsWith("Activity;") || descends(c.type, ACTIVITY_BASES)
-                val application = c.type.endsWith("Application;") || descends(c.type, APPLICATION_BASES)
-                if (!activity && !application) {
-                    classes += ImmutableClassDef(
-                        c.type, c.accessFlags, c.superclass, c.interfaces, c.sourceFile,
-                        c.annotations, c.fields, c.methods.toList()
-                    )
-                    continue
-                }
+                val activity = c.type.endsWith("Activity;") || descends(c.type, supers, ACTIVITY_BASES)
+                val application = c.type.endsWith("Application;") || descends(c.type, supers, APPLICATION_BASES)
                 val ms = ArrayList<Method>()
-                for (m in c.methods) {
-                    val impl = m.implementation
-                    val wanted = when {
-                        activity -> m.name == "onCreate" || m.name == "onStart" || m.name == "onResume"
-                        else -> m.name == "onCreate" || m.name == "attachBaseContext" || m.name == "<clinit>"
-                    }
-                    if (impl == null || !wanted || already(m, lib)) { ms += m; continue }
-                    val reg = impl.registerCount
-                    if (reg >= 0xFFFF) { ms += m; continue }
 
-                    val grow = if (reg > 255) 0 else 1
-                    val target = if (reg > 255) 0 else reg
-                    val ref = ImmutableMethodReference(
-                        "Ljava/lang/System;", "loadLibrary", listOf("Ljava/lang/String;"), "V"
-                    )
-                    val loadIns = ArrayList<Instruction>(2)
-                    loadIns += ImmutableInstruction21c(
-                        Opcode.CONST_STRING, target, ImmutableStringReference(lib)
-                    )
-                    loadIns += if (target > 15)
-                        ImmutableInstruction3rc(Opcode.INVOKE_STATIC_RANGE, target, 1, ref)
-                    else
-                        ImmutableInstruction35c(Opcode.INVOKE_STATIC, 1, target, 0, 0, 0, 0, ref)
-                    val units = loadIns.sumOf { it.codeUnits }
-
-                    val all = impl.instructions.toList()
-                    val points = if (late) {
-                        val r = all.indices.filter { all[it].opcode == Opcode.RETURN_VOID }
-                        if (r.isEmpty()) intArrayOf(0) else r.toIntArray()
-                    } else intArrayOf(0)
-
-                    val body = ArrayList<Instruction>(all.size + points.size * 2)
-                    var next = 0
-                    for (i in all.indices) {
-                        while (next < points.size && points[next] == i) { body += loadIns; next++ }
-                        body += all[i]
-                    }
-                    while (next < points.size) { body += loadIns; next++ }
-
-                    ms += object : Method by m {
-                        override fun getImplementation() = ImmutableMethodImplementation(
-                            reg + grow, body, remap(impl, all, points, units), null
+                if (!activity && !application) {
+                    ms.addAll(c.methods)
+                } else {
+                    for (m in c.methods) {
+                        val impl = m.implementation
+                        if (impl == null || already(m, lib)) { ms.add(m); continue }
+                        val wanted: Boolean
+                        if (activity) {
+                            wanted = m.name == "onCreate" || m.name == "onStart" || m.name == "onResume"
+                        } else {
+                            wanted = m.name == "onCreate" || m.name == "attachBaseContext" || m.name == "<clinit>"
+                        }
+                        if (!wanted) { ms.add(m); continue }
+                        val built = bodyFor(impl, lib, late)
+                        if (built == null) { ms.add(m); continue }
+                        ms.add(
+                            ImmutableMethod(
+                                m.definingClass, m.name, m.parameters, m.returnType,
+                                m.accessFlags, m.annotations, built
+                            )
                         )
+                        hits++
                     }
-                    hits++
                 }
-                classes += ImmutableClassDef(
-                    c.type, c.accessFlags, c.superclass, c.interfaces, c.sourceFile,
-                    c.annotations, c.fields, ms
+
+                classes.add(
+                    ImmutableClassDef(
+                        c.type, c.accessFlags, c.superclass, c.interfaces, c.sourceFile,
+                        c.annotations, c.fields, ms
+                    )
                 )
             }
-            if (hits == 0) return bytes to 0
+            if (hits == 0) return Pair(bytes, 0)
             val pool = DexPool(Opcodes.forApi(34))
-            classes.forEach { pool.internClass(it) }
-            pool.writeTo(FileDataStore(o))
-            return o.readBytes() to hits
+            for (c in classes) pool.internClass(c)
+            pool.writeTo(FileDataStore(dst))
+            return Pair(dst.readBytes(), hits)
         } finally {
-            f.delete()
-            o.delete()
+            src.delete()
+            dst.delete()
         }
     }
 }
@@ -1350,7 +1378,9 @@ fun pipeline(ctx: Context, o: Options) = flow {
                     Log.d("$name could not be patched: ${res.exceptionOrNull()?.message}")
                     continue
                 }
-                val (outDex, hits) = res.getOrThrow()
+                val pair = res.getOrThrow()
+                val outDex = pair.first
+                val hits = pair.second
                 if (hits > 0) {
                     zw.add(name, outDex, false)
                     injected = true
