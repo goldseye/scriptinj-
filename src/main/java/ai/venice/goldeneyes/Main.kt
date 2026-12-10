@@ -50,7 +50,6 @@ import org.jf.dexlib2.immutable.ImmutableExceptionHandler
 import org.jf.dexlib2.immutable.ImmutableMethodImplementation
 import org.jf.dexlib2.immutable.ImmutableTryBlock
 import org.jf.dexlib2.immutable.instruction.ImmutableInstruction21c
-import org.jf.dexlib2.immutable.instruction.ImmutableInstruction31c
 import org.jf.dexlib2.immutable.instruction.ImmutableInstruction35c
 import org.jf.dexlib2.immutable.instruction.ImmutableInstruction3rc
 import org.jf.dexlib2.immutable.reference.ImmutableMethodReference
@@ -80,7 +79,6 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.zip.CRC32
 import java.util.zip.Deflater
-import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
@@ -95,6 +93,24 @@ private const val TYPE_INT_DEC = 0x10
 private const val MAX_APK = 2L * 1024 * 1024 * 1024
 private const val BLOCK_V2 = 0x7109871a
 private const val BLOCK_V3 = 0xf05368c0
+private const val PLAY = "com.android.vending"
+
+private const val ARM_EARLY = 0
+private const val ARM_NORMAL = 15_000
+private const val ARM_LATE = 60_000
+
+private val ACTIVITY_BASES = setOf(
+    "Landroid/app/Activity;",
+    "Landroid/app/ListActivity;",
+    "Landroid/app/ExpandableListActivity;",
+    "Landroid/app/NativeActivity;",
+    "Landroidx/activity/ComponentActivity;",
+    "Landroidx/fragment/app/FragmentActivity;",
+    "Landroidx/appcompat/app/AppCompatActivity;",
+    "Lcom/unity3d/player/UnityPlayerActivity;"
+)
+
+private val APPLICATION_BASES = setOf("Landroid/app/Application;")
 
 private val Grey900 = Color(0xFF141414)
 private val Grey800 = Color(0xFF242424)
@@ -210,7 +226,7 @@ object Axml {
                 val el = strings.getOrNull(i32(out, i + 20)) ?: ""
                 if (el == "application") sawApplication = true
                 val astart = i16(out, i + 24).let { if (it < 0) 20 else it }
-                val asize = i16(out, i + 26).let { if (it <= 0) 20 else it }
+                val asize = i16(out, i + 26).let { if (it < 20) 20 else it }
                 val acount = i16(out, i + 28).let { if (it < 0) 0 else it }
                 var j = i + 16 + astart
                 for (k in 0 until acount) {
@@ -279,23 +295,36 @@ object Dex {
     }
 
     /**
-     * Try blocks are stored as (startCodeAddress, codeUnitCount), so anything inserted
-     * shifts every address at or after the insert point. Rebuild the ranges on top of
-     * the new instruction list instead of dropping them.
+     * Try blocks are (startCodeAddress, codeUnitCount) pairs, so every insert shifts each
+     * address at or after it. Rebuild the ranges over the new instruction list. Boundaries
+     * that do not land on an instruction start are snapped back to the nearest one, and the
+     * shift at an index counts every insert point at or before it.
      */
     private fun remap(
-        impl: MethodImplementation, all: List<Instruction>, at: Int, units: Int
+        impl: MethodImplementation, all: List<Instruction>, points: IntArray, units: Int
     ): List<ImmutableTryBlock> {
         if (impl.tryBlocks.none()) return emptyList()
         val starts = IntArray(all.size + 1)
         var a = 0
         for (i in all.indices) { starts[i] = a; a += all[i].codeUnits }
         starts[all.size] = a
-        val byAddr = HashMap<Int, Int>(starts.size * 2)
-        for (i in starts.indices) byAddr[starts[i]] = i
+        fun at(old: Int): Int {
+            var lo = 0
+            var hi = all.size
+            while (lo < hi) {
+                val mid = (lo + hi + 1) ushr 1
+                if (starts[mid] <= old) lo = mid else hi = mid - 1
+            }
+            return lo
+        }
+        fun shift(i: Int): Int {
+            var n = 0
+            for (p in points) { if (p <= i) n++ else break }
+            return n * units
+        }
         fun map(old: Int): Int {
-            val i = byAddr[old] ?: return old
-            return if (i >= at) starts[i] + units else starts[i]
+            val i = at(old)
+            return starts[i] + shift(i)
         }
         val out = ArrayList<ImmutableTryBlock>(impl.tryBlocks.size)
         for (tb in impl.tryBlocks) {
@@ -313,8 +342,14 @@ object Dex {
     }
 
     /**
-     * late = false: load the gadget before the original body of <clinit>/onCreate/onResume.
-     * late = true: load it at the very end of onResume, after the app's own code has run.
+     * late = false: load the gadget before the original body runs.
+     * late = true: load it before every exit, after the app's own code has run.
+     *
+     * Classes are matched by name suffix or by walking the in-dex superclass chain against
+     * the framework bases, so obfuscated names and plain names like Game still get hit.
+     * The scratch register is v0 when the method has more than 255 registers, because both
+     * const-string forms only carry an 8-bit register field and v0 is a local (not a
+     * parameter) at that point for every method we target.
      */
     fun injectLoad(bytes: ByteArray, lib: String, late: Boolean): Pair<ByteArray, Int> {
         val f = File.createTempFile("gex", ".dex")
@@ -323,53 +358,73 @@ object Dex {
         var hits = 0
         try {
             val dex = load(f)
+            val supers = HashMap<String, String>()
+            for (c in dex.classes) c.superclass?.let { supers[c.type] = it }
+            fun descends(type: String, targets: Set<String>): Boolean {
+                var t: String? = type
+                var n = 0
+                val seen = HashSet<String>()
+                while (t != null && n++ < 64 && seen.add(t)) {
+                    if (targets.contains(t)) return true
+                    t = supers[t]
+                }
+                return false
+            }
+
             val classes = ArrayList<ImmutableClassDef>()
             for (c in dex.classes) {
-                val activity = c.type.endsWith("Activity;")
-                val application = c.type.endsWith("Application;")
+                val activity = c.type.endsWith("Activity;") || descends(c.type, ACTIVITY_BASES)
+                val application = c.type.endsWith("Application;") || descends(c.type, APPLICATION_BASES)
+                if (!activity && !application) {
+                    classes += ImmutableClassDef(
+                        c.type, c.accessFlags, c.superclass, c.interfaces, c.sourceFile,
+                        c.annotations, c.fields, c.methods.toList()
+                    )
+                    continue
+                }
                 val ms = ArrayList<Method>()
                 for (m in c.methods) {
                     val impl = m.implementation
-                    val want = impl != null && !already(m, lib) && (
-                        if (late) activity && m.name == "onResume"
-                        else (activity && (m.name == "onResume" || m.name == "onCreate")) ||
-                            (application && m.name == "<clinit>")
-                        )
-                    if (!want) { ms += m; continue }
-                    val reg = impl!!.registerCount
+                    val wanted = when {
+                        activity -> m.name == "onCreate" || m.name == "onStart" || m.name == "onResume"
+                        else -> m.name == "onCreate" || m.name == "attachBaseContext" || m.name == "<clinit>"
+                    }
+                    if (impl == null || !wanted || already(m, lib)) { ms += m; continue }
+                    val reg = impl.registerCount
                     if (reg >= 0xFFFF) { ms += m; continue }
 
+                    val grow = if (reg > 255) 0 else 1
+                    val target = if (reg > 255) 0 else reg
                     val ref = ImmutableMethodReference(
                         "Ljava/lang/System;", "loadLibrary", listOf("Ljava/lang/String;"), "V"
                     )
                     val loadIns = ArrayList<Instruction>(2)
-                    loadIns += if (reg > 255)
-                        ImmutableInstruction31c(Opcode.CONST_STRING_JUMBO, reg, ImmutableStringReference(lib))
+                    loadIns += ImmutableInstruction21c(
+                        Opcode.CONST_STRING, target, ImmutableStringReference(lib)
+                    )
+                    loadIns += if (target > 15)
+                        ImmutableInstruction3rc(Opcode.INVOKE_STATIC_RANGE, target, 1, ref)
                     else
-                        ImmutableInstruction21c(Opcode.CONST_STRING, reg, ImmutableStringReference(lib))
-                    loadIns += if (reg > 15)
-                        ImmutableInstruction3rc(Opcode.INVOKE_STATIC_RANGE, reg, 1, ref)
-                    else
-                        ImmutableInstruction35c(Opcode.INVOKE_STATIC, 1, reg, 0, 0, 0, 0, ref)
+                        ImmutableInstruction35c(Opcode.INVOKE_STATIC, 1, target, 0, 0, 0, 0, ref)
                     val units = loadIns.sumOf { it.codeUnits }
 
                     val all = impl.instructions.toList()
-                    val at: Int
-                    val body = ArrayList<Instruction>(all.size + 2)
-                    if (late) {
-                        val idx = all.indexOfLast { it.opcode == Opcode.RETURN_VOID }
-                        at = if (idx < 0) all.size else idx
-                        body += all.subList(0, at)
-                        body += loadIns
-                        body += all.subList(at, all.size)
-                    } else {
-                        at = 0
-                        body += loadIns
-                        body += all
+                    val points = if (late) {
+                        val r = all.indices.filter { all[it].opcode == Opcode.RETURN_VOID }
+                        if (r.isEmpty()) intArrayOf(0) else r.toIntArray()
+                    } else intArrayOf(0)
+
+                    val body = ArrayList<Instruction>(all.size + points.size * 2)
+                    var next = 0
+                    for (i in all.indices) {
+                        while (next < points.size && points[next] == i) { body += loadIns; next++ }
+                        body += all[i]
                     }
+                    while (next < points.size) { body += loadIns; next++ }
+
                     ms += object : Method by m {
                         override fun getImplementation() = ImmutableMethodImplementation(
-                            reg + 1, body, remap(impl, all, at, units), impl.debugItems
+                            reg + grow, body, remap(impl, all, points, units), null
                         )
                     }
                     hits++
@@ -567,60 +622,70 @@ private fun v1Cert(apk: File): ByteArray? = runCatching {
  */
 private fun signingBlockCert(apk: File, blockId: Int): ByteArray? = runCatching {
     val raf = RandomAccessFile(apk, "r")
-    val len: Int = raf.length().toInt()
-    val tailSize: Int = minOf(len, 66_000)
-    val tail = ByteArray(tailSize)
-    raf.seek((len - tailSize).toLong())
-    raf.readFully(tail)
-    var eocd = -1
-    for (i in tailSize - 22 downTo 0) {
+    try {
+        val len: Int = raf.length().toInt()
+        val tailSize: Int = minOf(len, 66_000)
+        val tail = ByteArray(tailSize)
+        raf.seek((len - tailSize).toLong())
+        raf.readFully(tail)
+        val eocd = eocdOf(tail) ?: return@runCatching null
+        val cdOff: Int = ByteBuffer.wrap(tail, eocd + 16, 4).order(ByteOrder.LITTLE_ENDIAN).int
+        if (cdOff < 24 || cdOff > len) return@runCatching null
+        val foot = ByteArray(24)
+        raf.seek((cdOff - 24).toLong())
+        raf.readFully(foot)
+        if (String(foot, 8, 16, Charsets.US_ASCII) != "APK Sig Block 42") return@runCatching null
+        val size: Long = ByteBuffer.wrap(foot, 0, 8).order(ByteOrder.LITTLE_ENDIAN).long
+        val start: Int = cdOff - 8 - size.toInt()
+        if (start < 0 || cdOff - start > len) return@runCatching null
+        val blk = ByteArray(cdOff - start)
+        raf.seek(start.toLong())
+        raf.readFully(blk)
+
+        fun i32(o: Int): Int =
+            if (o >= 0 && o + 4 <= blk.size) ByteBuffer.wrap(blk, o, 4).order(ByteOrder.LITTLE_ENDIAN).int else -1
+
+        var p = 8
+        while (p + 12 <= blk.size - 24) {
+            val pairLen: Int = ByteBuffer.wrap(blk, p, 8).order(ByteOrder.LITTLE_ENDIAN).long.toInt()
+            if (pairLen <= 4) break
+            if (i32(p + 8) == blockId) {
+                // value = len(signers) len(signer) len(signed data) digests certs signatures pubkey
+                var q = p + 12
+                val signersLen: Int = i32(q); if (signersLen <= 0) return@runCatching null
+                q += 4
+                val signerLen: Int = i32(q); if (signerLen <= 0) return@runCatching null
+                q += 4
+                val signedLen: Int = i32(q); if (signedLen <= 0) return@runCatching null
+                q += 4
+                val digestsLen: Int = i32(q); if (digestsLen < 0) return@runCatching null
+                q += 4 + digestsLen
+                val certsLen: Int = i32(q); if (certsLen <= 0) return@runCatching null
+                q += 4
+                val certLen: Int = i32(q); if (certLen <= 0) return@runCatching null
+                q += 4
+                if (q + certLen > blk.size) return@runCatching null
+                return@runCatching blk.copyOfRange(q, q + certLen)
+            } else p += 8 + pairLen
+        }
+        null
+    } finally {
+        raf.close()
+    }
+}.getOrNull()
+
+/** True end of central directory: the record must be the last 22 + commentLen bytes. */
+private fun eocdOf(tail: ByteArray): Int? {
+    for (i in tail.size - 22 downTo 0) {
         if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4B.toByte() &&
             tail[i + 2] == 0x05.toByte() && tail[i + 3] == 0x06.toByte()
-        ) { eocd = i; break }
+        ) {
+            val c = ByteBuffer.wrap(tail, i + 20, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
+            if (i + 22 + c == tail.size) return i
+        }
     }
-    if (eocd < 0) { raf.close(); return@runCatching null }
-    val cdOff: Int = ByteBuffer.wrap(tail, eocd + 16, 4).order(ByteOrder.LITTLE_ENDIAN).int
-    if (cdOff < 24 || cdOff > len) { raf.close(); return@runCatching null }
-    val foot = ByteArray(24)
-    raf.seek((cdOff - 24).toLong())
-    raf.readFully(foot)
-    if (String(foot, 8, 16, Charsets.US_ASCII) != "APK Sig Block 42") { raf.close(); return@runCatching null }
-    val size: Long = ByteBuffer.wrap(foot, 0, 8).order(ByteOrder.LITTLE_ENDIAN).long
-    val start: Int = cdOff - 8 - size.toInt()
-    if (start < 0 || cdOff - start > len) { raf.close(); return@runCatching null }
-    val blk = ByteArray(cdOff - start)
-    raf.seek(start.toLong())
-    raf.readFully(blk)
-    raf.close()
-
-    fun i32(o: Int): Int =
-        if (o >= 0 && o + 4 <= blk.size) ByteBuffer.wrap(blk, o, 4).order(ByteOrder.LITTLE_ENDIAN).int else -1
-
-    var p = 8
-    while (p + 12 <= blk.size - 24) {
-        val pairLen: Int = ByteBuffer.wrap(blk, p, 8).order(ByteOrder.LITTLE_ENDIAN).long.toInt()
-        if (pairLen <= 4) break
-        if (i32(p + 8) == blockId) {
-            // value = len(signers) len(signer) len(signed data) digests certs signatures pubkey
-            var q = p + 12
-            val signersLen: Int = i32(q); if (signersLen <= 0) return@runCatching null
-            q += 4
-            val signerLen: Int = i32(q); if (signerLen <= 0) return@runCatching null
-            q += 4
-            val signedLen: Int = i32(q); if (signedLen <= 0) return@runCatching null
-            q += 4
-            val digestsLen: Int = i32(q); if (digestsLen < 0) return@runCatching null
-            q += 4 + digestsLen
-            val certsLen: Int = i32(q); if (certsLen <= 0) return@runCatching null
-            q += 4
-            val certLen: Int = i32(q); if (certLen <= 0) return@runCatching null
-            q += 4
-            if (q + certLen > blk.size) return@runCatching null
-            return@runCatching blk.copyOfRange(q, q + certLen)
-        } else p += 8 + pairLen
-    }
-    null
-}.getOrNull()
+    return null
+}
 
 fun certSubject(cert: ByteArray): ByteArray? = runCatching {
     if (cert.size < 16) return@runCatching null
@@ -643,23 +708,20 @@ fun certSubject(cert: ByteArray): ByteArray? = runCatching {
 
 fun hasV2(apk: File): Boolean = runCatching {
     val raf = RandomAccessFile(apk, "r")
-    val len: Int = raf.length().toInt()
-    val tailSize: Int = minOf(len, 66_000)
-    val tail = ByteArray(tailSize)
-    raf.seek((len - tailSize).toLong())
-    raf.readFully(tail)
-    raf.close()
-    var eocd = -1
-    for (i in tailSize - 22 downTo 0) {
-        if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4B.toByte() &&
-            tail[i + 2] == 0x05.toByte() && tail[i + 3] == 0x06.toByte()
-        ) { eocd = i; break }
+    try {
+        val len: Int = raf.length().toInt()
+        val tailSize: Int = minOf(len, 66_000)
+        val tail = ByteArray(tailSize)
+        raf.seek((len - tailSize).toLong())
+        raf.readFully(tail)
+        val eocd = eocdOf(tail) ?: return@runCatching false
+        val cdOff: Int = ByteBuffer.wrap(tail, eocd + 16, 4).order(ByteOrder.LITTLE_ENDIAN).int
+        val idx: Int = cdOff - (len - tailSize) - 16
+        if (idx < 0 || idx + 16 > tailSize) return@runCatching false
+        String(tail, idx, 16, Charsets.US_ASCII) == "APK Sig Block 42"
+    } finally {
+        raf.close()
     }
-    if (eocd < 0) return@runCatching false
-    val cdOff: Int = ByteBuffer.wrap(tail, eocd + 16, 4).order(ByteOrder.LITTLE_ENDIAN).int
-    val idx: Int = cdOff - (len - tailSize) - 16
-    if (idx < 0 || idx + 16 > tailSize) return@runCatching false
-    String(tail, idx, 16, Charsets.US_ASCII) == "APK Sig Block 42"
 }.getOrDefault(false)
 
 // ---------------------------------------------------------------- v2 fallback
@@ -682,105 +744,102 @@ object V2 {
 
     fun sign(file: File, key: RSAPrivateKey, cert: ByteArray, pub: ByteArray) {
         val raf = RandomAccessFile(file, "rw")
-        val len = raf.length()
-        val tailLen = minOf(len, 66_000L).toInt()
-        val tail = ByteArray(tailLen)
-        raf.seek(len - tailLen); raf.readFully(tail)
-        var eocd = -1
-        for (i in tailLen - 22 downTo 0) {
-            if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4B.toByte() &&
-                tail[i + 2] == 0x05.toByte() && tail[i + 3] == 0x06.toByte()
-            ) { eocd = i; break }
-        }
-        require(eocd >= 0) { "no end of central directory" }
-        val eocdAbs = (len - tailLen + eocd).toInt()
-        val cdSize = read32(tail, eocd + 12)
-        val cdOff = read32(tail, eocd + 16)
-        require(cdOff > 0 && cdSize > 0 && cdOff.toLong() + cdSize <= eocdAbs) { "central directory out of range" }
+        try {
+            val len = raf.length()
+            val tailLen = minOf(len, 66_000L).toInt()
+            val tail = ByteArray(tailLen)
+            raf.seek(len - tailLen); raf.readFully(tail)
+            val eocd = eocdOf(tail) ?: error("no end of central directory")
+            val eocdAbs = (len - tailLen + eocd).toInt()
+            val cdSize = read32(tail, eocd + 12)
+            val cdOff = read32(tail, eocd + 16)
+            require(cdOff > 0 && cdSize > 0 && cdOff.toLong() + cdSize <= eocdAbs) { "central directory out of range" }
 
-        val sigLen = (key.modulus.bitLength() + 7) / 8
-        val digestsLen = 12 + 32
-        val certsLen = 4 + cert.size
-        val signedBase = 24 + digestsLen + certsLen
-        val signerBase = 4 + signedBase + 4 + 4 + sigLen + 4 + pub.size
-        val base = 32 + 12 + 4 + signerBase
-        val pad = (4096 - (base % 4096)) % 4096
-        val blockLen = base + pad
-        val newCdOff = cdOff + blockLen
+            val sigLen = (key.modulus.bitLength() + 7) / 8
+            val digestsLen = 12 + 32
+            val certsLen = 4 + cert.size
+            val signedBase = 24 + digestsLen + certsLen
+            val signerBase = 4 + signedBase + 4 + 4 + sigLen + 4 + pub.size
+            val base = 32 + 12 + 4 + signerBase
+            val pad = (4096 - (base % 4096)) % 4096
+            val blockLen = base + pad
+            val newCdOff = cdOff + blockLen
 
-        val patchedEocd = tail.copyOfRange(eocd, tailLen)
-        ByteBuffer.wrap(patchedEocd, 16, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(newCdOff)
+            val patchedEocd = tail.copyOfRange(eocd, tailLen)
+            ByteBuffer.wrap(patchedEocd, 16, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(newCdOff)
 
-        val outer = MessageDigest.getInstance("SHA-256")
-        fun chunk(from: Long, to: Long) {
-            var p = from
-            while (p < to) {
-                val n = minOf(CHUNK.toLong(), to - p).toInt()
-                val buf = ByteArray(n)
-                raf.seek(p); raf.readFully(buf)
-                val h = MessageDigest.getInstance("SHA-256")
-                h.update(0xa5.toByte()); h.update(le32(n)); h.update(buf)
-                outer.update(h.digest())
-                p += n
+            val outer = MessageDigest.getInstance("SHA-256")
+            fun chunk(from: Long, to: Long) {
+                var p = from
+                while (p < to) {
+                    val n = minOf(CHUNK.toLong(), to - p).toInt()
+                    val buf = ByteArray(n)
+                    raf.seek(p); raf.readFully(buf)
+                    val h = MessageDigest.getInstance("SHA-256")
+                    h.update(0xa5.toByte()); h.update(le32(n)); h.update(buf)
+                    outer.update(h.digest())
+                    p += n
+                }
             }
+            chunk(0L, cdOff.toLong())
+            chunk(cdOff.toLong(), cdOff.toLong() + cdSize)
+            chunk(eocdAbs.toLong(), len)
+            val digest = outer.digest()
+
+            val digests = ByteArrayOutputStream().apply {
+                write(le32(ALG)); write(le32(32)); write(digest)
+            }.toByteArray()
+            val certs = ByteArrayOutputStream().apply {
+                write(le32(cert.size)); write(cert)
+            }.toByteArray()
+            val attrs = ByteArrayOutputStream().apply {
+                write(le64((12 + pad - 8).toLong()))
+                write(le32(PAD_ID))
+                write(ByteArray(pad))
+            }.toByteArray()
+
+            val signedData = ByteArrayOutputStream().apply {
+                write(le32(digests.size)); write(digests)
+                write(le32(certs.size)); write(certs)
+                write(le32(attrs.size)); write(attrs)
+            }.toByteArray()
+
+            val toSign = ByteArrayOutputStream().apply { write(le32(signedData.size)); write(signedData) }.toByteArray()
+            val sig = Signature.getInstance("SHA256withRSA").apply { initSign(key); update(toSign) }.sign()
+            val signatures = ByteArrayOutputStream().apply {
+                write(le32(ALG)); write(le32(sig.size)); write(sig)
+            }.toByteArray()
+            val signer = ByteArrayOutputStream().apply {
+                write(le32(signedData.size)); write(signedData)
+                write(le32(signatures.size)); write(signatures)
+                write(le32(pub.size)); write(pub)
+            }.toByteArray()
+            val value = ByteArrayOutputStream().apply {
+                write(le32(signer.size)); write(signer)
+            }.toByteArray()
+            val pair = ByteArrayOutputStream().apply {
+                write(le64((4 + value.size).toLong())); write(le32(BLOCK_ID)); write(value)
+            }.toByteArray()
+
+            val pairsLen = pair.size
+            val cd = ByteArray(cdSize)
+            raf.seek(cdOff.toLong()); raf.readFully(cd)
+
+            val block = ByteArrayOutputStream().apply {
+                write(le64((pairsLen + 8 + 16).toLong()))
+                write(pair)
+                write(le64((pairsLen + 8 + 16).toLong()))
+                write(MAGIC.toByteArray(Charsets.US_ASCII))
+            }.toByteArray()
+
+            raf.seek(cdOff.toLong())
+            raf.write(block)
+            raf.write(cd)
+            raf.write(patchedEocd)
+            raf.setLength(raf.filePointer)
+        } finally {
+            raf.close()
         }
-        chunk(0L, cdOff.toLong())
-        chunk(cdOff.toLong(), cdOff.toLong() + cdSize)
-        chunk(eocdAbs.toLong(), len)
-        val digest = outer.digest()
-
-        val digests = ByteArrayOutputStream().apply {
-            write(le32(ALG)); write(le32(32)); write(digest)
-        }.toByteArray()
-        val certs = ByteArrayOutputStream().apply {
-            write(le32(cert.size)); write(cert)
-        }.toByteArray()
-        val attrs = ByteArrayOutputStream().apply {
-            write(le64((12 + pad - 8).toLong()))
-            write(le32(PAD_ID))
-            write(ByteArray(pad))
-        }.toByteArray()
-
-        val signedData = ByteArrayOutputStream().apply {
-            write(le32(digests.size)); write(digests)
-            write(le32(certs.size)); write(certs)
-            write(le32(attrs.size)); write(attrs)
-        }.toByteArray()
-
-        val toSign = ByteArrayOutputStream().apply { write(le32(signedData.size)); write(signedData) }.toByteArray()
-        val sig = Signature.getInstance("SHA256withRSA").apply { initSign(key); update(toSign) }.sign()
-        val signatures = ByteArrayOutputStream().apply {
-            write(le32(ALG)); write(le32(sig.size)); write(sig)
-        }.toByteArray()
-        val signer = ByteArrayOutputStream().apply {
-            write(le32(signedData.size)); write(signedData)
-            write(le32(signatures.size)); write(signatures)
-            write(le32(pub.size)); write(pub)
-        }.toByteArray()
-        val value = ByteArrayOutputStream().apply {
-            write(le32(signer.size)); write(signer)
-        }.toByteArray()
-        val pair = ByteArrayOutputStream().apply {
-            write(le64((4 + value.size).toLong())); write(le32(BLOCK_ID)); write(value)
-        }.toByteArray()
-
-        val pairsLen = pair.size
-        val cd = ByteArray(cdSize)
-        raf.seek(cdOff.toLong()); raf.readFully(cd)
-
-        val block = ByteArrayOutputStream().apply {
-            write(le64((pairsLen + 8 + 16).toLong()))
-            write(pair)
-            write(le64((pairsLen + 8 + 16).toLong()))
-            write(MAGIC.toByteArray(Charsets.US_ASCII))
-        }.toByteArray()
-
-        raf.seek(cdOff.toLong())
-        raf.write(block)
-        raf.write(cd)
-        raf.write(patchedEocd)
-        raf.setLength(raf.filePointer)
-        raf.close()
     }
 }
 
@@ -791,6 +850,7 @@ class ZipWriter(private val out: File) {
     private val cd = ByteArrayOutputStream()
     private var count = 0
     private var pos = 0L
+    private var done = false
 
     private fun w(b: ByteArray) { raf.write(b); pos += b.size }
 
@@ -837,12 +897,12 @@ class ZipWriter(private val out: File) {
             }
         }
         val method = if (store) 0 else 8
+        val off = pos
         val h = ByteArrayOutputStream()
         u32(h, 0x04034b50); u16(h, 20); u16(h, 0); u16(h, method); u16(h, 0); u16(h, 0x5C21)
         u32(h, crc); u32(h, payload.size); u32(h, data.size)
         u16(h, nameB.size); u16(h, extra.size)
         w(h.toByteArray()); w(nameB); w(extra)
-        val off = pos
         w(payload)
 
         val e = ByteArrayOutputStream()
@@ -864,7 +924,11 @@ class ZipWriter(private val out: File) {
         u32(e, 0x06054b50); u16(e, 0); u16(e, 0); u16(e, count); u16(e, count)
         u32(e, cdSize); u32(e, cdOff.toInt()); u16(e, 0)
         w(e.toByteArray())
-        raf.close()
+        done = true
+    }
+
+    fun close() {
+        runCatching { raf.close() }
     }
 }
 
@@ -886,6 +950,7 @@ fun guardScript(pkg: String, cert: ByteArray, delay: Int): String {
 const GE_PKG = "$pkg";
 const GE_HEX = "$hex";
 const GE_DELAY = $delay;
+const GE_PLAY = "$PLAY";
 
 function geBytes(h) {
   const n = h.length / 2, a = [];
@@ -916,17 +981,18 @@ if (!globalThis.__geTimerWrapped) {
   globalThis.__geTimerWrapped = true;
   const st = globalThis.setTimeout;
   const si = globalThis.setInterval;
+  const track = function (id) { globalThis.__geTimers.push(id); return id; };
   globalThis.setTimeout = function (fn, ms) {
-    const id = st(function () { try { fn(); } catch (e) {} }, ms);
-    globalThis.__geTimers.push(id);
-    return id;
+    if (typeof fn === 'string') return track(st(fn, ms));
+    return track(st(function () { try { fn(); } catch (e) {} }, ms));
   };
   globalThis.setInterval = function (fn, ms) {
-    const id = si(fn, ms);
-    globalThis.__geTimers.push(id);
-    return id;
+    if (typeof fn === 'string') return track(si(fn, ms));
+    return track(si(fn, ms));
   };
 }
+
+const GE_NOISE = /frida|gum-js|libhook|linjector|unityext|gadget/i;
 
 function geScrubThreads() {
   try {
@@ -945,7 +1011,7 @@ function geScrubThreads() {
         const name = c.readAll().toString().trim();
         c.close();
         let target = map[name];
-        if (!target && /gum|frida/i.test(name)) target = 'UnityThread';
+        if (!target && GE_NOISE.test(name)) target = 'UnityThread';
         if (target) fSet(ptr(parseInt(tid, 10)), Memory.allocUtf8String(target));
       } catch (e) {}
     }
@@ -972,12 +1038,15 @@ function geScrubMaps() {
     }
     closeF(src);
     const kept = text.split('\n')
-      .filter((l) => l && !/frida|gum-js|libhook/i.test(l))
+      .filter((l) => l && !GE_NOISE.test(l))
       .join('\n') + '\n';
 
     const dst = openF(Memory.allocUtf8String(tmp), 0x241, 0x1a4);
     if (dst < 0) return;
-    writeF(dst, Memory.allocUtf8String(kept), kept.length);
+    const kb = Memory.allocUtf8String(kept);
+    let n = 0;
+    while (kb.add(n).readU8() !== 0) n++;
+    writeF(dst, kb, n);
     closeF(dst);
     globalThis.__geMapsTmp = tmp;
   } catch (e) {}
@@ -988,6 +1057,7 @@ function geMapsHook() {
     if (!globalThis.__geMapsTmp) return;
     const addr = Module.getExportByName(null, 'fopen');
     const raw = new NativeFunction(addr, 'pointer', ['pointer', 'pointer']);
+    const closeRaw = new NativeFunction(Module.getExportByName(null, 'fclose'), 'int', ['pointer']);
     Interceptor.attach(addr, {
       onEnter(a) {
         try { this.p = a[0].isNull() ? null : a[0].readUtf8String(); } catch (e) { this.p = null; }
@@ -996,13 +1066,17 @@ function geMapsHook() {
         if (globalThis.__geMapsBusy || this.p !== '/proc/self/maps') return;
         try {
           globalThis.__geMapsBusy = true;
+          const orig = ret;
           geScrubMaps();
           if (!globalThis.__geMapsTmp) return;
           const f = raw(
             Memory.allocUtf8String(globalThis.__geMapsTmp),
             Memory.allocUtf8String('r')
           );
-          if (f && !f.isNull()) ret.replace(f);
+          if (f && !f.isNull()) {
+            ret.replace(f);
+            try { closeRaw(orig); } catch (e) {}
+          }
         } catch (e) {} finally { globalThis.__geMapsBusy = false; }
       }
     });
@@ -1090,8 +1164,18 @@ function geArm() {
         } catch (e) {}
         try {
           PM.getInstallerPackageName.overload('java.lang.String').implementation = function (p) {
-            if (p === GE_PKG) return 'com.android.vending';
+            if (p === GE_PKG) return GE_PLAY;
             return this.getInstallerPackageName(p);
+          };
+        } catch (e) {}
+        try {
+          PM.getInstallSourceInfo.overload('java.lang.String').implementation = function (p) {
+            const r = this.getInstallSourceInfo(p);
+            if (p !== GE_PKG) return r;
+            try {
+              const ISI = Java.use('android.content.pm.InstallSourceInfo');
+              return ISI.${'$'}new(GE_PLAY, GE_PLAY, GE_PLAY);
+            } catch (e) { return r; }
           };
         } catch (e) {}
       } catch (e) {}
@@ -1107,11 +1191,23 @@ function geArm() {
     try {
       const F = Java.use('java.io.File');
       const decoys = ['/data/local/tmp/frida-server', '/data/local/tmp/re.frida.server',
-        '/data/local/tmp/frida', '/system/lib/libfrida-gadget.so'];
-      F.exists.implementation = function () {
-        const p = this.getAbsolutePath();
+        '/data/local/tmp/frida', '/data/local/tmp/frida-server-16.0.0',
+        '/system/lib/libfrida-gadget.so', '/system/lib64/libfrida-gadget.so'];
+      function isDecoy(p) {
         for (let i = 0; i < decoys.length; i++) if (p === decoys[i]) return true;
+        return false;
+      }
+      F.exists.implementation = function () {
+        if (isDecoy(this.getAbsolutePath())) return false;
         return this.exists();
+      };
+      F.isFile.implementation = function () {
+        if (isDecoy(this.getAbsolutePath())) return false;
+        return this.isFile();
+      };
+      F.length.implementation = function () {
+        if (isDecoy(this.getAbsolutePath())) return 0;
+        return this.length();
       };
     } catch (e) {}
 
@@ -1150,8 +1246,10 @@ fun seedPresets(ctx: Context) {
 suspend fun injectScript(ctx: Context, t: Target, script: String, launch: Boolean) {
     val hex = runCatching { File(ctx.filesDir, "origcert.hex").readText() }.getOrNull()
     val body = if (hex != null) {
-        val cert = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-        guardScript(t.pkg, cert, 0) + "\n" + script
+        val cert = runCatching {
+            hex.trim().chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        }.getOrNull()
+        if (cert != null) guardScript(t.pkg, cert, 0) + "\n" + script else script
     } else script
     val r = Wireless.push(t.pkg, body)
     Log.d(r)
@@ -1189,78 +1287,88 @@ fun pipeline(ctx: Context, o: Options) = flow {
 
         val unsigned = File(work, "unsigned.apk")
         val zw = ZipWriter(unsigned)
-        ZipInputStream(BufferedInputStream(src.inputStream(), 1 shl 20)).use { zis ->
-            while (true) {
-                val e = zis.nextEntry ?: break
-                val name = e.name
-                if (isSignatureFile(name)) { zis.closeEntry(); continue }
-                if (name == "AndroidManifest.xml") {
-                    zw.add(name, manOut, false)
+        try {
+            ZipInputStream(BufferedInputStream(src.inputStream(), 1 shl 20)).use { zis ->
+                while (true) {
+                    val e = zis.nextEntry ?: break
+                    val name = e.name
+                    if (isSignatureFile(name)) { zis.closeEntry(); continue }
+                    if (name == "AndroidManifest.xml") {
+                        zw.add(name, manOut, false)
+                        zis.closeEntry()
+                        continue
+                    }
+                    val data = zis.readBytes()
+                    val store = name.endsWith(".so") || name == "resources.arsc"
+                    val align = if (store) 4096 else 0
+                    zw.add(name, data, store, align)
                     zis.closeEntry()
+                }
+            }
+
+            emit(Progress(Stage.DEX, 0.22f))
+            val dexes = ZipFile(src).use { z ->
+                z.entries().toList().map { it.name }.filter { it.matches(Regex("classes\\d*\\.dex")) }
+            }
+            var injected = false
+            for (name in dexes) {
+                val bytes = ZipFile(src).use { z -> z.getInputStream(z.getEntry(name)).use { it.readBytes() } }
+                val res = runCatching { Dex.injectLoad(bytes, GADGET, o.delay > 0) }
+                if (res.isFailure) {
+                    Log.d("$name could not be patched: ${res.exceptionOrNull()?.message}")
                     continue
                 }
-                val data = zis.readBytes()
-                val store = name.endsWith(".so") || name == "resources.arsc"
-                val align = if (store) 4096 else 0
-                zw.add(name, data, store, align)
-                zis.closeEntry()
+                val (outDex, hits) = res.getOrThrow()
+                if (hits > 0) {
+                    zw.add(name, outDex, false)
+                    injected = true
+                    Log.d("Loader placed at the ${if (o.delay > 0) "exit" else "start"} of $hits method(s) in $name.")
+                    break
+                }
             }
-        }
+            require(injected) { "no Activity or Application class to hook - nothing injected" }
 
-        emit(Progress(Stage.DEX, 0.22f))
-        val dexes = ZipFile(src).use { z ->
-            z.entries().toList().map { it.name }.filter { it.matches(Regex("classes\\d*\\.dex")) }
-        }
-        var injected = false
-        for (name in dexes) {
-            val bytes = ZipFile(src).use { z -> z.getInputStream(z.getEntry(name)).use { it.readBytes() } }
-            val (outDex, hits) = Dex.injectLoad(bytes, GADGET, o.delay > 0)
-            if (hits > 0) {
-                zw.add(name, outDex, false)
-                injected = true
-                Log.d("Loader placed at the ${if (o.delay > 0) "end of onResume" else "start of init"} in $hits method(s) of $name.")
-                break
+            emit(Progress(Stage.LIB, 0.45f))
+            val gadget = withContext(Dispatchers.IO) {
+                runCatching { ctx.assets.open("unityext.so").use { it.readBytes() } }.getOrNull()
+            } ?: error("unityext.so is missing from the build, the workflow must fetch it")
+            zw.add(GADGET_FILE, gadget, true, 4096)
+
+            val dir = "/sdcard/Android/data/${o.target.pkg}/files"
+            val scriptPath = if (o.live) "$dir/ge.js" else "libhook.so"
+            val cfg = """{"interaction":{"type":"script","path":"$scriptPath","on_change":"reload"},"log":{"level":"info","file":"$dir/ge.log"}}"""
+            zw.add(CFG_FILE, cfg.toByteArray(), true, 4096)
+
+            val origCert = runCatching { originalCert(src) }.getOrNull()
+            if (origCert != null) {
+                runCatching {
+                    File(ctx.filesDir, "origcert.hex")
+                        .writeText(origCert.joinToString("") { "%02x".format(it) })
+                }
             }
+            if (o.guard && origCert == null) Log.d("Guard is on but the source cert could not be read.")
+            val body = if (o.guard && origCert != null) guardScript(o.target.pkg, origCert, o.delay) + "\n" + o.script
+            else o.script
+            runCatching { File(ctx.filesDir, "armed.js").writeText(body) }
+            zw.add(SCRIPT_FILE, body.toByteArray(), true, 4096)
+            Log.d("Gadget, config and ${body.length} bytes of script embedded, arming after ${o.delay}ms.")
+
+            emit(Progress(Stage.BUILD, 0.60f))
+            zw.finish()
+        } finally {
+            zw.close()
         }
-        require(injected) { "no Activity or Application class to hook - nothing injected" }
-
-        emit(Progress(Stage.LIB, 0.45f))
-        val gadget = withContext(Dispatchers.IO) {
-            runCatching { ctx.assets.open("unityext.so").use { it.readBytes() } }.getOrNull()
-        } ?: error("unityext.so is missing from the build, the workflow must fetch it")
-        zw.add(GADGET_FILE, gadget, true, 4096)
-
-        val dir = "/sdcard/Android/data/${o.target.pkg}/files"
-        val scriptPath = if (o.live) "$dir/ge.js" else "libhook.so"
-        val cfg = """{"interaction":{"type":"script","path":"$scriptPath","on_change":"reload"},"log":{"level":"info","file":"$dir/ge.log"}}"""
-        zw.add(CFG_FILE, cfg.toByteArray(), true, 4096)
-
-        val origCert = runCatching { originalCert(src) }.getOrNull()
-        if (origCert != null) {
-            runCatching {
-                File(ctx.filesDir, "origcert.hex")
-                    .writeText(origCert.joinToString("") { "%02x".format(it) })
-            }
-        }
-        val body = if (o.guard && origCert != null) guardScript(o.target.pkg, origCert, o.delay) + "\n" + o.script
-        else o.script
-        runCatching { File(ctx.filesDir, "armed.js").writeText(body) }
-        zw.add(SCRIPT_FILE, body.toByteArray(), true, 4096)
-        Log.d("Gadget, config and ${body.length} bytes of script embedded, arming after ${o.delay}ms.")
-
-        emit(Progress(Stage.BUILD, 0.60f))
-        zw.finish()
         Log.d("Apk rebuilt, ${unsigned.length() / 1024} KiB.")
 
         emit(Progress(Stage.SIGN, 0.72f))
         val signer = Signer(ctx)
-        val id = signer.identity(runCatching { certSubject(origCert ?: ByteArray(0)) }.getOrNull())
-        if (origCert != null) {
-            val d = MessageDigest.getInstance("SHA-256").digest(origCert)
+        val id = signer.identity(runCatching { certSubject(origCertOrEmpty(ctx)) }.getOrNull())
+        if (origCertOrEmpty(ctx) != null) {
+            val d = MessageDigest.getInstance("SHA-256").digest(origCertOrEmpty(ctx)!!)
                 .joinToString("") { "%02x".format(it) }
             Log.d("Original signer cert sha256 $d (kept as the subject name).")
         } else {
-            Log.d("Source had no signing block and no v1 cert, no subject to copy.")
+            Log.d("No original cert, using the built in subject.")
         }
 
         val signed = File(work, "signed.apk")
@@ -1323,6 +1431,11 @@ fun pipeline(ctx: Context, o: Options) = flow {
     }
 }.flowOn(Dispatchers.IO)
 
+private fun origCertOrEmpty(ctx: Context): ByteArray? = runCatching {
+    File(ctx.filesDir, "origcert.hex").readText().trim()
+        .chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+}.getOrNull()
+
 fun saveDownloads(ctx: Context, file: File, name: String): String? = runCatching {
     val v = ContentValues()
     v.put(MediaStore.Downloads.DISPLAY_NAME, name)
@@ -1359,7 +1472,7 @@ private fun Shell() {
     var script by remember { mutableStateOf("") }
     var live by remember { mutableStateOf(false) }
     var guard by remember { mutableStateOf(true) }
-    var delay by remember { mutableStateOf(4000) }
+    var delay by remember { mutableStateOf(ARM_LATE) }
     var prog by remember { mutableStateOf<Progress?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
     var pairCode by remember { mutableStateOf("") }
@@ -1444,19 +1557,19 @@ private fun Shell() {
                         Text("load timing", color = Ink, fontSize = 12.sp)
                         Text(
                             when (delay) {
-                                0 -> "early: gadget loads before the app starts"
-                                4000 -> "normal: waits 4s after resume"
-                                else -> "late: waits 12s after resume"
+                                ARM_EARLY -> "early: arms the moment the game starts"
+                                ARM_NORMAL -> "normal: waits 15s after the first screen"
+                                else -> "late: waits a minute, past the first anti sweep"
                             },
                             color = Muted, fontSize = 10.sp
                         )
                         Spacer(Modifier.height(4.dp))
                         Row {
-                            Btn(if (delay == 0) "[early]" else "early") { delay = 0 }
+                            Btn(if (delay == ARM_EARLY) "[early]" else "early") { delay = ARM_EARLY }
                             Spacer(Modifier.width(6.dp))
-                            Btn(if (delay == 4000) "[normal]" else "normal") { delay = 4000 }
+                            Btn(if (delay == ARM_NORMAL) "[normal]" else "normal") { delay = ARM_NORMAL }
                             Spacer(Modifier.width(6.dp))
-                            Btn(if (delay == 12000) "[late]" else "late") { delay = 12000 }
+                            Btn(if (delay == ARM_LATE) "[late]" else "late") { delay = ARM_LATE }
                         }
                         Spacer(Modifier.height(12.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1553,7 +1666,11 @@ private fun Shell() {
                                 }
                             }
                             Spacer(Modifier.width(8.dp))
-                            Btn("build apk") { prog = null; scr = Scr.RUN }
+                            Btn("build apk") {
+                                Log.clear()
+                                prog = null
+                                scr = Scr.RUN
+                            }
                         }
                     }
 
