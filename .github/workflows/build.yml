@@ -67,12 +67,10 @@ jobs:
           set -euo pipefail
           if [ -n "${KS:-}" ]; then
             echo "$KS" | base64 -d > "$GITHUB_WORKSPACE/ge-release.jks"
-            echo "signed=1" >> "$GITHUB_OUTPUT"
             echo "task=assembleRelease" >> "$GITHUB_OUTPUT"
             echo "glob=build/outputs/apk/release/*.apk" >> "$GITHUB_OUTPUT"
           else
             echo "no keystore secret, building debug"
-            echo "signed=0" >> "$GITHUB_OUTPUT"
             echo "task=assembleDebug" >> "$GITHUB_OUTPUT"
             echo "glob=build/outputs/apk/debug/*.apk" >> "$GITHUB_OUTPUT"
           fi
