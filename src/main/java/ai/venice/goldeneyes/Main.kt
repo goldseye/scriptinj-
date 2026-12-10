@@ -549,61 +549,74 @@ fun originalCert(apk: File): ByteArray? =
 private fun v1Cert(apk: File): ByteArray? = runCatching {
     ZipFile(apk).use { z ->
         val e = z.entries().toList().firstOrNull {
-            val n = it.name
+            val n: String = it.name
             n.startsWith("META-INF/") && !n.substring(9).contains('/') &&
                 (n.endsWith(".RSA", true) || n.endsWith(".DSA", true) || n.endsWith(".EC", true))
         } ?: return@runCatching null
-        val bytes = z.getInputStream(e).use { it.readBytes() }
+        val bytes: ByteArray = z.getInputStream(e).use { it.readBytes() }
         CertificateFactory.getInstance("X.509")
             .generateCertificates(bytes.inputStream()).firstOrNull()?.encoded
     }
 }.getOrNull()
 
+/**
+ * Locate the signing block, walk to the requested id pair, then step through
+ * value / signer / signed data / digests / certificates and return the first
+ * certificate. Every offset is an Int; only the block size is a Long, and it is
+ * narrowed right where it is used.
+ */
 private fun signingBlockCert(apk: File, blockId: Int): ByteArray? = runCatching {
     val raf = RandomAccessFile(apk, "r")
-    val len = raf.length().toInt()
-    val tail = ByteArray(minOf(len, 66_000))
-    raf.seek((len - tail.size).toLong())
+    val len: Int = raf.length().toInt()
+    val tailSize: Int = minOf(len, 66_000)
+    val tail = ByteArray(tailSize)
+    raf.seek((len - tailSize).toLong())
     raf.readFully(tail)
     var eocd = -1
-    for (i in tail.size - 22 downTo 0) {
+    for (i in tailSize - 22 downTo 0) {
         if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4B.toByte() &&
             tail[i + 2] == 0x05.toByte() && tail[i + 3] == 0x06.toByte()
         ) { eocd = i; break }
     }
     if (eocd < 0) { raf.close(); return@runCatching null }
-    val cdOff = ByteBuffer.wrap(tail, eocd + 16, 4).order(ByteOrder.LITTLE_ENDIAN).int
+    val cdOff: Int = ByteBuffer.wrap(tail, eocd + 16, 4).order(ByteOrder.LITTLE_ENDIAN).int
     if (cdOff < 24 || cdOff > len) { raf.close(); return@runCatching null }
     val foot = ByteArray(24)
-    raf.seek((cdOff - 24).toLong()); raf.readFully(foot)
+    raf.seek((cdOff - 24).toLong())
+    raf.readFully(foot)
     if (String(foot, 8, 16, Charsets.US_ASCII) != "APK Sig Block 42") { raf.close(); return@runCatching null }
-    val size = ByteBuffer.wrap(foot, 0, 8).order(ByteOrder.LITTLE_ENDIAN).long
-    val start = cdOff - 8 - size.toInt()
-    if (start < 0) { raf.close(); return@runCatching null }
+    val size: Long = ByteBuffer.wrap(foot, 0, 8).order(ByteOrder.LITTLE_ENDIAN).long
+    val start: Int = cdOff - 8 - size.toInt()
+    if (start < 0 || cdOff - start > len) { raf.close(); return@runCatching null }
     val blk = ByteArray(cdOff - start)
-    raf.seek(start.toLong()); raf.readFully(blk)
+    raf.seek(start.toLong())
+    raf.readFully(blk)
     raf.close()
 
-    fun i32(o: Int) =
+    fun i32(o: Int): Int =
         if (o >= 0 && o + 4 <= blk.size) ByteBuffer.wrap(blk, o, 4).order(ByteOrder.LITTLE_ENDIAN).int else -1
 
     var p = 8
     while (p + 12 <= blk.size - 24) {
-        val pairLen = ByteBuffer.wrap(blk, p, 8).order(ByteOrder.LITTLE_ENDIAN).long.toInt()
+        val pairLen: Int = ByteBuffer.wrap(blk, p, 8).order(ByteOrder.LITTLE_ENDIAN).long.toInt()
         if (pairLen <= 4) break
         if (i32(p + 8) == blockId) {
+            // value = len(signers) len(signer) len(signed data) digests certs signatures pubkey
             var q = p + 12
-            if (i32(q) <= 0) return@runCatching null
-            q += 4; q += 4
-            val dg = i32(q)
-            if (dg < 0) return@runCatching null
-            q += 4 + dg
-            if (i32(q) < 0) return@runCatching null
+            val signersLen: Int = i32(q); if (signersLen <= 0) return@runCatching null
             q += 4
-            val cl = i32(q)
-            if (cl <= 0 || q + 4 + cl > blk.size) return@runCatching null
+            val signerLen: Int = i32(q); if (signerLen <= 0) return@runCatching null
             q += 4
-            return@runCatching blk.copyOfRange(q, q + cl)
+            val signedLen: Int = i32(q); if (signedLen <= 0) return@runCatching null
+            q += 4
+            val digestsLen: Int = i32(q); if (digestsLen < 0) return@runCatching null
+            q += 4 + digestsLen
+            val certsLen: Int = i32(q); if (certsLen <= 0) return@runCatching null
+            q += 4
+            val certLen: Int = i32(q); if (certLen <= 0) return@runCatching null
+            q += 4
+            if (q + certLen > blk.size) return@runCatching null
+            return@runCatching blk.copyOfRange(q, q + certLen)
         } else p += 8 + pairLen
     }
     null
@@ -630,20 +643,22 @@ fun certSubject(cert: ByteArray): ByteArray? = runCatching {
 
 fun hasV2(apk: File): Boolean = runCatching {
     val raf = RandomAccessFile(apk, "r")
-    val len = raf.length().toInt()
-    val tail = ByteArray(minOf(len, 66_000))
-    raf.seek((len - tail.size).toLong()); raf.readFully(tail)
+    val len: Int = raf.length().toInt()
+    val tailSize: Int = minOf(len, 66_000)
+    val tail = ByteArray(tailSize)
+    raf.seek((len - tailSize).toLong())
+    raf.readFully(tail)
     raf.close()
     var eocd = -1
-    for (i in tail.size - 22 downTo 0) {
+    for (i in tailSize - 22 downTo 0) {
         if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4B.toByte() &&
             tail[i + 2] == 0x05.toByte() && tail[i + 3] == 0x06.toByte()
         ) { eocd = i; break }
     }
     if (eocd < 0) return@runCatching false
-    val cdOff = ByteBuffer.wrap(tail, eocd + 16, 4).order(ByteOrder.LITTLE_ENDIAN).int
-    val idx = cdOff - (len - tail.size) - 16
-    if (idx < 0 || idx + 16 > tail.size) return@runCatching false
+    val cdOff: Int = ByteBuffer.wrap(tail, eocd + 16, 4).order(ByteOrder.LITTLE_ENDIAN).int
+    val idx: Int = cdOff - (len - tailSize) - 16
+    if (idx < 0 || idx + 16 > tailSize) return@runCatching false
     String(tail, idx, 16, Charsets.US_ASCII) == "APK Sig Block 42"
 }.getOrDefault(false)
 
