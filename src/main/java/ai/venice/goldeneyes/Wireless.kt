@@ -155,6 +155,11 @@ object Wireless {
         }
     }
 
+    suspend fun running(pkg: String): Boolean = withContext(Dispatchers.IO) {
+        val d = adb ?: return@withContext false
+        runCatching { d.shell("pidof $pkg").output.trim().isNotEmpty() }.getOrDefault(false)
+    }
+
     /**
      * Scripts get big, so the payload goes up in chunks and is only moved into place
      * at the end. The gadget's watcher never sees a half written file.
