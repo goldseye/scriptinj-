@@ -850,7 +850,6 @@ class ZipWriter(private val out: File) {
     private val cd = ByteArrayOutputStream()
     private var count = 0
     private var pos = 0L
-    private var done = false
 
     private fun w(b: ByteArray) { raf.write(b); pos += b.size }
 
@@ -924,7 +923,6 @@ class ZipWriter(private val out: File) {
         u32(e, 0x06054b50); u16(e, 0); u16(e, 0); u16(e, count); u16(e, count)
         u32(e, cdSize); u32(e, cdOff.toInt()); u16(e, 0)
         w(e.toByteArray())
-        done = true
     }
 
     fun close() {
@@ -987,7 +985,6 @@ if (!globalThis.__geTimerWrapped) {
     return track(st(function () { try { fn(); } catch (e) {} }, ms));
   };
   globalThis.setInterval = function (fn, ms) {
-    if (typeof fn === 'string') return track(si(fn, ms));
     return track(si(fn, ms));
   };
 }
@@ -1245,12 +1242,10 @@ fun seedPresets(ctx: Context) {
  */
 suspend fun injectScript(ctx: Context, t: Target, script: String, launch: Boolean) {
     val hex = runCatching { File(ctx.filesDir, "origcert.hex").readText() }.getOrNull()
-    val body = if (hex != null) {
-        val cert = runCatching {
-            hex.trim().chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-        }.getOrNull()
-        if (cert != null) guardScript(t.pkg, cert, 0) + "\n" + script else script
-    } else script
+    val cert = hex?.let {
+        runCatching { it.trim().chunked(2).map { c -> c.toInt(16).toByte() }.toByteArray() }.getOrNull()
+    }
+    val body = if (cert != null) guardScript(t.pkg, cert, 0) + "\n" + script else script
     val r = Wireless.push(t.pkg, body)
     Log.d(r)
     if (launch && r.startsWith("pushed") && !Wireless.running(t.pkg)) {
@@ -1284,6 +1279,29 @@ fun pipeline(ctx: Context, o: Options) = flow {
         val man = ZipFile(src).use { z -> z.getInputStream(manEntry).use { it.readBytes() } }
         val (manOut, notes) = Axml.patch(man)
         notes.forEach { Log.d(it) }
+
+        // everything the writer needs is gathered before the file is opened, so a
+        // failure here cannot leave a half written apk behind
+        val gadget = withContext(Dispatchers.IO) {
+            runCatching { ctx.assets.open("unityext.so").use { it.readBytes() } }.getOrNull()
+        } ?: error("unityext.so is missing from the build, the workflow must fetch it")
+
+        val dir = "/sdcard/Android/data/${o.target.pkg}/files"
+        val scriptPath = if (o.live) "$dir/ge.js" else "libhook.so"
+        val cfg = """{"interaction":{"type":"script","path":"$scriptPath","on_change":"reload"},"log":{"level":"info","file":"$dir/ge.log"}}"""
+
+        val origCert = runCatching { originalCert(src) }.getOrNull()
+        if (origCert != null) {
+            runCatching {
+                File(ctx.filesDir, "origcert.hex")
+                    .writeText(origCert.joinToString("") { "%02x".format(it) })
+            }
+        } else if (o.guard) {
+            Log.d("Guard is on but the source cert could not be read.")
+        }
+        val body = if (o.guard && origCert != null) guardScript(o.target.pkg, origCert, o.delay) + "\n" + o.script
+        else o.script
+        runCatching { File(ctx.filesDir, "armed.js").writeText(body) }
 
         val unsigned = File(work, "unsigned.apk")
         val zw = ZipWriter(unsigned)
@@ -1329,27 +1347,8 @@ fun pipeline(ctx: Context, o: Options) = flow {
             require(injected) { "no Activity or Application class to hook - nothing injected" }
 
             emit(Progress(Stage.LIB, 0.45f))
-            val gadget = withContext(Dispatchers.IO) {
-                runCatching { ctx.assets.open("unityext.so").use { it.readBytes() } }.getOrNull()
-            } ?: error("unityext.so is missing from the build, the workflow must fetch it")
             zw.add(GADGET_FILE, gadget, true, 4096)
-
-            val dir = "/sdcard/Android/data/${o.target.pkg}/files"
-            val scriptPath = if (o.live) "$dir/ge.js" else "libhook.so"
-            val cfg = """{"interaction":{"type":"script","path":"$scriptPath","on_change":"reload"},"log":{"level":"info","file":"$dir/ge.log"}}"""
             zw.add(CFG_FILE, cfg.toByteArray(), true, 4096)
-
-            val origCert = runCatching { originalCert(src) }.getOrNull()
-            if (origCert != null) {
-                runCatching {
-                    File(ctx.filesDir, "origcert.hex")
-                        .writeText(origCert.joinToString("") { "%02x".format(it) })
-                }
-            }
-            if (o.guard && origCert == null) Log.d("Guard is on but the source cert could not be read.")
-            val body = if (o.guard && origCert != null) guardScript(o.target.pkg, origCert, o.delay) + "\n" + o.script
-            else o.script
-            runCatching { File(ctx.filesDir, "armed.js").writeText(body) }
             zw.add(SCRIPT_FILE, body.toByteArray(), true, 4096)
             Log.d("Gadget, config and ${body.length} bytes of script embedded, arming after ${o.delay}ms.")
 
@@ -1362,9 +1361,10 @@ fun pipeline(ctx: Context, o: Options) = flow {
 
         emit(Progress(Stage.SIGN, 0.72f))
         val signer = Signer(ctx)
-        val id = signer.identity(runCatching { certSubject(origCertOrEmpty(ctx)) }.getOrNull())
-        if (origCertOrEmpty(ctx) != null) {
-            val d = MessageDigest.getInstance("SHA-256").digest(origCertOrEmpty(ctx)!!)
+        val subject = if (origCert != null) runCatching { certSubject(origCert) }.getOrNull() else null
+        val id = signer.identity(subject)
+        if (origCert != null) {
+            val d = MessageDigest.getInstance("SHA-256").digest(origCert)
                 .joinToString("") { "%02x".format(it) }
             Log.d("Original signer cert sha256 $d (kept as the subject name).")
         } else {
@@ -1430,11 +1430,6 @@ fun pipeline(ctx: Context, o: Options) = flow {
         withContext(Dispatchers.IO) { work.deleteRecursively() }
     }
 }.flowOn(Dispatchers.IO)
-
-private fun origCertOrEmpty(ctx: Context): ByteArray? = runCatching {
-    File(ctx.filesDir, "origcert.hex").readText().trim()
-        .chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-}.getOrNull()
 
 fun saveDownloads(ctx: Context, file: File, name: String): String? = runCatching {
     val v = ContentValues()
