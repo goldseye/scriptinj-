@@ -297,48 +297,62 @@ object Dex {
     /**
      * Try blocks are (startCodeAddress, codeUnitCount) pairs, so every insert shifts each
      * address at or after it. Rebuild the ranges over the new instruction list. Boundaries
-     * that do not land on an instruction start are snapped back to the nearest one, and the
-     * shift at an index counts every insert point at or before it.
+     * that do not land on an instruction start are snapped back to the nearest one.
+     *
+     * The shift for every index is precomputed into an IntArray so the body needs no
+     * helper named map.
      */
     private fun remap(
         impl: MethodImplementation, all: List<Instruction>, points: IntArray, units: Int
     ): List<ImmutableTryBlock> {
-        if (impl.tryBlocks.none()) return emptyList()
+        if (impl.tryBlocks.isEmpty()) return emptyList()
+
         val starts = IntArray(all.size + 1)
-        var a = 0
-        for (i in all.indices) { starts[i] = a; a += all[i].codeUnits }
-        starts[all.size] = a
-        fun at(old: Int): Int {
+        var cursor = 0
+        for (i in all.indices) {
+            starts[i] = cursor
+            cursor += all[i].codeUnits
+        }
+        starts[all.size] = cursor
+
+        val shift = IntArray(all.size + 1)
+        var inserted = 0
+        var next = 0
+        for (i in 0..all.size) {
+            while (next < points.size && points[next] == i) {
+                inserted++
+                next++
+            }
+            shift[i] = inserted * units
+        }
+
+        fun snap(addr: Int): Int {
             var lo = 0
             var hi = all.size
             while (lo < hi) {
-                val mid = (lo + hi + 1) ushr 1
-                if (starts[mid] <= old) lo = mid else hi = mid - 1
+                val mid = (lo + hi + 1) / 2
+                if (starts[mid] <= addr) lo = mid else hi = mid - 1
             }
             return lo
         }
-        fun shift(i: Int): Int {
-            var n = 0
-            for (p in points) { if (p <= i) n++ else break }
-            return n * units
+
+        fun moved(addr: Int): Int {
+            val i = snap(addr)
+            return starts[i] + shift[i]
         }
-        fun map(old: Int): Int {
-            val i = at(old)
-            return starts[i] + shift(i)
-        }
-        val out = ArrayList<ImmutableTryBlock>(impl.tryBlocks.size)
-        for (tb in impl.tryBlocks) {
-            val s = map(tb.startCodeAddress)
-            val e = map(tb.startCodeAddress + tb.codeUnitCount)
+
+        val rebuilt = ArrayList<ImmutableTryBlock>(impl.tryBlocks.size)
+        for (block in impl.tryBlocks) {
+            val s = moved(block.startCodeAddress)
+            val e = moved(block.startCodeAddress + block.codeUnitCount)
             if (e <= s) continue
-            out += ImmutableTryBlock(
-                s, e - s,
-                tb.exceptionHandlers.map {
-                    ImmutableExceptionHandler(it.exceptionType, map(it.handlerCodeAddress))
-                }
-            )
+            val handlers = ArrayList<ImmutableExceptionHandler>(block.exceptionHandlers.size)
+            for (h in block.exceptionHandlers) {
+                handlers.add(ImmutableExceptionHandler(h.exceptionType, moved(h.handlerCodeAddress)))
+            }
+            rebuilt.add(ImmutableTryBlock(s, e - s, handlers))
         }
-        return out
+        return rebuilt
     }
 
     /**
