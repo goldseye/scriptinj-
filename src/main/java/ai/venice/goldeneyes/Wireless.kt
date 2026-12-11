@@ -32,6 +32,8 @@ object Wireless {
         state.value = St("idle", "disconnected")
     }
 
+    fun live(): Boolean = adb != null
+
     /** The key pair, generated once in dadb's own on-disk format. */
     private fun keys(ctx: Context): AdbKeyPair? {
         val priv = File(ctx.filesDir, "adb.key")
@@ -165,6 +167,42 @@ object Wireless {
     suspend fun running(pkg: String): Boolean = withContext(Dispatchers.IO) {
         val d = adb ?: return@withContext false
         runCatching { d.shell("pidof $pkg").output.trim().isNotEmpty() }.getOrDefault(false)
+    }
+
+    suspend fun exec(cmd: String): String = withContext(Dispatchers.IO) {
+        val d = adb ?: return@withContext ""
+        runCatching { d.shell(cmd).output }.getOrDefault("")
+    }
+
+    suspend fun pushFile(local: File, remote: String): String = withContext(Dispatchers.IO) {
+        val d = adb ?: return@withContext "not connected"
+        runCatching {
+            d.push(local, remote)
+            "pushed ${local.length()} bytes"
+        }.getOrElse { "push failed: ${it.message}" }
+    }
+
+    suspend fun pushText(remote: String, text: String): String = withContext(Dispatchers.IO) {
+        val d = adb ?: return@withContext "not connected"
+        val tmp = File.createTempFile("ge", ".txt")
+        try {
+            tmp.writeText(text)
+            val r = d.push(tmp, remote)
+            if (r.toString().startsWith("Success")) return@withContext "pushed ${text.length} bytes"
+        } finally {
+            tmp.delete()
+        }
+        val b64 = android.util.Base64.encodeToString(text.toByteArray(), android.util.Base64.NO_WRAP)
+        d.shell("rm -f $remote.part")
+        var i = 0
+        while (i < b64.length) {
+            val part = b64.substring(i, minOf(i + 8000, b64.length))
+            d.shell("printf %s '$part' >> $remote.part")
+            i += 8000
+        }
+        d.shell("base64 -d $remote.part > $remote")
+        d.shell("rm -f $remote.part")
+        "pushed ${text.length} bytes"
     }
 
     suspend fun push(pkg: String, text: String): String = withContext(Dispatchers.IO) {
