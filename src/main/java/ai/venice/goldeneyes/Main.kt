@@ -61,6 +61,7 @@ import org.jf.dexlib2.writer.pool.DexPool
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.io.RandomAccessFile
 import java.math.BigInteger
 import java.nio.ByteBuffer
@@ -100,6 +101,8 @@ private const val PLAY = "com.android.vending"
 private const val ARM_EARLY = 0
 private const val ARM_NORMAL = 15_000
 private const val ARM_LATE = 60_000
+
+private const val BUF = 1 shl 16
 
 private val ACTIVITY_BASES = setOf(
     "Landroid/app/Activity;",
@@ -145,6 +148,20 @@ enum class Stage(val label: String) {
 }
 
 data class Progress(val stage: Stage, val fraction: Float, val note: String = "")
+
+private fun copyStream(i: InputStream, f: File): Long {
+    val buf = ByteArray(BUF)
+    var t = 0L
+    f.outputStream().use { o ->
+        while (true) {
+            val n = i.read(buf)
+            if (n <= 0) break
+            o.write(buf, 0, n)
+            t += n
+        }
+    }
+    return t
+}
 
 // ---------------------------------------------------------------- axml
 
@@ -400,178 +417,170 @@ object Dex {
             f and AccessFlags.CONSTRUCTOR.value != 0
     }
 
-    fun injectLoad(bytes: ByteArray, lib: String, late: Boolean): Pair<ByteArray, Int> {
-        val src = File.createTempFile("gex", ".dex")
-        src.writeBytes(bytes)
-        val dst = File.createTempFile("gexout", ".dex")
+    fun injectLoad(inFile: File, outFile: File, lib: String, late: Boolean): Int {
         var hits = 0
-        try {
-            val dex: DexFile = load(src)
-            val supers = HashMap<String, String>()
-            for (c in dex.classes) {
-                val sc: String? = c.superclass
-                if (sc != null) {
-                    supers[c.type] = sc
-                }
+        val dex: DexFile = load(inFile)
+        val supers = HashMap<String, String>()
+        for (c in dex.classes) {
+            val sc: String? = c.superclass
+            if (sc != null) {
+                supers[c.type] = sc
+            }
+        }
+
+        val pool = DexPool(Opcodes.forApi(34))
+        for (c in dex.classes) {
+            val act: Boolean = c.type.endsWith("Activity;") || descends(c.type, supers, ACTIVITY_BASES)
+            val app: Boolean = c.type.endsWith("Application;") || descends(c.type, supers, APPLICATION_BASES)
+            if (!act && !app) {
+                pool.internClass(c)
+                continue
             }
 
-            val pool = DexPool(Opcodes.forApi(34))
-            for (c in dex.classes) {
-                val act: Boolean = c.type.endsWith("Activity;") || descends(c.type, supers, ACTIVITY_BASES)
-                val app: Boolean = c.type.endsWith("Application;") || descends(c.type, supers, APPLICATION_BASES)
-                if (!act && !app) {
-                    pool.internClass(c)
+            val methods = ArrayList<Method>()
+            for (m in c.methods) {
+                val impl: MethodImplementation? = m.implementation
+                if (impl == null || already(m, lib)) {
+                    methods.add(m)
+                    continue
+                }
+                val wanted: Boolean
+                if (act) {
+                    wanted = m.name == "onCreate" || m.name == "onStart" || m.name == "onResume"
+                } else {
+                    wanted = m.name == "onCreate" || m.name == "attachBaseContext" || m.name == "<clinit>"
+                }
+                if (!wanted) {
+                    methods.add(m)
                     continue
                 }
 
-                val methods = ArrayList<Method>()
-                for (m in c.methods) {
-                    val impl: MethodImplementation? = m.implementation
-                    if (impl == null || already(m, lib)) {
-                        methods.add(m)
-                        continue
-                    }
-                    val wanted: Boolean
-                    if (act) {
-                        wanted = m.name == "onCreate" || m.name == "onStart" || m.name == "onResume"
-                    } else {
-                        wanted = m.name == "onCreate" || m.name == "attachBaseContext" || m.name == "<clinit>"
-                    }
-                    if (!wanted) {
-                        methods.add(m)
-                        continue
-                    }
+                val reg: Int = impl.registerCount
+                // parameters live at the top of the frame, so two fresh slots are needed:
+                // one for the string, one so the new p0 stays intact
+                if (reg > 0xFFFC) {
+                    methods.add(m)
+                    continue
+                }
+                val grow = 2
+                val slot = reg
 
-                    val reg: Int = impl.registerCount
-                    // parameters live at the top of the frame, so two fresh slots are needed:
-                    // one for the string, one so the new p0 stays intact
-                    if (reg > 0xFFFC) {
-                        methods.add(m)
-                        continue
-                    }
-                    val grow = 2
-                    val slot = reg
-
-                    val ref = ImmutableMethodReference(
-                        "Ljava/lang/System;", "loadLibrary",
-                        listOf("Ljava/lang/String;"), "V"
-                    )
-                    val injected = ArrayList<Instruction>(2)
+                val ref = ImmutableMethodReference(
+                    "Ljava/lang/System;", "loadLibrary",
+                    listOf("Ljava/lang/String;"), "V"
+                )
+                val injected = ArrayList<Instruction>(2)
+                injected.add(
+                    ImmutableInstruction21c(Opcode.CONST_STRING, slot, ImmutableStringReference(lib))
+                )
+                if (slot > 15) {
+                    injected.add(ImmutableInstruction3rc(Opcode.INVOKE_STATIC_RANGE, slot, 1, ref))
+                } else {
                     injected.add(
-                        ImmutableInstruction21c(Opcode.CONST_STRING, slot, ImmutableStringReference(lib))
+                        ImmutableInstruction35c(Opcode.INVOKE_STATIC, 1, slot, 0, 0, 0, 0, ref)
                     )
-                    if (slot > 15) {
-                        injected.add(ImmutableInstruction3rc(Opcode.INVOKE_STATIC_RANGE, slot, 1, ref))
-                    } else {
-                        injected.add(
-                            ImmutableInstruction35c(Opcode.INVOKE_STATIC, 1, slot, 0, 0, 0, 0, ref)
-                        )
-                    }
-                    var units: Int = 0
-                    for (ins in injected) {
-                        units += ins.codeUnits
-                    }
+                }
+                var units: Int = 0
+                for (ins in injected) {
+                    units += ins.codeUnits
+                }
 
-                    val original: List<Instruction> = impl.instructions.toList()
+                val original: List<Instruction> = impl.instructions.toList()
 
-                    val points = ArrayList<Int>()
-                    if (late) {
-                        for (i in original.indices) {
-                            if (original[i].opcode == Opcode.RETURN_VOID) {
-                                points.add(i)
-                            }
-                        }
-                    }
-                    if (points.isEmpty()) {
-                        points.add(0)
-                    }
-
-                    val body = ArrayList<Instruction>(original.size + points.size * 2)
-                    var p = 0
+                val points = ArrayList<Int>()
+                if (late) {
                     for (i in original.indices) {
-                        while (p < points.size && points[p] == i) {
-                            body.addAll(injected)
-                            p++
+                        if (original[i].opcode == Opcode.RETURN_VOID) {
+                            points.add(i)
                         }
-                        body.add(original[i])
                     }
-                    while (p < points.size) {
+                }
+                if (points.isEmpty()) {
+                    points.add(0)
+                }
+
+                val body = ArrayList<Instruction>(original.size + points.size * 2)
+                var p = 0
+                for (i in original.indices) {
+                    while (p < points.size && points[p] == i) {
                         body.addAll(injected)
                         p++
                     }
+                    body.add(original[i])
+                }
+                while (p < points.size) {
+                    body.addAll(injected)
+                    p++
+                }
 
-                    val blocks = ArrayList<ImmutableTryBlock>()
-                    if (impl.tryBlocks.isNotEmpty()) {
-                        val last: Int = original.size
-                        val starts = IntArray(last + 1)
-                        var cursor = 0
-                        for (i in original.indices) {
-                            starts[i] = cursor
-                            cursor += original[i].codeUnits
-                        }
-                        starts[last] = cursor
+                val blocks = ArrayList<ImmutableTryBlock>()
+                if (impl.tryBlocks.isNotEmpty()) {
+                    val last: Int = original.size
+                    val starts = IntArray(last + 1)
+                    var cursor = 0
+                    for (i in original.indices) {
+                        starts[i] = cursor
+                        cursor += original[i].codeUnits
+                    }
+                    starts[last] = cursor
 
-                        val shift = IntArray(last + 1)
-                        var count = 0
-                        var k = 0
-                        for (i in 0..last) {
-                            while (k < points.size && points[k] == i) {
-                                count++
-                                k++
-                            }
-                            shift[i] = count * units
+                    val shift = IntArray(last + 1)
+                    var count = 0
+                    var k = 0
+                    for (i in 0..last) {
+                        while (k < points.size && points[k] == i) {
+                            count++
+                            k++
                         }
-
-                        for (block in impl.tryBlocks) {
-                            val s: Int = move(starts, shift, last, block.startCodeAddress)
-                            val e: Int = move(starts, shift, last, block.startCodeAddress + block.codeUnitCount)
-                            if (e <= s) {
-                                continue
-                            }
-                            val handlers = ArrayList<ImmutableExceptionHandler>()
-                            for (h in block.exceptionHandlers) {
-                                val at: Int = move(starts, shift, last, h.handlerCodeAddress)
-                                handlers.add(ImmutableExceptionHandler(h.exceptionType, at))
-                            }
-                            blocks.add(ImmutableTryBlock(s, e - s, handlers))
-                        }
+                        shift[i] = count * units
                     }
 
-                    val built: ImmutableMethodImplementation =
-                        ImmutableMethodImplementation(reg + grow, body, blocks, null)
+                    for (block in impl.tryBlocks) {
+                        val s: Int = move(starts, shift, last, block.startCodeAddress)
+                        val e: Int = move(starts, shift, last, block.startCodeAddress + block.codeUnitCount)
+                        if (e <= s) {
+                            continue
+                        }
+                        val handlers = ArrayList<ImmutableExceptionHandler>()
+                        for (h in block.exceptionHandlers) {
+                            val at: Int = move(starts, shift, last, h.handlerCodeAddress)
+                            handlers.add(ImmutableExceptionHandler(h.exceptionType, at))
+                        }
+                        blocks.add(ImmutableTryBlock(s, e - s, handlers))
+                    }
+                }
 
-                    methods.add(
-                        ImmutableMethod(
-                            m.definingClass, m.name, m.parameters, m.returnType, m.accessFlags,
-                            m.annotations, m.hiddenApiRestrictions, built
-                        )
+                val built: ImmutableMethodImplementation =
+                    ImmutableMethodImplementation(reg + grow, body, blocks, null)
+
+                methods.add(
+                    ImmutableMethod(
+                        m.definingClass, m.name, m.parameters, m.returnType, m.accessFlags,
+                        m.annotations, m.hiddenApiRestrictions, built
                     )
-                    hits++
-                }
-
-                // the pool serialises direct and virtual sets, never getMethods(), so all three are replaced
-                val direct = java.util.TreeSet<Method>()
-                val virtual = java.util.TreeSet<Method>()
-                for (m in methods) {
-                    if (isDirect(m)) direct.add(m) else virtual.add(m)
-                }
-                val rebuilt: ClassDef = object : ClassDef by c {
-                    override fun getMethods(): MutableSet<out Method> = (direct + virtual).toMutableSet()
-                    override fun getDirectMethods(): MutableSet<out Method> = direct
-                    override fun getVirtualMethods(): MutableSet<out Method> = virtual
-                }
-                pool.internClass(rebuilt)
+                )
+                hits++
             }
 
-            if (hits == 0) {
-                return Pair(bytes, 0)
+            // the pool serialises direct and virtual sets, never getMethods(), so all three are replaced
+            val direct = java.util.TreeSet<Method>()
+            val virtual = java.util.TreeSet<Method>()
+            for (m in methods) {
+                if (isDirect(m)) direct.add(m) else virtual.add(m)
             }
-            pool.writeTo(FileDataStore(dst))
-            return Pair(dst.readBytes(), hits)
-        } finally {
-            src.delete()
-            dst.delete()
+            val rebuilt: ClassDef = object : ClassDef by c {
+                override fun getMethods(): MutableSet<out Method> = (direct + virtual).toMutableSet()
+                override fun getDirectMethods(): MutableSet<out Method> = direct
+                override fun getVirtualMethods(): MutableSet<out Method> = virtual
+            }
+            pool.internClass(rebuilt)
         }
+
+        if (hits == 0) {
+            return 0
+        }
+        pool.writeTo(FileDataStore(outFile))
+        return hits
     }
 }
 
@@ -1091,12 +1100,25 @@ object V2 {
 class ZipWriter(private val out: File) {
     private val raf = RandomAccessFile(out, "rw")
     private val cd = ByteArrayOutputStream()
+    private val part = File(out.absoluteFile.parentFile, out.name + ".part")
     private var count = 0
     private var pos = 0L
 
     private fun w(b: ByteArray) {
         raf.write(b)
         pos += b.size
+    }
+
+    private fun wFile(f: File) {
+        val buf = ByteArray(BUF)
+        f.inputStream().use { i ->
+            while (true) {
+                val n = i.read(buf)
+                if (n <= 0) break
+                raf.write(buf, 0, n)
+                pos += n
+            }
+        }
     }
 
     private fun u16(o: ByteArrayOutputStream, v: Int) {
@@ -1111,88 +1133,134 @@ class ZipWriter(private val out: File) {
         o.write((v shr 24) and 0xFF)
     }
 
-    private fun deflate(d: ByteArray): ByteArray {
-        val def = Deflater(Deflater.DEFAULT_COMPRESSION, true)
-        def.setInput(d)
-        def.finish()
-        val o = ByteArrayOutputStream(d.size / 2 + 64)
-        val buf = ByteArray(1 shl 16)
-        while (!def.finished()) {
-            val n = def.deflate(buf)
-            if (n > 0) {
-                o.write(buf, 0, n)
+    // copies src into dst while hashing, returns the crc of the raw bytes
+    private fun copyCrc(src: File, dst: File): Long {
+        val c = CRC32()
+        val buf = ByteArray(BUF)
+        src.inputStream().use { i ->
+            dst.outputStream().use { o ->
+                while (true) {
+                    val n = i.read(buf)
+                    if (n <= 0) break
+                    c.update(buf, 0, n)
+                    o.write(buf, 0, n)
+                }
             }
         }
-        def.end()
-        return o.toByteArray()
-    }
-
-    private fun crcOf(d: ByteArray): Long {
-        val c = CRC32()
-        c.update(d)
         return c.value
     }
 
-    fun add(name: String, data: ByteArray, store: Boolean, align: Int = 0) {
-        val crc = crcOf(data).toInt()
-        val nameB = name.toByteArray(Charsets.UTF_8)
-        val payload = if (store) data else deflate(data)
-        var extra = ByteArray(0)
-        if (align > 0) {
-            val base = pos + 30 + nameB.size
-            var need = ((align - (base % align)) % align).toInt()
-            if (need in 1..3) {
-                need += align
+    // streams src through a deflater into dst, returns the crc of the raw bytes
+    private fun deflateCrc(src: File, dst: File): Long {
+        val c = CRC32()
+        val def = Deflater(Deflater.DEFAULT_COMPRESSION, true)
+        val buf = ByteArray(BUF)
+        val ob = ByteArray(BUF)
+        dst.outputStream().use { o ->
+            src.inputStream().use { i ->
+                while (true) {
+                    val n = i.read(buf)
+                    if (n <= 0) break
+                    c.update(buf, 0, n)
+                    def.setInput(buf, 0, n)
+                    while (!def.needsInput()) {
+                        val m = def.deflate(ob)
+                        if (m > 0) o.write(ob, 0, m)
+                    }
+                }
             }
-            if (need >= 4) {
-                extra = ByteArray(need)
-                extra[0] = 0x35
-                extra[1] = 0xD9.toByte()
-                val l = need - 4
-                extra[2] = (l and 0xFF).toByte()
-                extra[3] = ((l shr 8) and 0xFF).toByte()
+            def.finish()
+            while (!def.finished()) {
+                val m = def.deflate(ob)
+                if (m > 0) o.write(ob, 0, m)
             }
         }
-        val method = if (store) 0 else 8
-        val off = pos
-        val h = ByteArrayOutputStream()
-        u32(h, 0x04034b50)
-        u16(h, 20)
-        u16(h, 0)
-        u16(h, method)
-        u16(h, 0)
-        u16(h, 0x5C21)
-        u32(h, crc)
-        u32(h, payload.size)
-        u32(h, data.size)
-        u16(h, nameB.size)
-        u16(h, extra.size)
-        w(h.toByteArray())
-        w(nameB)
-        w(extra)
-        w(payload)
+        def.end()
+        return c.value
+    }
 
-        val e = ByteArrayOutputStream()
-        u32(e, 0x02014b50)
-        u16(e, 20)
-        u16(e, 20)
-        u16(e, 0)
-        u16(e, method)
-        u16(e, 0)
-        u16(e, 0x5C21)
-        u32(e, crc)
-        u32(e, payload.size)
-        u32(e, data.size)
-        u16(e, nameB.size)
-        u16(e, 0)
-        u16(e, 0)
-        u16(e, 0)
-        u16(e, 0)
-        u32(e, 0)
-        u32(e, off.toInt())
-        e.write(nameB)
-        cd.write(e.toByteArray())
-        count++
+    fun addFile(name: String, src: File, store: Boolean, align: Int = 0) {
+        val nameB = name.toByteArray(Charsets.UTF_8)
+        val rawSize = src.length()
+        val crc: Long
+        val compSize: Long
+        if (store) {
+            crc = copyCrc(src, part)
+            compSize = rawSize
+        } else {
+            crc = deflateCrc(src, part)
+            compSize = part.length()
+        }
+        try {
+            var extra = ByteArray(0)
+            if (align > 0) {
+                val base = pos + 30 + nameB.size
+                var need = ((align - (base % align)) % align).toInt()
+                if (need in 1..3) {
+                    need += align
+                }
+                if (need >= 4) {
+                    extra = ByteArray(need)
+                    extra[0] = 0x35
+                    extra[1] = 0xD9.toByte()
+                    val l = need - 4
+                    extra[2] = (l and 0xFF).toByte()
+                    extra[3] = ((l shr 8) and 0xFF).toByte()
+                }
+            }
+            val method = if (store) 0 else 8
+            val off = pos
+            val h = ByteArrayOutputStream()
+            u32(h, 0x04034b50)
+            u16(h, 20)
+            u16(h, 0)
+            u16(h, method)
+            u16(h, 0)
+            u16(h, 0x5C21)
+            u32(h, crc.toInt())
+            u32(h, compSize.toInt())
+            u32(h, rawSize.toInt())
+            u16(h, nameB.size)
+            u16(h, extra.size)
+            w(h.toByteArray())
+            w(nameB)
+            w(extra)
+            wFile(part)
+
+            val e = ByteArrayOutputStream()
+            u32(e, 0x02014b50)
+            u16(e, 20)
+            u16(e, 20)
+            u16(e, 0)
+            u16(e, method)
+            u16(e, 0)
+            u16(e, 0x5C21)
+            u32(e, crc.toInt())
+            u32(e, compSize.toInt())
+            u32(e, rawSize.toInt())
+            u16(e, nameB.size)
+            u16(e, 0)
+            u16(e, 0)
+            u16(e, 0)
+            u16(e, 0)
+            u32(e, 0)
+            u32(e, off.toInt())
+            e.write(nameB)
+            cd.write(e.toByteArray())
+            count++
+        } finally {
+            part.delete()
+        }
+    }
+
+    fun add(name: String, data: ByteArray, store: Boolean, align: Int = 0) {
+        val t = File(part.absoluteFile.parentFile, part.name + ".d")
+        t.writeBytes(data)
+        try {
+            addFile(name, t, store, align)
+        } finally {
+            t.delete()
+        }
     }
 
     fun finish() {
@@ -1214,6 +1282,7 @@ class ZipWriter(private val out: File) {
 
     fun close() {
         runCatching { raf.close() }
+        part.delete()
     }
 }
 
@@ -1569,9 +1638,15 @@ fun pipeline(ctx: Context, o: Options) = flow {
         val manOut = patched.first
         patched.second.forEach { Log.d(it) }
 
-        val gadget = withContext(Dispatchers.IO) {
-            runCatching { ctx.assets.open("unityext.so").use { it.readBytes() } }.getOrNull()
-        } ?: error("unityext.so is missing from the build, the workflow must fetch it")
+        emit(Progress(Stage.LIB, 0.18f))
+        val gadgetTmp = File(work, "gadget.so")
+        val got = withContext(Dispatchers.IO) {
+            runCatching { ctx.assets.open("unityext.so").use { copyStream(it, gadgetTmp) } }.isSuccess
+        }
+        if (!got || gadgetTmp.length() == 0L) {
+            error("unityext.so is missing from the build, the workflow must fetch it")
+        }
+        Log.d("Gadget read, ${gadgetTmp.length() / 1024} KiB.")
 
         val dir = "/sdcard/Android/data/${o.target.pkg}/files"
         val scriptPath = if (o.live) "$dir/ge.js" else "libhook.so"
@@ -1592,6 +1667,7 @@ fun pipeline(ctx: Context, o: Options) = flow {
 
         val unsigned = File(work, "unsigned.apk")
         val zw = ZipWriter(unsigned)
+        var seq = 0
         try {
             ZipInputStream(BufferedInputStream(src.inputStream(), 1 shl 20)).use { zis ->
                 while (true) {
@@ -1606,43 +1682,50 @@ fun pipeline(ctx: Context, o: Options) = flow {
                         zis.closeEntry()
                         continue
                     }
-                    val data = zis.readBytes()
+                    val tmp = File(work, "e${seq++}.tmp")
+                    copyStream(zis, tmp)
                     val store = name.endsWith(".so") || name == "resources.arsc"
-                    val align = if (store) 4096 else 0
-                    zw.add(name, data, store, align)
+                    zw.addFile(name, tmp, store, if (store) 4096 else 0)
+                    tmp.delete()
                     zis.closeEntry()
                 }
             }
 
-            emit(Progress(Stage.DEX, 0.22f))
+            emit(Progress(Stage.DEX, 0.30f))
             val dexes = ZipFile(src).use { z ->
                 z.entries().toList().map { it.name }.filter { it.matches(Regex("classes\\d*\\.dex")) }
             }
             var injected = false
             for (name in dexes) {
-                val bytes = ZipFile(src).use { z -> z.getInputStream(z.getEntry(name)).use { it.readBytes() } }
-                val res = runCatching { Dex.injectLoad(bytes, GADGET, o.delay > 0) }
+                val inF = File(work, "in.dex")
+                ZipFile(src).use { z -> z.getInputStream(z.getEntry(name)).use { copyStream(it, inF) } }
+                val outF = File(work, "out.dex")
+                outF.delete()
+                val res = runCatching { Dex.injectLoad(inF, outF, GADGET, o.delay > 0) }
+                inF.delete()
                 if (res.isFailure) {
                     Log.d("$name could not be patched: ${res.exceptionOrNull()?.message}")
+                    outF.delete()
                     continue
                 }
-                val built = res.getOrThrow()
-                if (built.second > 0) {
-                    zw.add(name, built.first, false)
+                val hits = res.getOrThrow()
+                if (hits > 0) {
+                    zw.addFile(name, outF, false)
+                    outF.delete()
                     injected = true
-                    Log.d("Loader placed at the ${if (o.delay > 0) "exit" else "start"} of ${built.second} method(s) in $name.")
+                    Log.d("Loader placed at the ${if (o.delay > 0) "exit" else "start"} of $hits method(s) in $name.")
                     break
                 }
+                outF.delete()
             }
             require(injected) { "no Activity or Application class to hook - nothing injected" }
 
-            emit(Progress(Stage.LIB, 0.45f))
-            zw.add(GADGET_FILE, gadget, true, 4096)
+            emit(Progress(Stage.BUILD, 0.60f))
+            zw.addFile(GADGET_FILE, gadgetTmp, true, 4096)
             zw.add(CFG_FILE, cfg.toByteArray(), true, 4096)
             zw.add(SCRIPT_FILE, body.toByteArray(), true, 4096)
             Log.d("Gadget, config and ${body.length} bytes of script embedded, arming after ${o.delay}ms.")
 
-            emit(Progress(Stage.BUILD, 0.60f))
             zw.finish()
         } finally {
             zw.close()
