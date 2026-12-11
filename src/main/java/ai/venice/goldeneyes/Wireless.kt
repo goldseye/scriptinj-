@@ -1,5 +1,6 @@
-]package ai.venice.goldeneyes
+package ai.venice.goldeneyes
 
+import ai.venice.goldeneyes.Log
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
@@ -21,13 +22,6 @@ import java.security.interfaces.RSAPrivateCrtKey
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.RSAPublicKeySpec
 
-/**
- * On-device ADB over wireless debugging. Everything goes to 127.0.0.1, only the
- * ephemeral ports come from mDNS (or a scan, or the user typing them).
- *
- * dadb's pairing and key types move between releases, so both are reached by
- * matching the real signatures rather than importing a fixed name.
- */
 object Wireless {
     data class St(val phase: String, val note: String = "", val connected: Boolean = false)
 
@@ -62,7 +56,6 @@ object Wireless {
         return kp
     }
 
-    /** every static method on the class plus every companion member, with its receiver */
     private fun callables(c: Class<*>): List<Call> {
         val out = ArrayList<Call>()
         for (m in c.methods) {
@@ -84,7 +77,6 @@ object Wireless {
     private fun isInt(t: Class<*>): Boolean =
         t == Integer.TYPE || t == Int::class.javaObjectType
 
-    /** build whatever dadb calls its key pair, from the type create()/pair() actually declares */
     private fun buildKey(t: Class<*>, kp: KeyPair): Any? {
         for (c in t.constructors) {
             val ps = c.parameterTypes
@@ -293,10 +285,6 @@ object Wireless {
         runCatching { d.shell("pidof $pkg").output.trim().isNotEmpty() }.getOrDefault(false)
     }
 
-    /**
-     * Scripts get big, so the payload goes up in chunks and is only moved into place
-     * at the end. The gadget's watcher never sees a half written file.
-     */
     suspend fun push(pkg: String, text: String): String = withContext(Dispatchers.IO) {
         val d = adb ?: return@withContext "not connected"
         val dir = "/sdcard/Android/data/$pkg/files"
