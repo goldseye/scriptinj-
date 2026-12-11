@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -60,13 +60,13 @@ jobs:
           ls -l src/main/assets/presets || true
 
       - name: sign config
-        id: sign
         env:
           KS: ${{ secrets.GE_KEYSTORE_B64 }}
         run: |
           set -euo pipefail
           if [ -n "${KS:-}" ]; then
             echo "$KS" | base64 -d > "$GITHUB_WORKSPACE/ge-release.jks"
+            echo "GE_STORE_FILE=$GITHUB_WORKSPACE/ge-release.jks" >> "$GITHUB_ENV"
             echo "task=assembleRelease" >> "$GITHUB_OUTPUT"
             echo "glob=build/outputs/apk/release/*.apk" >> "$GITHUB_OUTPUT"
           else
@@ -77,7 +77,6 @@ jobs:
 
       - name: build
         env:
-          GE_STORE_FILE: ${{ github.workspace }}/ge-release.jks
           GE_STORE_PASSWORD: ${{ secrets.GE_STORE_PASSWORD }}
           GE_KEY_ALIAS: ${{ secrets.GE_KEY_ALIAS }}
           GE_KEY_PASSWORD: ${{ secrets.GE_KEY_PASSWORD }}
