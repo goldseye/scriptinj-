@@ -39,15 +39,14 @@ import kotlinx.coroutines.withContext
 import org.jf.dexlib2.DexFileFactory
 import org.jf.dexlib2.Opcode
 import org.jf.dexlib2.Opcodes
+import org.jf.dexlib2.iface.ClassDef
 import org.jf.dexlib2.iface.DexFile
 import org.jf.dexlib2.iface.Method
 import org.jf.dexlib2.iface.MethodImplementation
 import org.jf.dexlib2.iface.instruction.Instruction
 import org.jf.dexlib2.iface.instruction.ReferenceInstruction
 import org.jf.dexlib2.iface.reference.StringReference
-import org.jf.dexlib2.immutable.ImmutableClassDef
 import org.jf.dexlib2.immutable.ImmutableExceptionHandler
-import org.jf.dexlib2.immutable.ImmutableMethod
 import org.jf.dexlib2.immutable.ImmutableMethodImplementation
 import org.jf.dexlib2.immutable.ImmutableTryBlock
 import org.jf.dexlib2.immutable.instruction.ImmutableInstruction21c
@@ -159,18 +158,30 @@ object Axml {
         else -1
 
     private fun poolAt(b: ByteArray): Pair<Int, List<String>>? {
-        if (b.size < 40) return null
-        if (i16(b, 0) != 0x0003) return null
+        if (b.size < 40) {
+            return null
+        }
+        if (i16(b, 0) != 0x0003) {
+            return null
+        }
         val off = 8
-        if (i16(b, off) != 0x0001) return null
+        if (i16(b, off) != 0x0001) {
+            return null
+        }
         val hdr = i16(b, off + 2)
         val size = i32(b, off + 4)
         val count = i32(b, off + 8)
-        if (hdr <= 0 || size <= 0 || count <= 0 || count > 400_000) return null
-        if (hdr + count * 4 > size) return null
+        if (hdr <= 0 || size <= 0 || count <= 0 || count > 400_000) {
+            return null
+        }
+        if (hdr + count * 4 > size) {
+            return null
+        }
         val flags = i32(b, off + 16)
         val start = i32(b, off + 20)
-        if (start < 0) return null
+        if (start < 0) {
+            return null
+        }
         val utf8 = flags and 0x100 != 0
         val out = ArrayList<String>(count)
         for (k in 0 until count) {
@@ -511,18 +522,17 @@ object Dex {
 
                     val built: ImmutableMethodImplementation =
                         ImmutableMethodImplementation(reg + grow, body, blocks, null)
-                    val entry: ImmutableMethod = ImmutableMethod(
-                        m.definingClass, m.name, m.parameters, m.returnType,
-                        m.accessFlags, m.annotations, built
-                    )
+
+                    val entry: Method = object : Method by m {
+                        override fun getImplementation(): MethodImplementation = built
+                    }
                     methods.add(entry)
                     hits++
                 }
 
-                val rebuilt: ImmutableClassDef = ImmutableClassDef(
-                    c.type, c.accessFlags, c.superclass, c.interfaces, c.sourceFile,
-                    c.annotations, c.fields, methods
-                )
+                val rebuilt: ClassDef = object : ClassDef by c {
+                    override fun getMethods(): MutableSet<out Method> = methods.toMutableSet()
+                }
                 pool.internClass(rebuilt)
             }
 
