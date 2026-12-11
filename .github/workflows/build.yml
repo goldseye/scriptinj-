@@ -60,6 +60,23 @@ jobs:
           ls -l src/main/assets || true
           ls -l src/main/assets/presets || true
 
+      - name: fetch runtime
+        env:
+          PIN: "17.31.1"
+        run: |
+          set -euo pipefail
+          BASE=https://github.com/frida/frida/releases/download
+          for pair in "frida-server:frida-server-${PIN}-android-arm64.xz" \
+                      "frida-inject:frida-inject-${PIN}-android-arm64.xz"; do
+            NAME=${pair%%:*}
+            ASSET=${pair##*:}
+            curl -fsSL -o r.xz "$BASE/$PIN/$ASSET"
+            xz -dk r.xz
+            mv r "src/main/assets/$NAME"
+            rm -f r.xz r
+          done
+          ls -l src/main/assets
+
       - name: sign config
         id: sign
         env:
