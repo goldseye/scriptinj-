@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -91,22 +91,13 @@ jobs:
           gradle "$TASK" --no-daemon --stacktrace 2>&1 | tee build.log
 
       - name: publish log
-        if: failure()
+        if: failure() && vars.RELAY != ''
         continue-on-error: true
         run: |
           set -uo pipefail
-          git config user.name ci
-          git config user.email ci@local
-          git checkout -B ci-log
-          if [ -f build.log ]; then
-            tail -c 300000 build.log > /tmp/out.log
-          else
-            echo "failed before the build step produced any output" > /tmp/out.log
-          fi
-          cp /tmp/out.log build.log
-          git add -f build.log
-          git commit -m "log $(date -u +%Y-%m-%dT%H:%M:%SZ)" || true
-          git push -f origin ci-log
+          if [ -f build.log ]; then tail -c 300000 build.log > /tmp/out.log
+          else echo "failed before the build step produced output" > /tmp/out.log; fi
+          curl -fsS -X POST "${{ vars.RELAY }}/log?k=${{ secrets.RELAY_KEY }}" --data-binary @/tmp/out.log || true
 
       - uses: actions/upload-artifact@v4
         with:
