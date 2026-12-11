@@ -9,6 +9,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -77,7 +78,9 @@ object Wireless {
     private fun isInt(t: Class<*>): Boolean =
         t == Integer.TYPE || t == Int::class.javaObjectType
 
-    private fun buildKey(t: Class<*>, kp: KeyPair): Any? {
+    private fun buildKey(ctx: Context, t: Class<*>, kp: KeyPair): Any? {
+        val privFile = File(ctx.filesDir, "adb.pk8")
+        val pubFile = File(ctx.filesDir, "adb.pub")
         for (c in t.constructors) {
             val ps = c.parameterTypes
             runCatching {
@@ -87,8 +90,9 @@ object Wireless {
                 if (ps.size == 1 && ps[0].isInstance(kp.private)) {
                     return c.newInstance(kp.private)
                 }
-                if (ps.size == 1 && ps[0].isInstance(kp)) {
-                    return c.newInstance(kp)
+                if (ps.size == 2 && ps[0] == File::class.java && ps[1] == File::class.java) {
+                    if (!pubFile.exists()) pubFile.writeBytes(kp.public.encoded)
+                    return c.newInstance(privFile, pubFile)
                 }
             }
         }
@@ -107,19 +111,29 @@ object Wireless {
                 if (ps.size == 1 && ps[0].isInstance(kp.private)) {
                     return m.invoke(null, kp.private)
                 }
+                if (ps.size == 1 && ps[0] == File::class.java) {
+                    return m.invoke(null, privFile)
+                }
+                if (ps.size == 2 && ps[0] == File::class.java && ps[1] == File::class.java) {
+                    if (!pubFile.exists()) pubFile.writeBytes(kp.public.encoded)
+                    return m.invoke(null, privFile, pubFile)
+                }
             }
         }
         return null
     }
 
     private fun newAdb(ctx: Context, port: Int): Dadb {
-        val call = callables(Dadb::class.java).firstOrNull {
+        val all = callables(Dadb::class.java)
+        val call = all.firstOrNull {
             it.m.name == "create" && it.m.parameterTypes.size == 3 &&
                 it.m.parameterTypes[0] == String::class.java && isInt(it.m.parameterTypes[1])
         }
-        if (call != null) {
+        if (call == null) {
+            Log.d("no create(String,int,*) - api: " + all.map { it.m.name }.distinct().sorted().joinToString(","))
+        } else {
             val keyType = call.m.parameterTypes[2]
-            val key = buildKey(keyType, keys(ctx))
+            val key = buildKey(ctx, keyType, keys(ctx))
             if (key != null) {
                 val built = runCatching { call.m.invoke(call.recv, "127.0.0.1", port, key) as Dadb }
                 built.getOrNull()?.let { return it }
@@ -133,39 +147,46 @@ object Wireless {
 
     private fun pairUp(ctx: Context, port: Int, code: String): Boolean {
         val kp = keys(ctx)
-        for (call in callables(Dadb::class.java)) {
+        val all = callables(Dadb::class.java)
+        val cands = all.filter { it.m.name.contains("pair", true) }
+        if (cands.isEmpty()) {
+            Log.d("no pair method - api: " + all.map { it.m.name }.distinct().sorted().joinToString(","))
+            return false
+        }
+        for (call in cands) {
             val m = call.m
-            if (m.name != "pair") {
-                continue
-            }
             val ps = m.parameterTypes
-            if (ps.isEmpty() || ps.size > 2) {
-                continue
-            }
-            var spec: Any? = null
-            var specType: Class<*>? = null
-            for (t in ps) {
-                val c = t.constructors.firstOrNull {
-                    it.parameterTypes.size == 3 && it.parameterTypes[0] == String::class.java &&
-                        isInt(it.parameterTypes[1]) && it.parameterTypes[2] == String::class.java
-                } ?: continue
-                spec = runCatching { c.newInstance("127.0.0.1", port, code) }.getOrNull()
-                if (spec != null) {
-                    specType = t
-                    break
-                }
-            }
-            if (spec == null) {
+            Log.d("try ${m.name}(${ps.joinToString { it.simpleName }})")
+            if (ps.isEmpty() || ps.size > 3) {
                 continue
             }
             val args = ArrayList<Any?>()
             var ok = true
+            var strings = 0
+            var ints = 0
             for (t in ps) {
-                if (t == specType) {
-                    args += spec
+                if (t == String::class.java) {
+                    args += if (strings++ == 0) "127.0.0.1" else code
                     continue
                 }
-                val k = buildKey(t, kp)
+                if (isInt(t)) {
+                    args += if (ints++ == 0) port else 0
+                    continue
+                }
+                val specCtor = t.constructors.firstOrNull {
+                    it.parameterTypes.size == 3 && it.parameterTypes[0] == String::class.java &&
+                        isInt(it.parameterTypes[1]) && it.parameterTypes[2] == String::class.java
+                }
+                if (specCtor != null) {
+                    val s = runCatching { specCtor.newInstance("127.0.0.1", port, code) }.getOrNull()
+                    if (s == null) {
+                        ok = false
+                        break
+                    }
+                    args += s
+                    continue
+                }
+                val k = buildKey(ctx, t, kp)
                 if (k == null) {
                     ok = false
                     break
@@ -177,10 +198,10 @@ object Wireless {
             }
             val done = runCatching { m.invoke(call.recv, *args.toTypedArray()) }
             if (done.isSuccess) {
-                Log.d("paired via ${ps.joinToString { it.simpleName }}")
+                Log.d("paired via ${m.name}(${ps.joinToString { it.simpleName }})")
                 return true
             }
-            Log.d("pair ${ps.joinToString { it.simpleName }} failed: ${done.exceptionOrNull()?.message}")
+            Log.d("${m.name} failed: ${done.exceptionOrNull()?.message}")
         }
         return false
     }
@@ -222,10 +243,10 @@ object Wireless {
     private suspend fun scan(): Int? = withContext(Dispatchers.IO) {
         var p = 30000
         while (p < 50000) {
-            val batch = (p until minOf(p + 256, 50000)).toList()
+            val batch = (p until minOf(p + 128, 50000)).toList()
             val hits = batch.map { port -> async { probe(port) } }.awaitAll()
             hits.firstOrNull { it != null }?.let { return@withContext it }
-            p += 256
+            p += 128
         }
         null
     }
@@ -245,6 +266,7 @@ object Wireless {
                 return@withContext
             }
             state.value = St("paired", "paired, connecting")
+            delay(1200)
             connect(ctx, 0)
         }
     }
@@ -285,22 +307,51 @@ object Wireless {
         runCatching { d.shell("pidof $pkg").output.trim().isNotEmpty() }.getOrDefault(false)
     }
 
+    private fun pushFile(d: Dadb, src: File, remote: String): Boolean {
+        for (m in d.javaClass.methods) {
+            if (m.name != "push") {
+                continue
+            }
+            val ps = m.parameterTypes
+            val args: Array<Any?> = when {
+                ps.size == 2 && ps[0] == File::class.java && ps[1] == String::class.java ->
+                    arrayOf(src, remote)
+                ps.size == 2 && java.io.InputStream::class.java.isAssignableFrom(ps[0]) &&
+                    ps[1] == String::class.java -> arrayOf(src.inputStream(), remote)
+                else -> continue
+            }
+            if (runCatching { m.invoke(d, *args) }.isSuccess) {
+                return true
+            }
+        }
+        return false
+    }
+
     suspend fun push(pkg: String, text: String): String = withContext(Dispatchers.IO) {
         val d = adb ?: return@withContext "not connected"
         val dir = "/sdcard/Android/data/$pkg/files"
-        val b64 = android.util.Base64.encodeToString(text.toByteArray(), android.util.Base64.NO_WRAP)
         runCatching {
-            d.shell("mkdir -p $dir")
-            d.shell("rm -f $dir/ge.js.part")
+            d.shell("mkdir -p $dir").output
+            val tmp = File.createTempFile("ge", ".js")
+            try {
+                tmp.writeText(text)
+                if (pushFile(d, tmp, "$dir/ge.js")) {
+                    return@runCatching "pushed ${text.length} bytes"
+                }
+            } finally {
+                tmp.delete()
+            }
+            val b64 = android.util.Base64.encodeToString(text.toByteArray(), android.util.Base64.NO_WRAP)
+            d.shell("rm -f $dir/ge.js.part").output
             var i = 0
             while (i < b64.length) {
-                val part = b64.substring(i, minOf(i + 60_000, b64.length))
-                d.shell("printf %s '$part' >> $dir/ge.js.part")
-                i += 60_000
+                val part = b64.substring(i, minOf(i + 8000, b64.length))
+                d.shell("printf %s '$part' >> $dir/ge.js.part").output
+                i += 8000
             }
-            d.shell("base64 -d $dir/ge.js.part > $dir/ge.js.next")
-            d.shell("mv $dir/ge.js.next $dir/ge.js")
-            d.shell("rm -f $dir/ge.js.part")
+            d.shell("base64 -d $dir/ge.js.part > $dir/ge.js.next").output
+            d.shell("mv $dir/ge.js.next $dir/ge.js").output
+            d.shell("rm -f $dir/ge.js.part").output
             "pushed ${text.length} bytes"
         }.getOrElse { "push failed: ${it.message}" }
     }
