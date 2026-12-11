@@ -1044,7 +1044,7 @@ if (!globalThis.__geTimerWrapped) {
   };
 }
 
-const GE_NOISE = /frida|gum-js|libhook|linjector|unityext|gadget/i;
+const GE_NOISE = /frida|gum-js|libhook|linjector|unityext|gadget|\.fs|\.fi/i;
 
 function geScrubThreads() {
   try {
@@ -1524,7 +1524,7 @@ fun saveDownloads(ctx: Context, file: File, name: String): String? = runCatching
 }.getOrNull()
 
 // ------------------------------------------------------------------ ui
-private enum class Scr { HOME, EDIT, RUN, DONE }
+private enum class Scr { HOME, LIVE, EDIT, RUN, DONE }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(s: Bundle?) {
@@ -1614,7 +1614,11 @@ private fun Shell() {
                         }
                         Spacer(Modifier.height(14.dp))
                         Btn("apk file instead") { pickApk.launch(arrayOf("*/*")) }
+                        Spacer(Modifier.height(10.dp))
+                        Btn("run a stock game") { scr = Scr.LIVE }
                     }
+
+                    Scr.LIVE -> Stock(ctx, apps, onBack = { scr = Scr.HOME })
 
                     Scr.EDIT -> Column(Modifier.verticalScroll(rememberScrollState())) {
                         Text(target?.label ?: "", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
