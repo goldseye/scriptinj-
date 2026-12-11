@@ -66,15 +66,21 @@ jobs:
         run: |
           set -euo pipefail
           BASE=https://github.com/frida/frida/releases/download
-          for pair in "frida-server:frida-server-${PIN}-android-arm64.xz" \
-                      "frida-inject:frida-inject-${PIN}-android-arm64.xz"; do
-            NAME=${pair%%:*}
-            ASSET=${pair##*:}
-            curl -fsSL -o r.xz "$BASE/$PIN/$ASSET"
-            xz -dk r.xz
-            mv r "src/main/assets/$NAME"
-            rm -f r.xz r
-          done
+          curl -fsSL -o s.xz "$BASE/$PIN/frida-server-${PIN}-android-arm64.xz"
+          xz -dk s.xz
+          mv s "src/main/assets/frida-server"
+          rm -f s.xz s
+          test -s src/main/assets/frida-server
+          if curl -fsSL -o i.xz "$BASE/$PIN/frida-inject-${PIN}-android-arm64.xz"; then
+            xz -dk i.xz
+            mv i "src/main/assets/frida-inject"
+            rm -f i.xz i
+            test -s src/main/assets/frida-inject
+            echo "frida-inject present"
+          else
+            rm -f i.xz
+            echo "::warning::no frida-inject asset for $PIN, attaching will need it"
+          fi
           ls -l src/main/assets
 
       - name: sign config
