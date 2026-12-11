@@ -148,24 +148,30 @@ object Pairing {
     }
 
     private fun hkdf(ikm: ByteArray): ByteArray {
-        val prk = Mac.getInstance("HmacSHA256").apply {
+        val prk: ByteArray = Mac.getInstance("HmacSHA256").apply {
             init(SecretKeySpec(ByteArray(32), "HmacSHA256"))
-            doFinal(ikm)
-        }
+        }.doFinal(ikm)
         val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(prk, "HmacSHA256")) }
         mac.update(GCM_INFO.toByteArray())
         mac.update(1)
         return mac.doFinal().copyOf(16)
     }
 
-    private class Crypt(key: ByteArray) {
+    private class Crypt(private val key: ByteArray) {
         private var counter = 0
         fun run(plain: ByteArray, encrypt: Boolean): ByteArray {
             val iv = ByteArray(12)
             var c = counter++
-            for (i in 0 until 4) { iv[i] = (c and 0xff).toByte(); c = c shr 8 }
+            for (i in 0 until 4) {
+                iv[i] = (c and 0xff).toByte()
+                c = c shr 8
+            }
             val ci = Cipher.getInstance("AES/GCM/NoPadding")
-            ci.init(if (encrypt) Cipher.ENCRYPT_MODE else Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
+            ci.init(
+                if (encrypt) Cipher.ENCRYPT_MODE else Cipher.DECRYPT_MODE,
+                SecretKeySpec(key, "AES"),
+                GCMParameterSpec(128, iv)
+            )
             return ci.doFinal(plain)
         }
     }
@@ -176,7 +182,10 @@ object Pairing {
         out[0] = KEY_RSA.toByte()
         System.arraycopy(rsa, 0, out, 1, rsa.size)
         var l = nb.size
-        for (i in 0 until 4) { out[1 + rsa.size + i] = (l and 0xff).toByte(); l = l shr 8 }
+        for (i in 0 until 4) {
+            out[1 + rsa.size + i] = (l and 0xff).toByte()
+            l = l shr 8
+        }
         System.arraycopy(nb, 0, out, 1 + rsa.size + 4, nb.size)
         return out
     }
@@ -203,7 +212,10 @@ object Pairing {
                 output.write(VERSION)
                 output.write(type)
                 var n = body.size
-                for (i in 0 until 4) { output.write(n and 0xff); n = n shr 8 }
+                for (i in 0 until 4) {
+                    output.write(n and 0xff)
+                    n = n shr 8
+                }
                 output.write(body)
                 output.flush()
             }
@@ -245,8 +257,12 @@ object Pairing {
             val theirSpakeBytes = theirSpake
 
             val material = MessageDigest.getInstance("SHA-512").let {
-                it.update(password); it.update(mine); it.update(theirPeer)
-                it.update(mySpake); it.update(theirSpakeBytes); it.update(encode(k))
+                it.update(password)
+                it.update(mine)
+                it.update(theirPeer)
+                it.update(mySpake)
+                it.update(theirSpakeBytes)
+                it.update(encode(k))
                 it.digest()
             }
             val crypt = Crypt(hkdf(material))
@@ -256,7 +272,8 @@ object Pairing {
 
             val third = read()
             if (third.first != T_REQUEST) return "expected request, got ${third.first}"
-            val theirHash = runCatching { crypt.run(third.second, false) }.getOrElse { return "decrypt failed" }
+            val theirHash = runCatching { crypt.run(third.second, false) }
+                .getOrElse { return "decrypt failed" }
             if (!theirHash.contentEquals(confirm)) return "confirmation mismatch"
 
             send(T_RESPONSE, crypt.run(confirm, true))
