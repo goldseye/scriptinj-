@@ -94,7 +94,7 @@ private const val TYPE_INT_BOOLEAN = 0x12
 private const val TYPE_INT_DEC = 0x10
 private const val MAX_APK = 2L * 1024 * 1024 * 1024
 private const val BLOCK_V2 = 0x7109871a
-private const val BLOCK_V3 = 0xf05368c0
+private const val BLOCK_V3: Int = -262969152 // 0xf05368c0, overflows Int as a literal
 private const val PLAY = "com.android.vending"
 
 private const val ARM_EARLY = 0
