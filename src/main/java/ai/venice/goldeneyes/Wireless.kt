@@ -1,10 +1,9 @@
-package ai.venice.goldeneyes
+]package ai.venice.goldeneyes
 
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import dadb.Dadb
-import dadb.PairingSpec
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -25,6 +24,9 @@ import java.security.spec.RSAPublicKeySpec
 /**
  * On-device ADB over wireless debugging. Everything goes to 127.0.0.1, only the
  * ephemeral ports come from mDNS (or a scan, or the user typing them).
+ *
+ * dadb's pairing and key types move between releases, so both are reached by
+ * matching the real signatures rather than importing a fixed name.
  */
 object Wireless {
     data class St(val phase: String, val note: String = "", val connected: Boolean = false)
@@ -33,6 +35,8 @@ object Wireless {
 
     private var adb: Dadb? = null
     private var lastPort = 0
+
+    private class Call(val recv: Any?, val m: java.lang.reflect.Method)
 
     fun close() {
         runCatching { adb?.close() }
@@ -56,6 +60,137 @@ object Wireless {
         val kp = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
         f.writeBytes(kp.private.encoded)
         return kp
+    }
+
+    /** every static method on the class plus every companion member, with its receiver */
+    private fun callables(c: Class<*>): List<Call> {
+        val out = ArrayList<Call>()
+        for (m in c.methods) {
+            if (java.lang.reflect.Modifier.isStatic(m.modifiers)) {
+                out += Call(null, m)
+            }
+        }
+        runCatching {
+            val comp = c.declaredClasses.firstOrNull { it.simpleName == "Companion" } ?: return@runCatching
+            val f = comp.getDeclaredField("INSTANCE").apply { isAccessible = true }
+            val inst = f.get(null)
+            for (m in comp.methods) {
+                out += Call(inst, m)
+            }
+        }
+        return out
+    }
+
+    private fun isInt(t: Class<*>): Boolean =
+        t == Integer.TYPE || t == Int::class.javaObjectType
+
+    /** build whatever dadb calls its key pair, from the type create()/pair() actually declares */
+    private fun buildKey(t: Class<*>, kp: KeyPair): Any? {
+        for (c in t.constructors) {
+            val ps = c.parameterTypes
+            runCatching {
+                if (ps.size == 2 && ps[0].isInstance(kp.private) && ps[1].isInstance(kp.public)) {
+                    return c.newInstance(kp.private, kp.public)
+                }
+                if (ps.size == 1 && ps[0].isInstance(kp.private)) {
+                    return c.newInstance(kp.private)
+                }
+                if (ps.size == 1 && ps[0].isInstance(kp)) {
+                    return c.newInstance(kp)
+                }
+            }
+        }
+        for (m in t.methods) {
+            if (!java.lang.reflect.Modifier.isStatic(m.modifiers)) {
+                continue
+            }
+            val ps = m.parameterTypes
+            runCatching {
+                if (ps.isEmpty() && m.name.startsWith("generate")) {
+                    return m.invoke(null)
+                }
+                if (ps.size == 2 && ps[0].isInstance(kp.private) && ps[1].isInstance(kp.public)) {
+                    return m.invoke(null, kp.private, kp.public)
+                }
+                if (ps.size == 1 && ps[0].isInstance(kp.private)) {
+                    return m.invoke(null, kp.private)
+                }
+            }
+        }
+        return null
+    }
+
+    private fun newAdb(ctx: Context, port: Int): Dadb {
+        val call = callables(Dadb::class.java).firstOrNull {
+            it.m.name == "create" && it.m.parameterTypes.size == 3 &&
+                it.m.parameterTypes[0] == String::class.java && isInt(it.m.parameterTypes[1])
+        }
+        if (call != null) {
+            val keyType = call.m.parameterTypes[2]
+            val key = buildKey(keyType, keys(ctx))
+            if (key != null) {
+                val built = runCatching { call.m.invoke(call.recv, "127.0.0.1", port, key) as Dadb }
+                built.getOrNull()?.let { return it }
+                Log.d("create with ${keyType.simpleName} failed: ${built.exceptionOrNull()?.message}")
+            } else {
+                Log.d("could not build ${keyType.simpleName}, trying without a key")
+            }
+        }
+        return Dadb.create("127.0.0.1", port, null)
+    }
+
+    private fun pairUp(ctx: Context, port: Int, code: String): Boolean {
+        val kp = keys(ctx)
+        for (call in callables(Dadb::class.java)) {
+            val m = call.m
+            if (m.name != "pair") {
+                continue
+            }
+            val ps = m.parameterTypes
+            if (ps.isEmpty() || ps.size > 2) {
+                continue
+            }
+            var spec: Any? = null
+            var specType: Class<*>? = null
+            for (t in ps) {
+                val c = t.constructors.firstOrNull {
+                    it.parameterTypes.size == 3 && it.parameterTypes[0] == String::class.java &&
+                        isInt(it.parameterTypes[1]) && it.parameterTypes[2] == String::class.java
+                } ?: continue
+                spec = runCatching { c.newInstance("127.0.0.1", port, code) }.getOrNull()
+                if (spec != null) {
+                    specType = t
+                    break
+                }
+            }
+            if (spec == null) {
+                continue
+            }
+            val args = ArrayList<Any?>()
+            var ok = true
+            for (t in ps) {
+                if (t == specType) {
+                    args += spec
+                    continue
+                }
+                val k = buildKey(t, kp)
+                if (k == null) {
+                    ok = false
+                    break
+                }
+                args += k
+            }
+            if (!ok) {
+                continue
+            }
+            val done = runCatching { m.invoke(call.recv, *args.toTypedArray()) }
+            if (done.isSuccess) {
+                Log.d("paired via ${ps.joinToString { it.simpleName }}")
+                return true
+            }
+            Log.d("pair ${ps.joinToString { it.simpleName }} failed: ${done.exceptionOrNull()?.message}")
+        }
+        return false
     }
 
     private suspend fun portOf(ctx: Context, type: String, ms: Long): Int? =
@@ -112,11 +247,9 @@ object Wireless {
                 return@withContext
             }
             state.value = St("pairing", "pairing on port $port")
-            val r = runCatching {
-                Dadb.pair(PairingSpec("127.0.0.1", port, code.trim(), keys(ctx)))
-            }
-            if (r.isFailure) {
-                state.value = St("idle", "pairing failed: ${r.exceptionOrNull()?.message}")
+            val ok = runCatching { pairUp(ctx, port, code.trim()) }.getOrDefault(false)
+            if (!ok) {
+                state.value = St("idle", "pairing handshake failed, check the code and port")
                 return@withContext
             }
             state.value = St("paired", "paired, connecting")
@@ -139,7 +272,7 @@ object Wireless {
             }
             state.value = St("connecting", "connecting on port $port")
             runCatching { adb?.close() }
-            val r = runCatching { Dadb.create("127.0.0.1", port, keys(ctx)) }
+            val r = runCatching { newAdb(ctx, port) }
             if (r.isFailure) {
                 state.value = St("idle", "connect failed: ${r.exceptionOrNull()?.message}")
                 return@withContext
