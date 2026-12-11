@@ -12,8 +12,8 @@ android {
         applicationId = "ai.venice.goldeneyes"
         minSdk = 29
         targetSdk = 34
-        versionCode = 5
-        versionName = "1.4"
+        versionCode = 6
+        versionName = "1.5"
         multiDexEnabled = true
     }
     compileOptions {
@@ -59,6 +59,6 @@ dependencies {
     implementation("org.smali:dexlib2:2.5.2") { exclude(group = "com.google.guava") }
     implementation("com.google.guava:guava:33.2.1-android")
     implementation("com.android.tools.build:apksig:8.1.0")
-    implementation("dev.mobile:dadb:1.2.+")
+    implementation("dev.mobile:dadb:1.2.10")
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
 }
