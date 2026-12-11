@@ -3,8 +3,8 @@ package ai.venice.goldeneyes
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
-import dev.mobile.dadb.Dadb
-import dev.mobile.dadb.PairingSpec
+import dadb.Dadb
+import dadb.PairingSpec
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
