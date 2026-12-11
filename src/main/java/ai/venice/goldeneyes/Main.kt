@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.jf.dexlib2.AccessFlags
 import org.jf.dexlib2.DexFileFactory
 import org.jf.dexlib2.Opcode
 import org.jf.dexlib2.Opcodes
@@ -47,6 +48,7 @@ import org.jf.dexlib2.iface.instruction.Instruction
 import org.jf.dexlib2.iface.instruction.ReferenceInstruction
 import org.jf.dexlib2.iface.reference.StringReference
 import org.jf.dexlib2.immutable.ImmutableExceptionHandler
+import org.jf.dexlib2.immutable.ImmutableMethod
 import org.jf.dexlib2.immutable.ImmutableMethodImplementation
 import org.jf.dexlib2.immutable.ImmutableTryBlock
 import org.jf.dexlib2.immutable.instruction.ImmutableInstruction21c
@@ -156,6 +158,16 @@ object Axml {
         if (o >= 0 && o + 4 <= b.size)
             ByteBuffer.wrap(b, o, 4).order(ByteOrder.LITTLE_ENDIAN).int
         else -1
+
+    // writes a well formed typed value: clears rawValue, sets size 8, res0 0, type and data
+    private fun setAttr(b: ByteArray, j: Int, type: Int, data: Int) {
+        val bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
+        bb.putInt(j + 8, -1)
+        bb.putShort(j + 12, 8.toShort())
+        b[j + 14] = 0
+        b[j + 15] = type.toByte()
+        bb.putInt(j + 16, data)
+    }
 
     private fun poolAt(b: ByteArray): Pair<Int, List<String>>? {
         if (b.size < 40) {
@@ -286,10 +298,7 @@ object Axml {
                     if (el == "application" && !flipped &&
                         (id == ATTR_EXTRACT || name == "extractNativeLibs")
                     ) {
-                        ByteBuffer.wrap(out, j + 12, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(-1)
-                        ByteBuffer.wrap(out, j + 16, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(-1)
-                        out[j + 15] = TYPE_INT_BOOLEAN.toByte()
-                        out[j + 14] = 0
+                        setAttr(out, j, TYPE_INT_BOOLEAN, -1)
                         flipped = true
                         notes += "extractNativeLibs forced to true"
                     }
@@ -299,10 +308,7 @@ object Axml {
                     ) {
                         val cur = i32(out, j + 16)
                         if (cur in 0..2_000_000_000) {
-                            ByteBuffer.wrap(out, j + 12, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(-1)
-                            ByteBuffer.wrap(out, j + 16, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(cur + 1)
-                            out[j + 15] = TYPE_INT_DEC.toByte()
-                            out[j + 14] = 0
+                            setAttr(out, j, TYPE_INT_DEC, cur + 1)
                             bumped = true
                             notes += "versionCode $cur bumped to ${cur + 1}"
                         }
@@ -387,6 +393,13 @@ object Dex {
         return starts[i] + shift[i]
     }
 
+    private fun isDirect(m: Method): Boolean {
+        val f = m.accessFlags
+        return f and AccessFlags.STATIC.value != 0 ||
+            f and AccessFlags.PRIVATE.value != 0 ||
+            f and AccessFlags.CONSTRUCTOR.value != 0
+    }
+
     fun injectLoad(bytes: ByteArray, lib: String, late: Boolean): Pair<ByteArray, Int> {
         val src = File.createTempFile("gex", ".dex")
         src.writeBytes(bytes)
@@ -430,12 +443,14 @@ object Dex {
                     }
 
                     val reg: Int = impl.registerCount
-                    if (reg >= 0xFFFF) {
+                    // parameters live at the top of the frame, so two fresh slots are needed:
+                    // one for the string, one so the new p0 stays intact
+                    if (reg > 0xFFFC) {
                         methods.add(m)
                         continue
                     }
-                    val grow: Int = if (reg > 255) 0 else 1
-                    val slot: Int = if (reg > 255) 0 else reg
+                    val grow = 2
+                    val slot = reg
 
                     val ref = ImmutableMethodReference(
                         "Ljava/lang/System;", "loadLibrary",
@@ -525,15 +540,25 @@ object Dex {
                     val built: ImmutableMethodImplementation =
                         ImmutableMethodImplementation(reg + grow, body, blocks, null)
 
-                    val entry: Method = object : Method by m {
-                        override fun getImplementation(): MethodImplementation = built
-                    }
-                    methods.add(entry)
+                    methods.add(
+                        ImmutableMethod(
+                            m.definingClass, m.name, m.parameters, m.returnType, m.accessFlags,
+                            m.annotations, m.hiddenApiRestrictions, built
+                        )
+                    )
                     hits++
                 }
 
+                // the pool serialises direct and virtual sets, never getMethods(), so all three are replaced
+                val direct = java.util.TreeSet<Method>()
+                val virtual = java.util.TreeSet<Method>()
+                for (m in methods) {
+                    if (isDirect(m)) direct.add(m) else virtual.add(m)
+                }
                 val rebuilt: ClassDef = object : ClassDef by c {
-                    override fun getMethods(): MutableSet<out Method> = methods.toMutableSet()
+                    override fun getMethods(): MutableSet<out Method> = (direct + virtual).toMutableSet()
+                    override fun getDirectMethods(): MutableSet<out Method> = direct
+                    override fun getVirtualMethods(): MutableSet<out Method> = virtual
                 }
                 pool.internClass(rebuilt)
             }
@@ -826,6 +851,9 @@ private fun signingBlockCert(apk: File, blockId: Int): ByteArray? = runCatching 
 }.getOrNull()
 
 private fun eocdOf(tail: ByteArray): Int? {
+    if (tail.size < 22) {
+        return null
+    }
     for (i in tail.size - 22 downTo 0) {
         if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4B.toByte() &&
             tail[i + 2] == 0x05.toByte() && tail[i + 3] == 0x06.toByte()
@@ -965,9 +993,22 @@ object V2 {
                     p += n
                 }
             }
+            // the eocd section must be hashed with the relocated cd offset already in place
+            fun chunkBytes(buf: ByteArray) {
+                var p = 0
+                while (p < buf.size) {
+                    val n = minOf(CHUNK, buf.size - p)
+                    val h = MessageDigest.getInstance("SHA-256")
+                    h.update(0xa5.toByte())
+                    h.update(le32(n))
+                    h.update(buf, p, n)
+                    outer.update(h.digest())
+                    p += n
+                }
+            }
             chunk(0L, cdOff.toLong())
             chunk(cdOff.toLong(), cdOff.toLong() + cdSize)
-            chunk(eocdAbs.toLong(), len)
+            chunkBytes(patchedEocd)
             val digest = outer.digest()
 
             val digests = ByteArrayOutputStream().apply {
