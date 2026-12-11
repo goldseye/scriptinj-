@@ -1,12 +1,17 @@
 package ai.venice.goldeneyes
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageInstaller
+import android.os.Build
 import java.io.File
 
-/** Installs a built apk through the real installer so failures come back with a reason. */
+/** Installs a built apk through the real installer, so a failure comes back with a reason. */
 object Installer {
+
+    private const val ACTION = "ai.venice.goldeneyes.INSTALLED"
 
     private fun readable(code: Int): String = when (code) {
         PackageInstaller.STATUS_FAILURE_ABORTED -> "install cancelled"
@@ -15,28 +20,58 @@ object Installer {
         PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> "incompatible with this device"
         PackageInstaller.STATUS_FAILURE_INVALID -> "the apk is malformed"
         PackageInstaller.STATUS_FAILURE_STORAGE -> "out of space"
-        PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> "incompatible"
         else -> "installer failure $code"
     }
 
-    fun install(ctx: Context, apk: File): String {
+    fun install(ctx: Context, apk: File, pkg: String): String {
         val installer = ctx.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-        params.setAppPackageName(ctx.packageName)
-        val id = runCatching { installer.createSession(params) }.getOrElse { return "could not open a session: ${it.message}" }
+        params.setAppPackageName(pkg)
+        val id = runCatching { installer.createSession(params) }
+            .getOrElse { return "could not open a session: ${it.message}" }
+
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, i: Intent?) {
+                val status = i?.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+                    ?: PackageInstaller.STATUS_FAILURE
+                val msg = i?.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                if (status == PackageInstaller.STATUS_SUCCESS) {
+                    Log.d("installed $pkg")
+                } else {
+                    Log.d("install failed: ${readable(status)}${if (msg != null) " ($msg)" else ""}")
+                }
+                runCatching { ctx.unregisterReceiver(this) }
+            }
+        }
+        val filter = IntentFilter(ACTION)
+        if (Build.VERSION.SDK_INT >= 33) {
+            ctx.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            ctx.registerReceiver(receiver, filter)
+        }
+
         runCatching {
             installer.openSession(id).use { session ->
-                apk.inputStream().use { input ->
-                    session.openWrite("ge.apk", 0, apk.length()).use { out -> input.copyTo(out) }
+                val out = session.openWrite("ge.apk", 0, apk.length())
+                try {
+                    apk.inputStream().use { input -> input.copyTo(out) }
+                    session.fsync(out)
+                } finally {
+                    out.close()
                 }
-                session.fsync(session.openWrite("ge.apk", 0, apk.length()).also { it.close() }.let { session.openWrite("ge.apk", 0, apk.length()).also { it.close() }; "ge.apk" })
-                val intent = Intent(ctx, MainActivity::class.java)
-                session.commit(PendingIntent.getActivity(ctx, id, intent, PendingIntent.FLAG_MUTABLE).intentSender)
+                val intent = Intent(ACTION).setPackage(ctx.packageName)
+                session.commit(
+                    PendingIntent.getBroadcast(
+                        ctx, id, intent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                    ).intentSender
+                )
             }
         }.onFailure {
             runCatching { installer.abandonSession(id) }
+            runCatching { ctx.unregisterReceiver(receiver) }
             return "could not write the apk: ${it.message}"
         }
-        return "installer opened"
+        return "installer started"
     }
 }
