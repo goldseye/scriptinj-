@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -97,12 +98,14 @@ private const val MAX_APK = 2L * 1024 * 1024 * 1024
 private const val BLOCK_V2 = 0x7109871a
 private const val BLOCK_V3: Int = -262969152 // 0xf05368c0, overflows Int as a literal
 private const val PLAY = "com.android.vending"
+private const val MIN_SDK = 29
 
 private const val ARM_EARLY = 0
 private const val ARM_NORMAL = 15_000
 private const val ARM_LATE = 60_000
 
 private const val BUF = 1 shl 16
+private const val GP_FLAGS = 0x0800
 
 private val ACTIVITY_BASES = setOf(
     "Landroid/app/Activity;",
@@ -163,6 +166,23 @@ private fun copyStream(i: InputStream, f: File): Long {
     return t
 }
 
+private fun hexToBytes(h: String): ByteArray? = runCatching {
+    h.trim().chunked(2).map { c -> c.toInt(16).toByte() }.toByteArray()
+}.getOrNull()
+
+/** true when the installed package is one of our builds, whether the guard masks the cert or not */
+fun patchedInstalled(ctx: Context, pkg: String): Boolean = runCatching {
+    val want = ArrayList<ByteArray>()
+    runCatching { want += File(ctx.filesDir, "ge.crt").readBytes() }
+    runCatching { hexToBytes(File(ctx.filesDir, "origcert.hex").readText())?.let { want += it } }
+    if (want.isEmpty()) {
+        return@runCatching false
+    }
+    val pi = ctx.packageManager.getPackageInfo(pkg, PackageManager.GET_SIGNATURES)
+    val got = pi.signatures?.firstOrNull()?.toByteArray() ?: return@runCatching false
+    want.any { it.contentEquals(got) }
+}.getOrDefault(false)
+
 // ---------------------------------------------------------------- axml
 
 object Axml {
@@ -176,7 +196,6 @@ object Axml {
             ByteBuffer.wrap(b, o, 4).order(ByteOrder.LITTLE_ENDIAN).int
         else -1
 
-    // writes a well formed typed value: clears rawValue, sets size 8, res0 0, type and data
     private fun setAttr(b: ByteArray, j: Int, type: Int, data: Int) {
         val bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
         bb.putInt(j + 8, -1)
@@ -456,8 +475,6 @@ object Dex {
                 }
 
                 val reg: Int = impl.registerCount
-                // parameters live at the top of the frame, so two fresh slots are needed:
-                // one for the string, one so the new p0 stays intact
                 if (reg > 0xFFFC) {
                     methods.add(m)
                     continue
@@ -562,7 +579,6 @@ object Dex {
                 hits++
             }
 
-            // the pool serialises direct and virtual sets, never getMethods(), so all three are replaced
             val direct = java.util.TreeSet<Method>()
             val virtual = java.util.TreeSet<Method>()
             for (m in methods) {
@@ -945,7 +961,8 @@ object V2 {
     private const val MAGIC = "APK Sig Block 42"
     private const val BLOCK_ID = 0x7109871a
     private const val PAD_ID = 0x42726577
-    private const val ALG = 0x0103
+    private const val DIGEST_ALG = 1 // CHUNKED_SHA256, not a signature algorithm id
+    private const val SIG_ALG = 0x0103 // RSASSA-PKCS1-v1_5 with SHA-256
     private const val CHUNK = 1 shl 20
 
     private fun le32(v: Int): ByteArray =
@@ -1002,7 +1019,6 @@ object V2 {
                     p += n
                 }
             }
-            // the eocd section must be hashed with the relocated cd offset already in place
             fun chunkBytes(buf: ByteArray) {
                 var p = 0
                 while (p < buf.size) {
@@ -1021,7 +1037,7 @@ object V2 {
             val digest = outer.digest()
 
             val digests = ByteArrayOutputStream().apply {
-                write(le32(ALG))
+                write(le32(DIGEST_ALG))
                 write(le32(32))
                 write(digest)
             }.toByteArray()
@@ -1050,7 +1066,7 @@ object V2 {
             }.toByteArray()
             val sig = Signature.getInstance("SHA256withRSA").apply { initSign(key); update(toSign) }.sign()
             val signatures = ByteArrayOutputStream().apply {
-                write(le32(ALG))
+                write(le32(SIG_ALG))
                 write(le32(sig.size))
                 write(sig)
             }.toByteArray()
@@ -1133,7 +1149,6 @@ class ZipWriter(private val out: File) {
         o.write((v shr 24) and 0xFF)
     }
 
-    // copies src into dst while hashing, returns the crc of the raw bytes
     private fun copyCrc(src: File, dst: File): Long {
         val c = CRC32()
         val buf = ByteArray(BUF)
@@ -1150,7 +1165,6 @@ class ZipWriter(private val out: File) {
         return c.value
     }
 
-    // streams src through a deflater into dst, returns the crc of the raw bytes
     private fun deflateCrc(src: File, dst: File): Long {
         val c = CRC32()
         val def = Deflater(Deflater.DEFAULT_COMPRESSION, true)
@@ -1213,7 +1227,7 @@ class ZipWriter(private val out: File) {
             val h = ByteArrayOutputStream()
             u32(h, 0x04034b50)
             u16(h, 20)
-            u16(h, 0)
+            u16(h, GP_FLAGS)
             u16(h, method)
             u16(h, 0)
             u16(h, 0x5C21)
@@ -1231,7 +1245,7 @@ class ZipWriter(private val out: File) {
             u32(e, 0x02014b50)
             u16(e, 20)
             u16(e, 20)
-            u16(e, 0)
+            u16(e, GP_FLAGS)
             u16(e, method)
             u16(e, 0)
             u16(e, 0x5C21)
@@ -1598,10 +1612,12 @@ fun seedPresets(ctx: Context) {
 // ---------------------------------------------------------------- live helpers
 
 suspend fun injectScript(ctx: Context, t: Target, script: String, launch: Boolean) {
-    val hex = runCatching { File(ctx.filesDir, "origcert.hex").readText() }.getOrNull()
-    val cert = hex?.let {
-        runCatching { it.trim().chunked(2).map { c -> c.toInt(16).toByte() }.toByteArray() }.getOrNull()
+    if (!patchedInstalled(ctx, t.pkg)) {
+        Log.d("${t.pkg} is the store copy - install the built apk first, then inject")
+        return
     }
+    val hex = runCatching { File(ctx.filesDir, "origcert.hex").readText() }.getOrNull()
+    val cert = hex?.let { hexToBytes(it) }
     val body = if (cert != null) guardScript(t.pkg, cert, 0) + "\n" + script else script
     val r = Wireless.push(t.pkg, body)
     Log.d(r)
@@ -1750,11 +1766,11 @@ fun pipeline(ctx: Context, o: Options) = flow {
             val cert = signer.certOf(id.second)
             ApkSigner.Builder(listOf(ApkSigner.SignerConfig.Builder("goldeneyes", id.first, listOf(cert)).build()))
                 .setInputApk(unsigned).setOutputApk(signed)
-                .setV1SigningEnabled(false).setV2SigningEnabled(true).setV3SigningEnabled(true)
-                .setMinSdkVersion(32).build().sign()
+                .setV1SigningEnabled(true).setV2SigningEnabled(true).setV3SigningEnabled(true)
+                .setMinSdkVersion(MIN_SDK).build().sign()
             signed.copyTo(unsigned, true)
             signedOk = true
-            Log.d("apksig signed v2 and v3.")
+            Log.d("apksig signed v1, v2 and v3.")
         }.onFailure {
             Log.d("apksig failed (${it.javaClass.simpleName}: ${it.message}), using the built in v2 signer.")
             signed.delete()
@@ -1772,7 +1788,7 @@ fun pipeline(ctx: Context, o: Options) = flow {
         emit(Progress(Stage.VERIFY, 0.82f))
         val verdict = runCatching {
             val r = ApkVerifier.Builder(unsigned)
-                .setMinCheckedPlatformVersion(32)
+                .setMinCheckedPlatformVersion(MIN_SDK)
                 .build().verify()
             if (r.isVerified) null
             else r.allErrors.take(4).joinToString("; ") { it.toString() }
@@ -1787,8 +1803,9 @@ fun pipeline(ctx: Context, o: Options) = flow {
         val pi = runCatching {
             ctx.packageManager.getPackageArchiveInfo(unsigned.absolutePath, 0)
         }.getOrNull()
-        if (pi?.packageName != null) {
-            Log.d("Package parses as ${pi.packageName}.")
+        val parsed = pi?.packageName != null
+        if (parsed) {
+            Log.d("Package parses as ${pi?.packageName}.")
         } else {
             Log.d("Package manager could not parse the apk.")
         }
@@ -1801,7 +1818,8 @@ fun pipeline(ctx: Context, o: Options) = flow {
             Log.d("Save to Downloads failed.")
         }
 
-        if (saved != null && good) {
+        val usable = good && parsed && saved != null
+        if (usable) {
             runCatching {
                 ctx.startActivity(
                     Intent(Intent.ACTION_VIEW)
@@ -1809,9 +1827,11 @@ fun pipeline(ctx: Context, o: Options) = flow {
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                 )
             }.onFailure { Log.d("Installer did not open: ${it.message}") }
+        } else {
+            Log.d("Not opening the installer, the build did not check out.")
         }
 
-        emit(Progress(Stage.DONE, 1f, if (good) "verified" else "unverified"))
+        emit(Progress(Stage.DONE, 1f, if (usable) "verified" else "unverified"))
     } catch (t: Throwable) {
         Log.d("Failed: ${t.javaClass.simpleName}: ${t.message}")
         throw t
@@ -1860,6 +1880,7 @@ private fun Shell() {
     var delay by remember { mutableStateOf(ARM_LATE) }
     var prog by remember { mutableStateOf<Progress?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
+    var lastApk by remember { mutableStateOf<String?>(null) }
     var pairCode by remember { mutableStateOf("") }
     var pairPort by remember { mutableStateOf("") }
     val logs by Log.lines.collectAsState()
@@ -1878,6 +1899,7 @@ private fun Shell() {
         }
         val t = target ?: return@LaunchedEffect
         err = null
+        lastApk = null
         runCatching { pipeline(ctx, Options(t, script, live, guard, delay)).collect { prog = it } }
             .onFailure { err = it.message }
         scr = Scr.DONE
@@ -2084,22 +2106,31 @@ private fun Shell() {
 
                     Scr.DONE -> Column(Modifier.verticalScroll(rememberScrollState())) {
                         val okSign = logs.any { it.startsWith("Signature self check passed") }
+                        val okParse = logs.any { it.startsWith("Package parses as") }
+                        val saved = logs.any { it.startsWith("Saved to Downloads") }
+                        val clean = okSign && okParse && saved
                         Text(
                             when {
                                 err != null -> "failed"
-                                okSign -> "apk built and verified"
-                                else -> "apk built, signature not confirmed"
+                                clean -> "apk built and verified"
+                                else -> "apk built, but it did not check out"
                             },
-                            color = if (err == null && okSign) Gold else Bad,
+                            color = if (err == null && clean) Gold else Bad,
                             fontSize = 16.sp
                         )
                         err?.let { Text(it, color = Ink, fontSize = 12.sp) }
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "Saved to Downloads. Uninstall the store copy first, the key is different.",
+                            if (clean) {
+                                "1. uninstall the store copy. 2. install this apk. " +
+                                    "3. launch it once so the gadget arms. 4. come back and inject scripts live."
+                            } else {
+                                "Read the log below before installing. An apk that fails either check " +
+                                    "will be rejected as invalid."
+                            },
                             color = Muted, fontSize = 11.sp
                         )
-                        if (live) {
+                        if (clean && live) {
                             Spacer(Modifier.height(12.dp))
                             Text("live", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             Text(wst.note, color = if (wst.connected) Gold else Muted, fontSize = 10.sp)
@@ -2131,22 +2162,16 @@ private fun Shell() {
                                     }
                                 }
                                 Spacer(Modifier.width(6.dp))
-                                Btn("run") {
+                                Btn("push + launch") {
                                     scope.launch {
                                         val t = target ?: return@launch
-                                        runCatching {
-                                            val i = ctx.packageManager.getLaunchIntentForPackage(t.pkg)
-                                            if (i != null) {
-                                                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                ctx.startActivity(i)
-                                            }
-                                        }.onFailure { Log.d("launch failed: ${it.message}") }
+                                        injectScript(ctx, t, script, true)
                                     }
                                 }
                             }
                             Text(
-                                "tapping a script injects it and cancels whatever was loaded before, " +
-                                    "the game keeps running. unload clears everything.",
+                                "the game must be the installed build, launched at least once. " +
+                                    "tapping a script replaces whatever was loaded, the game keeps running.",
                                 color = Muted, fontSize = 9.sp
                             )
                         }
