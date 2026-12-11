@@ -234,17 +234,18 @@ object Axml {
                 }
             }.onFailure { out += "" }
         }
-        return off to out
+        val list: List<String> = out
+        return Pair(off, list)
     }
 
     fun patch(b: ByteArray): Pair<ByteArray, List<String>> {
         val notes = ArrayList<String>()
-        val pool = poolAt(b) ?: return b to listOf("manifest string pool unreadable, left as is")
+        val pool = poolAt(b) ?: return Pair(b, listOf("manifest string pool unreadable, left as is"))
         val (poolOff, strings) = pool
         val poolSize = i32(b, poolOff + 4)
         val poolEnd = poolOff + poolSize
         if (poolSize <= 0 || poolEnd > b.size) {
-            return b to listOf("manifest pool malformed, left as is")
+            return Pair(b, listOf("manifest pool malformed, left as is"))
         }
 
         val out = b.copyOf()
@@ -321,7 +322,8 @@ object Axml {
         if (!bumped) {
             notes += "versionCode not bumped"
         }
-        return out to notes
+        val list: List<String> = notes
+        return Pair(out, list)
     }
 }
 
