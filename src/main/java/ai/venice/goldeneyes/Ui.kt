@@ -1,6 +1,9 @@
 package ai.venice.goldeneyes
 
 import android.content.Context
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -36,7 +39,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private enum class Pg { HOME, PICK, SCRIPTS, WORK }
+private enum class Pg { HOME, PICK, SCRIPTS, WORK, LIVE }
 
 @Composable
 fun App(ctx: Context) {
@@ -50,16 +53,24 @@ fun App(ctx: Context) {
     var apps by remember { mutableStateOf<List<Target>?>(null) }
     var busy by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
+    var armNote by remember { mutableStateOf("") }
     var prog by remember { mutableStateOf<Progress?>(null) }
     val link by Wireless.state.collectAsState()
     val logs by Log.lines.collectAsState()
     val scope = rememberCoroutineScope()
+    val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     fun tick() { if (sound) Sounds.click(ctx) }
 
-    LaunchedEffect(Unit) {
-        apps = withContext(Dispatchers.IO) { listApps(ctx) }
+    fun load() {
+        scope.launch {
+            val list = withContext(Dispatchers.IO) { listApps(ctx) }
+            withContext(Dispatchers.IO) { Thumbs.preload(ctx, list.map { it.pkg }) }
+            apps = list
+        }
     }
+
+    LaunchedEffect(Unit) { load() }
     DisposableEffect(Unit) { onDispose { Sounds.release() } }
 
     val delay = when (stealth) { 2 -> 0; 0 -> 25; else -> 6 }
@@ -84,13 +95,20 @@ fun App(ctx: Context) {
                             when (which) {
                                 1 -> { mode = 1; scr = Pg.PICK }
                                 2 -> {
-                                    if (!link.connected) { settings = true }
-                                    else { mode = 3; scr = Pg.WORK; note = "" }
+                                    if (!link.connected) {
+                                        settings = true
+                                    } else {
+                                        if (Build.VERSION.SDK_INT >= 33) {
+                                            notifPerm.launch("android.permission.POST_NOTIFICATIONS")
+                                        }
+                                        LiveService.start(ctx)
+                                        note = ""
+                                        scr = Pg.LIVE
+                                    }
                                 }
                                 3 -> scr = Pg.SCRIPTS
                                 4 -> {
-                                    if (!link.connected) { settings = true }
-                                    else { mode = 2; scr = Pg.PICK }
+                                    if (!link.connected) { settings = true } else { mode = 2; scr = Pg.PICK }
                                 }
                             }
                         },
@@ -101,6 +119,7 @@ fun App(ctx: Context) {
                         apps = apps,
                         title = if (mode == 1) "patch which game?" else "spawn into which game?",
                         onBack = { scr = Pg.HOME },
+                        onRefresh = { tick(); apps = null; load() },
                         onPick = { t ->
                             tick()
                             note = ""
@@ -134,6 +153,13 @@ fun App(ctx: Context) {
                         logs = logs,
                         onBack = { scr = Pg.HOME; prog = null; note = "" }
                     )
+
+                    Pg.LIVE -> Stock(ctx, apps) {
+                        Wireless.close()
+                        LiveService.stop(ctx)
+                        scr = Pg.HOME
+                        Log.clear()
+                    }
                 }
             }
 
@@ -145,11 +171,11 @@ fun App(ctx: Context) {
                     stealth = stealth,
                     connected = link.connected,
                     phase = link.phase,
-                    note = note,
+                    note = armNote,
                     onDark = { dark = it; Prefs.setDark(ctx, it) },
                     onSound = { sound = it; Prefs.setSound(ctx, it) },
                     onStealth = { stealth = it; Prefs.setStealth(ctx, it) },
-                    onArm = { scope.launch { note = arm(ctx) } },
+                    onArm = { scope.launch { armNote = arm(ctx) } },
                     onClose = { settings = false }
                 )
             }
@@ -325,6 +351,7 @@ private fun Picker(
     apps: List<Target>?,
     title: String,
     onBack: () -> Unit,
+    onRefresh: () -> Unit,
     onPick: (Target) -> Unit
 ) {
     val pal = LocalPal.current
@@ -332,6 +359,8 @@ private fun Picker(
         SmallBtn("back", onBack)
         Spacer(Modifier.width(9.dp))
         Text(title, color = pal.ink, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.weight(1f))
+        SmallBtn("refresh", onRefresh)
     }
     Spacer(Modifier.height(10.dp))
     if (apps == null) {
@@ -377,18 +406,19 @@ private fun Picker(
 private fun Scripts(onBack: () -> Unit, tick: () -> Unit) {
     val ctx = LocalContext.current
     val pal = LocalPal.current
-    val dir = presetDir(ctx)
+    val dir = remember { presetDir(ctx).also { runCatching { it.mkdirs() } } }
     var files by remember { mutableStateOf(dir.listFiles()?.filter { it.isFile && it.name.endsWith(".js") } ?: emptyList()) }
+
+    fun reread() {
+        files = dir.listFiles()?.filter { it.isFile && it.name.endsWith(".js") } ?: emptyList()
+    }
 
     Row(verticalAlignment = Alignment.CenterVertically) {
         SmallBtn("back", onBack)
         Spacer(Modifier.width(9.dp))
         Text("your scripts", color = pal.ink, fontSize = 11.sp, fontWeight = FontWeight.Medium)
         Spacer(Modifier.weight(1f))
-        SmallBtn("refresh") {
-            tick()
-            files = dir.listFiles()?.filter { it.isFile && it.name.endsWith(".js") } ?: emptyList()
-        }
+        SmallBtn("refresh") { tick(); reread() }
     }
     Spacer(Modifier.height(8.dp))
     Text(dir.absolutePath, color = pal.muted, fontSize = 8.5.sp)
@@ -430,11 +460,10 @@ private fun Work(
     onBack: () -> Unit
 ) {
     val pal = LocalPal.current
-    val title = if (mode == 2) "spawn & hide" else "patch"
     Row(verticalAlignment = Alignment.CenterVertically) {
         SmallBtn("back", onBack)
         Spacer(Modifier.width(9.dp))
-        Text(title, color = pal.ink, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        Text(if (mode == 2) "spawn & hide" else "patch", color = pal.ink, fontSize = 11.sp, fontWeight = FontWeight.Medium)
     }
     Spacer(Modifier.height(12.dp))
     if (prog != null) {
@@ -634,6 +663,7 @@ private fun Field(value: String, hint: String, modifier: Modifier, change: (Stri
             value = value,
             onValueChange = change,
             singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
             textStyle = androidx.compose.ui.text.TextStyle(color = pal.ink, fontSize = 9.5.sp),
             cursorBrush = androidx.compose.ui.graphics.SolidColor(pal.gold)
         )
