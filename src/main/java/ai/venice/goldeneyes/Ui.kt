@@ -5,9 +5,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -18,9 +16,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -72,7 +68,9 @@ fun App(ctx: Context) {
     var note by remember { mutableStateOf("") }
     var armNote by remember { mutableStateOf("") }
     var prog by remember { mutableStateOf<Progress?>(null) }
-    var toast by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var toastOn by remember { mutableStateOf(false) }
+    var toastText by remember { mutableStateOf("") }
+    var toastGood by remember { mutableStateOf(true) }
     var defaultName by remember { mutableStateOf(Prefs.defaultScript(ctx)) }
     val link by Wireless.state.collectAsState()
     val logs by Log.lines.collectAsState()
@@ -83,7 +81,9 @@ fun App(ctx: Context) {
     fun fire(kind: SoundKind) { if (sound) Sounds.play(ctx, kind) }
 
     fun say(text: String, good: Boolean = true) {
-        toast = text to good
+        toastText = text
+        toastGood = good
+        toastOn = true
         fire(if (good) SoundKind.OK else SoundKind.BAD)
     }
 
@@ -115,10 +115,10 @@ fun App(ctx: Context) {
     }
 
     LaunchedEffect(Unit) { load() }
-    LaunchedEffect(toast) {
-        if (toast == null) return@LaunchedEffect
-        delay(1600)
-        toast = null
+    LaunchedEffect(toastOn) {
+        if (!toastOn) return@LaunchedEffect
+        delay(1700)
+        toastOn = false
     }
     DisposableEffect(Unit) { onDispose { Sounds.release() } }
 
@@ -222,7 +222,10 @@ fun App(ctx: Context) {
                                         logs = logs,
                                         onBack = { scr = Pg.HOME },
                                         onCopy = { copy(logs.joinToString("\n")) },
-                                        onClear = { Log.clear() }
+                                        onClear = {
+                                            Log.clear()
+                                            say("log cleared")
+                                        }
                                     )
 
                                     Pg.WORK -> Work(
@@ -284,56 +287,31 @@ fun App(ctx: Context) {
 
                 Box(Modifier.align(Alignment.TopCenter).padding(top = 62.dp)) {
                     AnimatedVisibility(
-                        visible = toast != null,
+                        visible = toastOn,
                         enter = slideInVertically(tween(200)) { -it } + fadeIn(tween(150)),
                         exit = slideOutVertically(tween(180)) { -it } + fadeOut(tween(140))
                     ) {
-                        val t = toast
-                        if (t != null) {
-                            val good = t.second
-                            Row(
-                                Modifier
-                                    .clip(RoundedCornerShape(99.dp))
-                                    .background(pal.panel)
-                                    .border(1.dp, if (good) pal.good else pal.bad, RoundedCornerShape(99.dp))
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (good) {
-                                    Tick(pal.good)
-                                    Spacer(Modifier.width(7.dp))
-                                } else {
-                                    Ic(Ic.INFO, pal.bad, 12.dp)
-                                    Spacer(Modifier.width(7.dp))
-                                }
-                                Text(t.first, color = pal.ink, fontSize = 10.sp)
+                        Row(
+                            Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(pal.panel)
+                                .border(1.dp, if (toastGood) pal.good else pal.bad, RoundedCornerShape(99.dp))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (toastGood) {
+                                Tick(pal.good)
+                            } else {
+                                Ic(Ic.INFO, pal.bad, 12.dp)
                             }
+                            Spacer(Modifier.width(7.dp))
+                            Text(toastText, color = pal.ink, fontSize = 10.sp)
                         }
                     }
                 }
             }
         }
     }
-}
-
-@Composable
-private fun rememberTap(kind: SoundKind = SoundKind.CLICK, onClick: () -> Unit): Modifier {
-    val src = remember { MutableInteractionSource() }
-    val held by src.collectIsPressedAsState()
-    val over by src.collectIsHoveredAsState()
-    val s by animateFloatAsState(
-        if (held) 0.955f else if (over) 1.028f else 1f,
-        spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow),
-        label = "tap"
-    )
-    val fire = LocalSound.current
-    return Modifier
-        .graphicsLayer { scaleX = s; scaleY = s }
-        .hoverable(src)
-        .clickable(interactionSource = src, indication = null) {
-            fire(kind)
-            onClick()
-        }
 }
 
 @Composable
@@ -516,11 +494,11 @@ private fun Picker(
 ) {
     val pal = LocalPal.current
     Row(verticalAlignment = Alignment.CenterVertically) {
-        SmallBtn("back", onBack)
+        SmallBtn("back", onBack = onBack)
         Spacer(Modifier.width(9.dp))
         Text(title, color = pal.ink, fontSize = 11.sp, fontWeight = FontWeight.Medium)
         Spacer(Modifier.weight(1f))
-        SmallBtn("refresh", onRefresh)
+        SmallBtn("refresh", onBack = onRefresh)
     }
     Spacer(Modifier.height(10.dp))
     if (apps == null) {
@@ -563,7 +541,11 @@ private fun Picker(
 }
 
 @Composable
-private fun Scripts(onBack: () -> Unit, onPaste: ((String) -> Unit) -> Unit, onSay: (String, Boolean) -> Unit) {
+private fun Scripts(
+    onBack: () -> Unit,
+    onPaste: ((String) -> Unit) -> Unit,
+    onSay: (String, Boolean) -> Unit
+) {
     val ctx = LocalContext.current
     val pal = LocalPal.current
     val dir = remember { presetDir(ctx).also { runCatching { it.mkdirs() } } }
@@ -588,16 +570,19 @@ private fun Scripts(onBack: () -> Unit, onPaste: ((String) -> Unit) -> Unit, onS
             return
         }
         runCatching { File(dir, "$n.js").writeText(draft) }
-            .onSuccess { onSay("saved $n.js", true); reread() }
+            .onSuccess {
+                onSay("saved $n.js", true)
+                reread()
+            }
             .onFailure { onSay(it.message ?: "save failed", false) }
     }
 
     Row(verticalAlignment = Alignment.CenterVertically) {
-        SmallBtn("back", onBack)
+        SmallBtn("back", onBack = onBack)
         Spacer(Modifier.width(9.dp))
         Text("your scripts", color = pal.ink, fontSize = 11.sp, fontWeight = FontWeight.Medium)
         Spacer(Modifier.weight(1f))
-        SmallBtn("refresh") { reread() }
+        SmallBtn("refresh", onBack = ::reread)
     }
     Spacer(Modifier.height(8.dp))
     Text(dir.absolutePath, color = pal.muted, fontSize = 8.5.sp)
@@ -605,7 +590,7 @@ private fun Scripts(onBack: () -> Unit, onPaste: ((String) -> Unit) -> Unit, onS
     Row {
         Field(name, "name", Modifier.weight(1f)) { name = it }
         Spacer(Modifier.width(6.dp))
-        SmallBtn("paste") { onPaste { draft = it } }
+        SmallBtn("paste", onBack = { onPaste { draft = it } })
         Spacer(Modifier.width(6.dp))
         SmallBtn("save", SoundKind.OK) { save() }
     }
@@ -635,7 +620,10 @@ private fun Scripts(onBack: () -> Unit, onPaste: ((String) -> Unit) -> Unit, onS
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
                     .border(1.dp, pal.line, RoundedCornerShape(10.dp))
-                    .then(rememberTap(SoundKind.CLICK) { draft = runCatching { f.readText() }.getOrDefault(""); name = f.name.removeSuffix(".js") })
+                    .then(rememberTap(SoundKind.CLICK) {
+                        draft = runCatching { f.readText() }.getOrDefault("")
+                        name = f.name.removeSuffix(".js")
+                    })
                     .padding(horizontal = 10.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -658,10 +646,12 @@ private fun Scripts(onBack: () -> Unit, onPaste: ((String) -> Unit) -> Unit, onS
 private fun Defaults(current: String, onBack: () -> Unit, onPick: (String) -> Unit) {
     val ctx = LocalContext.current
     val pal = LocalPal.current
-    val files = remember { presetDir(ctx).listFiles()?.filter { it.isFile && it.name.endsWith(".js") }?.sortedBy { it.name } ?: emptyList() }
+    val files = remember {
+        presetDir(ctx).listFiles()?.filter { it.isFile && it.name.endsWith(".js") }?.sortedBy { it.name } ?: emptyList()
+    }
 
     Row(verticalAlignment = Alignment.CenterVertically) {
-        SmallBtn("back", onBack)
+        SmallBtn("back", onBack = onBack)
         Spacer(Modifier.width(9.dp))
         Text("default script", color = pal.ink, fontSize = 11.sp, fontWeight = FontWeight.Medium)
     }
@@ -685,7 +675,14 @@ private fun Defaults(current: String, onBack: () -> Unit, onPick: (String) -> Un
                     .padding(horizontal = 10.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(f.name, color = if (on) pal.gold else pal.ink, fontSize = 10.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    f.name,
+                    color = if (on) pal.gold else pal.ink,
+                    fontSize = 10.sp,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 if (on) Tick(pal.gold)
             }
             Spacer(Modifier.height(6.dp))
@@ -697,13 +694,13 @@ private fun Defaults(current: String, onBack: () -> Unit, onPick: (String) -> Un
 private fun Logs(logs: List<String>, onBack: () -> Unit, onCopy: () -> Unit, onClear: () -> Unit) {
     val pal = LocalPal.current
     Row(verticalAlignment = Alignment.CenterVertically) {
-        SmallBtn("back", onBack)
+        SmallBtn("back", onBack = onBack)
         Spacer(Modifier.width(9.dp))
         Text("log", color = pal.ink, fontSize = 11.sp, fontWeight = FontWeight.Medium)
         Spacer(Modifier.weight(1f))
-        SmallBtn("copy") { onCopy() }
+        SmallBtn("copy", onBack = onCopy)
         Spacer(Modifier.width(6.dp))
-        SmallBtn("clear") { onClear() }
+        SmallBtn("clear", onBack = onClear)
     }
     Spacer(Modifier.height(8.dp))
     Text("copy sends the whole log to the clipboard so you can paste it.", color = pal.muted, fontSize = 9.sp)
@@ -726,11 +723,11 @@ private fun Work(
 ) {
     val pal = LocalPal.current
     Row(verticalAlignment = Alignment.CenterVertically) {
-        SmallBtn("back", onBack)
+        SmallBtn("back", onBack = onBack)
         Spacer(Modifier.width(9.dp))
         Text(if (mode == 2) "spawn & hide" else "patch", color = pal.ink, fontSize = 11.sp, fontWeight = FontWeight.Medium)
         Spacer(Modifier.weight(1f))
-        SmallBtn("copy log") { onCopy() }
+        SmallBtn("copy log", onBack = onCopy)
     }
     Spacer(Modifier.height(12.dp))
     if (prog != null) {
@@ -871,10 +868,10 @@ private fun Settings(
     )
     Spacer(Modifier.height(2.dp))
     Slider(
-        value = armDelay.toFloat(),
+        value = armDelay.coerceIn(0, 60_000).toFloat(),
         onValueChange = { onDelay((it / 500f).toInt() * 500) },
         onValueChangeFinished = { fire(SoundKind.SLIDER) },
-        valueRange = 0f..60000f,
+        valueRange = 0f..60_000f,
         colors = SliderDefaults.colors(
             thumbColor = pal.gold,
             activeTrackColor = pal.gold,
@@ -917,13 +914,13 @@ private fun Settings(
     }
     Spacer(Modifier.height(7.dp))
     Row {
-        SmallBtn(if (connected) "reconnect" else "connect") {
+        SmallBtn(if (connected) "reconnect" else "connect", onBack = {
             scope.launch { Wireless.connect(ctx, port.toIntOrNull() ?: 0) }
-        }
+        })
         Spacer(Modifier.width(6.dp))
-        SmallBtn("arm helper") { onArm() }
+        SmallBtn("arm helper", onBack = onArm)
         Spacer(Modifier.width(6.dp))
-        SmallBtn("forget") { Wireless.forget(ctx) }
+        SmallBtn("forget", onBack = { Wireless.forget(ctx) })
     }
     if (pairNote.isNotBlank() || note.isNotBlank()) {
         Spacer(Modifier.height(7.dp))
@@ -970,13 +967,17 @@ private fun Field(value: String, hint: String, modifier: Modifier, change: (Stri
 }
 
 @Composable
-private fun SmallBtn(text: String, kind: SoundKind = SoundKind.CLICK, onClick: () -> Unit) {
+private fun SmallBtn(
+    text: String,
+    kind: SoundKind = SoundKind.CLICK,
+    onBack: () -> Unit
+) {
     val pal = LocalPal.current
     Box(
         Modifier
             .clip(RoundedCornerShape(8.dp))
             .border(1.dp, pal.line, RoundedCornerShape(8.dp))
-            .then(rememberTap(kind) { onClick() })
+            .then(rememberTap(kind) { onBack() })
             .padding(horizontal = 10.dp, vertical = 7.dp)
     ) {
         Text(text, color = pal.muted, fontSize = 9.5.sp)
