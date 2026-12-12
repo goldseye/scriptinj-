@@ -590,7 +590,12 @@ private fun Scripts(
             .onFailure { onSay(it.message ?: "save failed", false) }
     }
 
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
         SmallBtn("back", onBack = onBack)
         Spacer(Modifier.width(9.dp))
         Text("your scripts", color = pal.ink, fontSize = 11.sp, fontWeight = FontWeight.Medium)
@@ -626,7 +631,7 @@ private fun Scripts(
         )
     }
     Spacer(Modifier.height(10.dp))
-    Column(Modifier.verticalScroll(rememberScrollState())) {
+    Column {
         files.forEach { f ->
             Row(
                 Modifier
@@ -652,7 +657,7 @@ private fun Scripts(
     Text(
         "tap a script to load it into the editor. the default one is what patch and spawn load.",
         color = pal.muted, fontSize = 9.sp, lineHeight = 13.sp
-    )
+    }
 }
 
 @Composable
