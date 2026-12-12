@@ -19,9 +19,11 @@ object Runtime {
 
     private suspend fun sh(cmd: String): String = Wireless.exec(cmd).trim()
 
+    private suspend fun executable(path: String): Boolean =
+        sh("test -x $path && echo y || echo n") == "y"
+
     suspend fun installed(): Pair<Boolean, Boolean> = withContext(Dispatchers.IO) {
-        (sh("test -x $SERVER && echo y || echo n") == "y") to
-            (sh("test -x $INJECT && echo y || echo n") == "y")
+        executable(SERVER) to executable(INJECT)
     }
 
     suspend fun pushAsset(ctx: Context, asset: String, dest: String): String =
@@ -33,7 +35,7 @@ object Runtime {
                 if (r.startsWith("pushed")) sh("chmod 755 $dest")
                 "$asset $r"
             } catch (t: Throwable) {
-                "$asset missing: ${t.message}"
+                "$asset missing from the build: ${t.message}"
             } finally {
                 tmp.delete()
             }
@@ -56,6 +58,8 @@ object Runtime {
         sh("monkey -p $pkg -c android.intent.category.LAUNCHER 1 2>&1")
 
     suspend fun attach(pid: String, script: String, port: Int): String {
+        if (!executable(INJECT)) return "the injector is not on the device, tap arm first"
+        if (serverPid().isBlank()) return "the server is not running, tap arm first"
         detach()
         val pushed = Wireless.pushText(SCRIPT, script)
         if (!pushed.startsWith("pushed")) return pushed
