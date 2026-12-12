@@ -114,6 +114,11 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
             status = "the game is not running"
             return
         }
+        // a patched install already carries the guard, a store copy does not
+        if (!patchedInstalled(ctx, t.pkg)) {
+            failed = true
+            status = "this is the store copy - the guard will not arm, use build apk for a patched install"
+        }
         status = Runtime.attach(pid, body, port.toIntOrNull() ?: 27043)
         failed = !status.startsWith("attached")
     }
@@ -155,7 +160,12 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
         }
 
         Spacer(Modifier.height(10.dp))
-        Text(status, color = if (failed) LBad else if (status.startsWith("attached") || status.startsWith("pid")) LGold else LMuted, fontSize = 11.sp)
+        Text(
+            status,
+            color = if (failed) LBad
+            else if (status.startsWith("attached") || status.startsWith("pid")) LGold else LMuted,
+            fontSize = 11.sp
+        )
         Spacer(Modifier.height(12.dp))
 
         Text("pick a game", color = LGold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
