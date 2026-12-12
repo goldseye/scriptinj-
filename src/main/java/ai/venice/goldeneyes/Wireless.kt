@@ -37,6 +37,7 @@ object Wireless {
     private var adb: Dadb? = null
     private var lastPort = 0
     private var keep: Job? = null
+    private var gen = 0
     private val gate = Mutex()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -57,6 +58,7 @@ object Wireless {
     }
 
     fun close() {
+        gen++
         keep?.cancel()
         keep = null
         runCatching { adb?.close() }
@@ -274,6 +276,7 @@ object Wireless {
     suspend fun connect(ctx: Context, manualPort: Int = 0) {
         gate.withLock {
             withContext(Dispatchers.IO) {
+                val mine = gen
                 val keyErr = ensureKeys(ctx)
                 if (keyErr != null) {
                     state.value = St("idle", keyErr)
@@ -281,12 +284,14 @@ object Wireless {
                 }
                 privateKey(ctx)?.let { Pairing.remember(it) }
                 state.value = St("connecting", "looking for the debug port")
+                val saved = savedPort(ctx)
                 val order = ArrayList<Int>()
                 if (manualPort > 0) order += manualPort
-                if (savedPort(ctx) > 0 && !order.contains(savedPort(ctx))) order += savedPort(ctx)
+                if (saved > 0 && !order.contains(saved)) order += saved
                 if (lastPort > 0 && !order.contains(lastPort)) order += lastPort
                 portOf(ctx, "_adb-tls-connect._tcp", 12_000)?.let { if (!order.contains(it)) order += it }
                 for (p in order) {
+                    if (mine != gen) return@withContext
                     state.value = St("connecting", "trying port $p")
                     if (tryPort(ctx, p)) {
                         markPaired(ctx, p)
@@ -297,6 +302,7 @@ object Wireless {
                 }
                 state.value = St("connecting", "scanning ports")
                 for (p in scan(6)) {
+                    if (mine != gen) return@withContext
                     state.value = St("connecting", "trying port $p")
                     if (tryPort(ctx, p)) {
                         markPaired(ctx, p)
@@ -305,9 +311,10 @@ object Wireless {
                         return@withContext
                     }
                 }
+                if (mine != gen) return@withContext
                 if (!paired(ctx)) {
                     state.value = St("idle", "no debug port answered, pair first or turn wireless debugging on")
-                } else if (lastPort > 0 || savedPort(ctx) > 0) {
+                } else if (saved > 0 || lastPort > 0) {
                     state.value = St("idle", "no debug port answered, turn wireless debugging back on")
                 } else {
                     state.value = St("idle", "no debug port answered, is wireless debugging on?")
