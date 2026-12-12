@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import com.android.apksig.ApkSigner
 import com.android.apksig.ApkVerifier
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -93,6 +94,8 @@ private const val ATTR_EXTRACT = 0x010104ea
 private const val ATTR_VERSION_CODE = 0x0101021b
 private const val TYPE_INT_BOOLEAN = 0x12
 private const val TYPE_INT_DEC = 0x10
+private const val RES_XML_START_ELEMENT = 0x0102
+private const val RES_XML_RESOURCE_MAP = 0x0180
 private const val MAX_APK = 2L * 1024 * 1024 * 1024
 private const val BLOCK_V2 = 0x7109871a
 private const val BLOCK_V3: Int = -262969152
@@ -169,14 +172,16 @@ private fun hexToBytes(h: String): ByteArray? = runCatching {
     h.trim().chunked(2).map { c -> c.toInt(16).toByte() }.toByteArray()
 }.getOrNull()
 
+fun certFile(ctx: Context, pkg: String): File = File(ctx.filesDir, "origcert-$pkg.hex")
+
 /**
- * True when the installed copy carries either our cert or the original one.
+ * True when the installed copy carries either our cert or this package's original one.
  * Uses the signing history so a rotated store key still matches.
  */
 fun patchedInstalled(ctx: Context, pkg: String): Boolean = runCatching {
     val want = ArrayList<ByteArray>()
     runCatching { want += File(ctx.filesDir, "ge.crt").readBytes() }
-    runCatching { hexToBytes(File(ctx.filesDir, "origcert.hex").readText())?.let { want += it } }
+    runCatching { hexToBytes(certFile(ctx, pkg).readText())?.let { want += it } }
     if (want.isEmpty()) return@runCatching false
     val si = ctx.packageManager
         .getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo
@@ -287,10 +292,10 @@ object Axml {
             val type = i16(out, i)
             val size = i32(out, i + 4)
             if (type < 0 || size <= 0 || i + size > out.size) break
-            if (type == 0x0180) {
+            if (type == RES_XML_RESOURCE_MAP) {
                 val n = (size - 8) / 4
                 if (n > 0) map = IntArray(n) { k -> i32(out, i + 8 + k * 4) }
-            } else if (type == 0x0002) {
+            } else if (type == RES_XML_START_ELEMENT) {
                 val el = strings.getOrNull(i32(out, i + 20)) ?: ""
                 if (el == "application") sawApplication = true
                 val astart = i16(out, i + 24).let { if (it < 0) 20 else it }
@@ -1152,6 +1157,7 @@ function geArm() {
   geScrubThreads();
   Java.perform(() => {
     geScrubMaps();
+    const GE_SDK = Java.use('android.os.Build${'$'}VERSION').SDK_INT.value;
     let orig, origBytes, origHash, origChars;
     try {
       const Sig = Java.use('android.content.pm.Signature');
@@ -1190,7 +1196,9 @@ function geArm() {
         const SD = Java.use('android.content.pm.SigningDetails');
         const SI = Java.use('android.content.pm.SigningInfo');
         const arr = Java.array('android.content.pm.Signature', [orig]);
-        const d = SD.${'$'}new(arr, 3, null, arr, 0);
+        const d = GE_SDK >= 33
+          ? SD.${'$'}new(arr, 3, null, arr, 0)
+          : SD.${'$'}new(arr, 3, arr, 0);
         pi.signingInfo.value = SI.${'$'}new(d);
       } catch (e) {}
       try { geNoDebug(pi.applicationInfo.value); } catch (e) {}
@@ -1304,7 +1312,7 @@ suspend fun injectScript(ctx: Context, t: Target, script: String, launch: Boolea
         Log.d("${t.pkg} is the store copy - install the built apk first, then inject")
         return
     }
-    val hex = runCatching { File(ctx.filesDir, "origcert.hex").readText() }.getOrNull()
+    val hex = runCatching { certFile(ctx, t.pkg).readText() }.getOrNull()
     val cert = hex?.let { hexToBytes(it) }
     val body = if (cert != null) guardScript(t.pkg, cert, 0) + "\n" + script else script
     val r = Wireless.push(t.pkg, body)
@@ -1339,7 +1347,7 @@ fun pipeline(ctx: Context, o: Options) = flow {
         val man = ZipFile(src).use { z -> z.getInputStream(manEntry).use { it.readBytes() } }
         val patched = Axml.patch(man)
         patched.notes.forEach { Log.d(it) }
-        require(patched.ok) { "AndroidManifest.xml could not be patched" }
+        require(patched.ok) { "manifest: ${patched.notes.joinToString("; ")}" }
         val manOut = patched.bytes
 
         emit(Progress(Stage.LIB, 0.18f))
@@ -1359,7 +1367,7 @@ fun pipeline(ctx: Context, o: Options) = flow {
         val origCert = runCatching { originalCert(src) }.getOrNull()
         if (origCert != null) {
             runCatching {
-                File(ctx.filesDir, "origcert.hex")
+                certFile(ctx, o.target.pkg)
                     .writeText(origCert.joinToString("") { "%02x".format(it) })
             }
         } else if (o.guard) {
@@ -1515,7 +1523,7 @@ fun pipeline(ctx: Context, o: Options) = flow {
         Log.d("Failed: ${t.javaClass.simpleName}: ${t.message}")
         throw t
     } finally {
-        withContext(Dispatchers.IO) { work.deleteRecursively() }
+        withContext(NonCancellable + Dispatchers.IO) { work.deleteRecursively() }
     }
 }.flowOn(Dispatchers.IO)
 
@@ -1897,7 +1905,7 @@ private fun listTargets(ctx: Context): List<Target> {
             ZipFile(apk).use { z -> z.getEntry("lib/arm64-v8a/libil2cpp.so") != null }
         }.getOrDefault(false)
         if (!arm) continue
-        out += Target(ai.packageName, pm.getApplicationLabel(ai).toString(), apk)
+        out += Target(ai.packageName, ai.packageName.let { pm.getApplicationLabel(ai).toString() }, apk)
     }
     return out.sortedBy { it.label.lowercase() }
 }
