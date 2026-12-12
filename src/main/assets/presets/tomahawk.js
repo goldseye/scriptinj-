@@ -13,53 +13,52 @@ Java.perform(() => {
   // 2. strip frida-ish lines out of any "ps" the game shells out to
   try {
     const Runtime = Java.use('java.lang.Runtime');
+    const JFile = Java.use('java.io.File');
+    const FOS = Java.use('java.io.FileOutputStream');
+    const BR = Java.use('java.io.BufferedReader');
+    const ISR = Java.use('java.io.InputStreamReader');
     const scrub = (text) => text
       .split('\n')
       .filter((l) => l && !/frida|gum-js|libhook|linjector|unityext|gadget|\.fs|\.fi/i.test(l))
       .join('\n') + '\n';
-    const readAll = (proc) => {
-      try {
-        const s = proc.getInputStream();
-        const buf = Java.array('byte', new Array(8192).fill(0));
-        let out = '', n;
-        while ((n = s.read(buf)) > 0) out += String(Java.array('char', [])) , out += '';
-        return out;
-      } catch (e) { return ''; }
+    const toBytes = (text) => {
+      const a = [];
+      for (let i = 0; i < text.length; i++) a.push(text.charCodeAt(i) & 0xff);
+      return Java.array('byte', a);
     };
-    const wrap = (orig) => function (cmd) {
+    const orig = Runtime.exec.overload('java.lang.String');
+    orig.implementation = function (cmd) {
+      if (typeof cmd !== 'string' || cmd.indexOf('ps') < 0) return orig.call(this, cmd);
       const p = orig.call(this, cmd);
-      if (typeof cmd === 'string' && cmd.indexOf('ps') >= 0) {
-        try {
-          const FIS = Java.use('java.io.FileInputStream');
-          const BR = Java.use('java.io.BufferedReader');
-          const ISR = Java.use('java.io.InputStreamReader');
-          const r = BR.$new(ISR.$new(p.getInputStream()));
-          let line, all = '';
-          while ((line = r.readLine()) !== null) all += line + '\n';
-          r.close();
-          const text = scrub(all);
-          const tmp = File.createTempFile('geps', '.txt');
-          tmp.write(text);
-          const tmpFile = File.$new(tmp.getAbsolutePath());
-          const res = Runtime.getRuntime().exec(['sh', '-c', 'cat ' + tmp.getAbsolutePath()]);
-          return res;
-        } catch (e) { return p; }
+      try {
+        const r = BR.$new(ISR.$new(p.getInputStream()));
+        let line, all = '';
+        while ((line = r.readLine()) !== null) all += line + '\n';
+        r.close();
+        const tmp = JFile.createTempFile('geps', '.txt');
+        const fo = FOS.$new(tmp);
+        fo.write(toBytes(scrub(all)));
+        fo.close();
+        // the temp file is left behind on purpose, the child reads it after we return
+        return Runtime.getRuntime().exec(['sh', '-c', 'cat ' + tmp.getAbsolutePath()]);
+      } catch (e) {
+        return p;
       }
-      return p;
     };
-    const File = Java.use('java.io.File');
-    Runtime.exec.overload('java.lang.String').implementation = wrap(Runtime.exec.overload('java.lang.String'));
   } catch (e) { send('[tomahawk] ps scrub failed ' + e); }
 
-  // 3. log every maps read so we can tell which route the game takes
+  // 3. log maps reads and keep the guard's redirect, since assigning
+  //    .implementation again replaces whatever was there before
   try {
     const FIS = Java.use('java.io.FileInputStream');
     const init = FIS.$init.overload('java.lang.String');
     init.implementation = function (path) {
-      this.$init(path);
-      if (path === '/proc/self/maps' || (typeof path === 'string' && path.endsWith('/maps'))) {
-        send('[tomahawk] maps read ' + path);
+      if (path === '/proc/self/maps' && globalThis.__geMapsTmp) {
+        send('[tomahawk] maps read via java, redirected');
+        this.$init(globalThis.__geMapsTmp);
+        return;
       }
+      this.$init(path);
     };
   } catch (e) {}
 
