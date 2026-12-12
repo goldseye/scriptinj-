@@ -82,6 +82,13 @@ suspend fun spawnAndHide(ctx: Context, t: Target, script: String): String =
             return@withContext "the helper is not running, arm it in settings"
         }
 
+        // one agent at a time, or the old attach keeps a stale process alive
+        val old = Wireless.exec("pidof .fi 2>/dev/null || echo").trim()
+        if (old.isNotBlank()) {
+            Wireless.exec("kill $old")
+            delay(300)
+        }
+
         val pushed = Wireless.pushText(SP_SCRIPT, body(ctx, t.pkg, script))
         if (!pushed.startsWith("pushed")) return@withContext pushed
 
