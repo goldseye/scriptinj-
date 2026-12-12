@@ -1618,7 +1618,7 @@ private enum class Scr { HOME, LIVE, EDIT, RUN, DONE }
 class MainActivity : ComponentActivity() {
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
-        setContent { Shell() }
+        setContent { App(this@MainActivity) }
     }
 }
 
