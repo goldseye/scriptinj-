@@ -71,6 +71,7 @@ fun App(ctx: Context) {
     var toastOn by remember { mutableStateOf(false) }
     var toastText by remember { mutableStateOf("") }
     var toastGood by remember { mutableStateOf(true) }
+    var toastSeq by remember { mutableStateOf(0) }
     var defaultName by remember { mutableStateOf(Prefs.defaultScript(ctx)) }
     val link by Wireless.state.collectAsState()
     val logs by Log.lines.collectAsState()
@@ -83,7 +84,7 @@ fun App(ctx: Context) {
     fun say(text: String, good: Boolean = true) {
         toastText = text
         toastGood = good
-        toastOn = true
+        toastSeq++
         fire(if (good) SoundKind.OK else SoundKind.BAD)
     }
 
@@ -115,8 +116,9 @@ fun App(ctx: Context) {
     }
 
     LaunchedEffect(Unit) { load() }
-    LaunchedEffect(toastOn) {
-        if (!toastOn) return@LaunchedEffect
+    LaunchedEffect(toastSeq) {
+        if (toastSeq == 0) return@LaunchedEffect
+        toastOn = true
         delay(1700)
         toastOn = false
     }
@@ -269,7 +271,7 @@ fun App(ctx: Context) {
                             onDark = { dark = it; Prefs.setDark(ctx, it) },
                             onSound = { sound = it; Prefs.setSound(ctx, it) },
                             onStealth = { stealth = it; Prefs.setStealth(ctx, it) },
-                            onDelay = { armDelay = it; Prefs.setDelay(ctx, it) },
+                            onDelay = { armDelay = it },
                             onArm = { scope.launch { armNote = arm(ctx) } },
                             onClose = { settings = false }
                         )
@@ -569,9 +571,11 @@ private fun Scripts(
             onSay("the script is empty", false)
             return
         }
-        runCatching { File(dir, "$n.js").writeText(draft) }
+        val target = File(dir, "$n.js")
+        val existed = target.exists()
+        runCatching { target.writeText(draft) }
             .onSuccess {
-                onSay("saved $n.js", true)
+                onSay(if (existed) "overwrote $n.js" else "saved $n.js", true)
                 reread()
             }
             .onFailure { onSay(it.message ?: "save failed", false) }
@@ -870,7 +874,10 @@ private fun Settings(
     Slider(
         value = armDelay.coerceIn(0, 60_000).toFloat(),
         onValueChange = { onDelay((it / 500f).toInt() * 500) },
-        onValueChangeFinished = { fire(SoundKind.SLIDER) },
+        onValueChangeFinished = {
+            Prefs.setDelay(ctx, armDelay)
+            fire(SoundKind.SLIDER)
+        },
         valueRange = 0f..60_000f,
         colors = SliderDefaults.colors(
             thumbColor = pal.gold,
