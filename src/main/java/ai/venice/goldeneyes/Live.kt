@@ -52,7 +52,10 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
     var failed by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf<Target?>(null) }
     val scope = rememberCoroutineScope()
-    val presets = remember { presetDir(ctx).listFiles()?.sortedBy { it.name } ?: emptyList() }
+
+    // read inline, not remembered, so a preset dropped into the folder shows up on the next redraw
+    val presets = presetDir(ctx).listFiles()?.filter { it.isFile && it.name.endsWith(".js") }
+        ?.sortedBy { it.name.lowercase() } ?: emptyList()
 
     suspend fun up() {
         if (!Wireless.live()) {
@@ -204,6 +207,7 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
                 LBtn(f.name.removeSuffix(".js")) { scope.launch { send(f.readText()) } }
             }
             LBtn("detach") { scope.launch { status = Runtime.detach() } }
+            LBtn("reload list") { status = "${presets.size} scripts" }
         }
 
         Spacer(Modifier.height(14.dp))
