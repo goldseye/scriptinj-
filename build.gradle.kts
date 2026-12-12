@@ -12,8 +12,8 @@ android {
         applicationId = "ai.venice.goldeneyes"
         minSdk = 29
         targetSdk = 34
-        versionCode = 6
-        versionName = "1.5"
+        versionCode = 7
+        versionName = "1.6"
         multiDexEnabled = true
     }
     compileOptions {
@@ -22,7 +22,10 @@ android {
         isCoreLibraryDesugaringEnabled = true
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
     packaging {
         resources.excludes += "META-INF/DEPENDENCIES"
@@ -56,9 +59,9 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.6")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
-    implementation("org.smali:dexlib2:2.5.2") { exclude(group = "com.google.guava") }
-    implementation("com.google.guava:guava:33.2.1-android")
+    implementation("org.smali:dexlib2:2.5.2")
     implementation("com.android.tools.build:apksig:8.1.0")
     implementation("dev.mobile:dadb:1.2.10")
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+    implementation("org.conscrypt:conscrypt-android:2.5.2")
 }
