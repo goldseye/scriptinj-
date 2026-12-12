@@ -2,10 +2,13 @@ package ai.venice.goldeneyes
 
 import android.content.Context
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,12 +19,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,6 +31,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -52,6 +55,9 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
     var picked by remember { mutableStateOf<Target?>(null) }
     val scope = rememberCoroutineScope()
     val fire = LocalSound.current
+    val portSrc = remember { MutableInteractionSource() }
+    val portHeld by portSrc.collectIsPressedAsState()
+    LaunchedEffect(portHeld) { if (portHeld) fire(SoundKind.CLICK) }
 
     // read inline, not remembered, so a preset dropped into the folder shows up on the next redraw
     val presets = presetDir(ctx).listFiles()?.filter { it.isFile && it.name.endsWith(".js") }
@@ -162,6 +168,7 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
                 onValueChange = { port = it.filter(Char::isDigit).take(5) },
                 label = { Text("port", fontSize = 10.sp) },
                 singleLine = true,
+                interactionSource = portSrc,
                 modifier = Modifier.width(110.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = LGold, unfocusedBorderColor = LCard,
@@ -181,7 +188,13 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
                 }
             }
             Spacer(Modifier.width(6.dp))
-            LBtn("disarm") { scope.launch { status = Runtime.stop() } }
+            LBtn("disarm") {
+                scope.launch {
+                    status = Runtime.stop()
+                    failed = false
+                    fire(SoundKind.CLOSE)
+                }
+            }
         }
 
         Spacer(Modifier.height(10.dp))
@@ -228,7 +241,12 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
             presets.forEach { f ->
                 LBtn(f.name.removeSuffix(".js")) { scope.launch { send(f.readText()) } }
             }
-            LBtn("detach") { scope.launch { status = Runtime.detach() } }
+            LBtn("detach") {
+                scope.launch {
+                    status = Runtime.detach()
+                    fire(SoundKind.CLOSE)
+                }
+            }
             LBtn("reload list") { status = "${presets.size} scripts" }
         }
 
@@ -245,11 +263,15 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
 
 @Composable
 private fun LBtn(text: String, onClick: () -> Unit) {
-    Button(
-        onClick = onClick,
-        shape = RoundedCornerShape(6.dp),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-        modifier = Modifier.then(rememberTap(SoundKind.CLICK) { onClick() }),
-        colors = ButtonDefaults.buttonColors(containerColor = LCard, contentColor = LGold)
-    ) { Text(text, fontSize = 12.sp) }
+    val shape = RoundedCornerShape(6.dp)
+    Box(
+        Modifier
+            .clip(shape)
+            .background(LCard)
+            .border(1.dp, LCard, shape)
+            .then(rememberTap(SoundKind.CLICK) { onClick() })
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+    ) {
+        Text(text, color = LGold, fontSize = 12.sp)
+    }
 }
