@@ -1172,25 +1172,14 @@ function geArm() {
       origBytes = orig.toByteArray();
       origHash = orig.hashCode();
       origChars = orig.toCharsString();
-      // the installed copy carries our cert, so any signature that is not the
-      // original is ours and gets served the original instead
-      Sig.toByteArray.implementation = function () {
-        const b = this.toByteArray();
-        return geSame(b, origBytes) ? b : origBytes;
-      };
-      Sig.hashCode.implementation = function () {
-        return geSame(this.toByteArray(), origBytes) ? this.hashCode() : origHash;
-      };
-      Sig.toCharsString.implementation = function () {
-        return geSame(this.toByteArray(), origBytes) ? this.toCharsString() : origChars;
-      };
+      // the installed copy carries our cert. every signature in this process is
+      // ours, so bytes, hash and chars all answer with the original. returning
+      // our own hash next to the original bytes breaks HashSet lookups.
+      Sig.toByteArray.implementation = function () { return origBytes; };
+      Sig.hashCode.implementation = function () { return origHash; };
+      Sig.toCharsString.implementation = function () { return origChars; };
       Sig.equals.implementation = function (o) {
-        const mine = geSame(this.toByteArray(), origBytes);
-        try {
-          const other = o.toByteArray();
-          if (mine) return geSame(other, origBytes);
-          return geSame(other, this.toByteArray());
-        } catch (e) { return false; }
+        try { return geSame(o.toByteArray(), origBytes); } catch (e) { return false; }
       };
     } catch (e) {}
 
