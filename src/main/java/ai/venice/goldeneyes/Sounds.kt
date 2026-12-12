@@ -8,47 +8,149 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import androidx.compose.runtime.staticCompositionLocalOf
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.sin
 import kotlin.random.Random
 
+/** Every control picks one of these. Sliders get their own softer tone. */
+enum class SoundKind { CLICK, SLIDER, TOGGLE, OK, BAD, OPEN, CLOSE }
+
+/** Screens call the current lambda, so the mute switch only has to be read in one place. */
+val LocalSound = staticCompositionLocalOf<(SoundKind) -> Unit> { {} }
+
 /**
- * A short wooden click, synthesised once at 44.1 kHz and held in memory, so no
- * audio asset has to ship and nothing is licensed. Fails silently.
+ * Synthesised in memory, so no asset ships and nothing is licensed.
+ *
+ * The click is two transients: a broadband snap for the switch, then a short
+ * low body for the plastic. Both decay fast, which is what makes it read as a
+ * mouse rather than a beep. Three voices per sound let rapid taps overlap
+ * instead of cutting each other off.
  */
 object Sounds {
     private const val RATE = 44_100
-    private const val MS = 26
+    private const val VOICES = 3
 
-    private var samples: ShortArray? = null
-    private var track: AudioTrack? = null
+    private val cache = HashMap<SoundKind, Voice>()
 
-    private fun build(): ShortArray {
-        samples?.let { return it }
-        val n = RATE * MS / 1000
+    private fun edge(i: Int, n: Int, inMs: Int, outMs: Int): Double {
+        var e = 1.0
+        if (i < inMs) e = i.toDouble() / inMs
+        val tail = n - i
+        if (tail < outMs) e = minOf(e, tail.toDouble() / outMs)
+        return e
+    }
+
+    private fun scale(v: Double, amp: Double): Short =
+        (v * amp * Short.MAX_VALUE).toInt().coerceIn(-32767, 32767).toShort()
+
+    private fun click(): ShortArray {
+        val n = RATE * 46 / 1000
         val out = ShortArray(n)
-        val rnd = Random(7)
+        val rnd = Random(11)
         for (i in 0 until n) {
             val t = i.toDouble() / RATE
-            val body = sin(2 * PI * 2150.0 * t) * exp(-t * 95.0) * 0.55
-            val tick = (rnd.nextDouble() * 2 - 1) * exp(-t * 420.0) * 0.30
-            val fade = if (i > n - 240) (n - i) / 240.0 else 1.0
-            out[i] = ((body + tick) * fade * Short.MAX_VALUE * 0.55).toInt().toShort()
+            val snap = (rnd.nextDouble() * 2 - 1) * exp(-t * 330.0) * 0.55
+            val tick = sin(2 * PI * 3900.0 * t) * exp(-t * 640.0) * 0.30
+            val body = sin(2 * PI * (840.0 - 950.0 * t) * t) * exp(-t * 128.0) * 0.34
+            out[i] = scale((snap + tick + body) * edge(i, n, 50, 250), 0.62)
         }
-        samples = out
         return out
     }
 
-    fun click(ctx: Context) {
-        play()
-        buzz(ctx)
+    private fun slider(): ShortArray {
+        val n = RATE * 30 / 1000
+        val out = ShortArray(n)
+        val rnd = Random(23)
+        for (i in 0 until n) {
+            val t = i.toDouble() / RATE
+            val grain = (rnd.nextDouble() * 2 - 1) * exp(-t * 520.0) * 0.22
+            val tone = sin(2 * PI * 1180.0 * t) * exp(-t * 300.0) * 0.34
+            val under = sin(2 * PI * 560.0 * t) * exp(-t * 150.0) * 0.18
+            out[i] = scale((grain + tone + under) * edge(i, n, 40, 180), 0.45)
+        }
+        return out
     }
 
-    private fun play() {
-        runCatching {
-            val data = build()
-            val t = track ?: AudioTrack.Builder()
+    private fun toggle(): ShortArray {
+        val n = RATE * 24 / 1000
+        val out = ShortArray(n)
+        for (i in 0 until n) {
+            val t = i.toDouble() / RATE
+            out[i] = scale(sin(2 * PI * 1500.0 * t) * exp(-t * 400.0) * edge(i, n, 30, 140), 0.40)
+        }
+        return out
+    }
+
+    private fun ok(): ShortArray {
+        val n = RATE * 130 / 1000
+        val out = ShortArray(n)
+        val half = n / 2
+        for (i in 0 until n) {
+            val t = i.toDouble() / RATE
+            val a = if (i < half) sin(2 * PI * 880.0 * t) * exp(-t * 22.0) else 0.0
+            val b = if (i >= half) sin(2 * PI * 1320.0 * (t - half.toDouble() / RATE)) * exp(-t * 20.0) else 0.0
+            out[i] = scale((a + b) * edge(i, n, 60, 400), 0.34)
+        }
+        return out
+    }
+
+    private fun bad(): ShortArray {
+        val n = RATE * 150 / 1000
+        val out = ShortArray(n)
+        for (i in 0 until n) {
+            val t = i.toDouble() / RATE
+            val f = 700.0 - 270.0 * t
+            out[i] = scale(sin(2 * PI * f * t) * exp(-t * 16.0) * edge(i, n, 60, 500), 0.36)
+        }
+        return out
+    }
+
+    private fun open(): ShortArray {
+        val n = RATE * 170 / 1000
+        val out = ShortArray(n)
+        val rnd = Random(31)
+        for (i in 0 until n) {
+            val t = i.toDouble() / RATE
+            val rise = (i.toDouble() / n)
+            val f = 380.0 + 900.0 * rise
+            val air = (rnd.nextDouble() * 2 - 1) * rise * 0.16
+            out[i] = scale((sin(2 * PI * f * t) * 0.28 + air) * edge(i, n, 90, 300), 0.32)
+        }
+        return out
+    }
+
+    private fun close(): ShortArray {
+        val n = RATE * 170 / 1000
+        val out = ShortArray(n)
+        val rnd = Random(37)
+        for (i in 0 until n) {
+            val t = i.toDouble() / RATE
+            val fall = 1.0 - i.toDouble() / n
+            val f = 1280.0 - 880.0 * (1.0 - fall)
+            val air = (rnd.nextDouble() * 2 - 1) * fall * 0.14
+            out[i] = scale((sin(2 * PI * f * t) * 0.26 + air) * edge(i, n, 80, 320), 0.30)
+        }
+        return out
+    }
+
+    private fun render(kind: SoundKind): ShortArray = when (kind) {
+        SoundKind.CLICK -> click()
+        SoundKind.SLIDER -> slider()
+        SoundKind.TOGGLE -> toggle()
+        SoundKind.OK -> ok()
+        SoundKind.BAD -> bad()
+        SoundKind.OPEN -> open()
+        SoundKind.CLOSE -> close()
+    }
+
+    private class Voice(private val data: ShortArray) {
+        private val slots = arrayOfNulls<AudioTrack>(VOICES)
+        private var next = 0
+
+        private fun build(): AudioTrack {
+            val t = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
@@ -65,20 +167,32 @@ object Sounds {
                 .setTransferMode(AudioTrack.MODE_STATIC)
                 .setBufferSizeInBytes(data.size * 2)
                 .build()
-                .also {
-                    it.write(data, 0, data.size)
-                    track = it
-                }
-            if (t.playState == AudioTrack.PLAYSTATE_PLAYING) t.stop()
-            t.reloadStaticData()
-            t.play()
-        }.onFailure {
-            runCatching { track?.release() }
-            track = null
+            t.write(data, 0, data.size)
+            return t
+        }
+
+        fun fire() {
+            val t = slots[next] ?: runCatching { build() }.getOrNull()?.also { slots[next] = it } ?: return
+            next = (next + 1) % slots.size
+            runCatching {
+                if (t.playState == AudioTrack.PLAYSTATE_PLAYING) t.stop()
+                t.reloadStaticData()
+                t.play()
+            }
+        }
+
+        fun release() {
+            for (s in slots) runCatching { s?.release() }
+            slots.fill(null)
         }
     }
 
-    private fun buzz(ctx: Context) {
+    fun play(ctx: Context, kind: SoundKind) {
+        runCatching { cache.getOrPut(kind) { Voice(render(kind)) }.fire() }
+        if (kind == SoundKind.CLICK || kind == SoundKind.TOGGLE || kind == SoundKind.SLIDER) buzz(ctx, kind)
+    }
+
+    private fun buzz(ctx: Context, kind: SoundKind) {
         runCatching {
             val v = if (Build.VERSION.SDK_INT >= 31) {
                 ctx.getSystemService(VibratorManager::class.java).defaultVibrator
@@ -86,12 +200,13 @@ object Sounds {
                 @Suppress("DEPRECATION")
                 ctx.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
             }
-            v.vibrate(VibrationEffect.createOneShot(8, 60))
+            val ms = if (kind == SoundKind.SLIDER) 5L else 8L
+            v.vibrate(VibrationEffect.createOneShot(ms, 55))
         }
     }
 
     fun release() {
-        runCatching { track?.release() }
-        track = null
+        for (v in cache.values) v.release()
+        cache.clear()
     }
 }
