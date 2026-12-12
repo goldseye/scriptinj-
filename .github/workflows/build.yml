@@ -36,37 +36,47 @@ jobs:
         env:
           PIN: "17.31.1"
           WANT: ${{ vars.GADGET_SHA256 }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p src/main/assets
-          G=https://github.com/zer0def/undetected-frida/releases/download/$PIN
-          curl -fsSL -o g.xz "$G/undetected-frida-gadget-${PIN}-android-arm64.so.xz"
+
+          grab() {
+            local repo="$1" asset="$2" out="$3"
+            local url="https://github.com/$repo/releases/download/$PIN/$asset"
+            if ! curl -fsSL -o part.xz "$url"; then
+              echo "::error::$repo has no $asset at tag $PIN"
+              echo "available assets:"
+              curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+                "https://api.github.com/repos/$repo/releases/tags/$PIN" \
+                | grep -o '"name": *"[^"]*"' | head -40 || true
+              exit 1
+            fi
+            xz -dk part.xz
+            mv part "src/main/assets/$out"
+            rm -f part.xz part
+            test -s "src/main/assets/$out"
+          }
+
+          grab zer0def/undetected-frida "undetected-frida-gadget-${PIN}-android-arm64.so.xz" unityext.so
           if [ -n "${WANT:-}" ]; then
-            GOT=$(sha256sum g.xz | cut -d' ' -f1)
+            GOT=$(sha256sum src/main/assets/unityext.so | cut -d' ' -f1)
             echo "gadget sha256 $GOT"
             if [ "$GOT" != "$WANT" ]; then
               echo "::error::gadget hash mismatch, expected $WANT got $GOT"
               exit 1
             fi
           fi
-          xz -dk g.xz
-          mv g src/main/assets/unityext.so
-          rm -f g.xz g
-          test -s src/main/assets/unityext.so
 
-          F=https://github.com/frida/frida/releases/download/$PIN
-          curl -fsSL -o s.xz "$F/frida-server-${PIN}-android-arm64.xz"
-          xz -dk s.xz
-          mv s src/main/assets/frida-server
-          rm -f s.xz s
-          test -s src/main/assets/frida-server
+          grab frida/frida "frida-server-${PIN}-android-arm64.xz" frida-server
 
-          if curl -fsSL -o i.xz "$F/frida-inject-${PIN}-android-arm64.xz"; then
+          if curl -fsSL -o i.xz \
+              "https://github.com/frida/frida/releases/download/$PIN/frida-inject-${PIN}-android-arm64.xz"; then
             xz -dk i.xz
             mv i src/main/assets/frida-inject
             rm -f i.xz i
             test -s src/main/assets/frida-inject
-            echo "injector present, all three from $PIN"
+            echo "all three binaries from $PIN"
           else
             rm -f i.xz
             echo "::warning::frida $PIN has no frida-inject asset"
@@ -83,11 +93,9 @@ jobs:
             echo "$KS" | base64 -d > "$GITHUB_WORKSPACE/ge-release.jks"
             echo "GE_STORE_FILE=$GITHUB_WORKSPACE/ge-release.jks" >> "$GITHUB_ENV"
             echo "task=assembleRelease" >> "$GITHUB_OUTPUT"
-            echo "glob=build/outputs/apk/release/*.apk" >> "$GITHUB_OUTPUT"
           else
             echo "no keystore secret, building debug"
             echo "task=assembleDebug" >> "$GITHUB_OUTPUT"
-            echo "glob=build/outputs/apk/debug/*.apk" >> "$GITHUB_OUTPUT"
           fi
 
       - name: build
@@ -116,10 +124,11 @@ jobs:
         if: always()
         with:
           name: goldeneyes-executor
-          path: ${{ steps.sign.outputs.glob }}
+          path: build/outputs/apk
           if-no-files-found: warn
           retention-days: 14
 
       - name: hash
         if: always()
-        run: sha256sum ${{ steps.sign.outputs.glob }} || true
+        run: |
+          find build/outputs/apk -name '*.apk' -exec sha256sum {} + || echo "no apk to hash"
