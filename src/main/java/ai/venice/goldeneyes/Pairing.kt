@@ -11,6 +11,7 @@ import java.security.MessageDigest
 import java.security.Principal
 import java.security.PrivateKey
 import java.security.SecureRandom
+import java.security.Security
 import java.security.Signature
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
@@ -42,21 +43,24 @@ import org.conscrypt.Conscrypt
  * "adb-label" label and append them to the six digit code. That 70 byte blob
  * is the SPAKE2 password. Everything after that runs inside the tunnel.
  *
- * Three details of the handshake are reconstructed rather than transcribed, so
- * pair() walks the variants in order of evidence and stops at the first that
- * completes. Ed25519 maths is on BigInteger: slow, but only on pairing.
+ * Envelope type numbers matter: the headset's server only accepts 0 for the
+ * handshake message and 1 for the key card. Getting those backwards makes the
+ * server hang up on the first packet.
  */
 object Pairing {
 
     private const val VERSION = 1
-    private const val T_SPAKE = 1
-    private const val T_PEER = 2
+    private const val T_SPAKE = 0
+    private const val T_PEER = 1
     private const val KEY_RSA = 0
     private const val PEER_INFO = 8192
     private const val MAX_PAYLOAD = 16384
     private const val GCM_INFO = "adb pairing_auth aes-128-gcm key"
     private const val ALIAS = "goldeneyes"
     private const val DEFAULT_EXPONENT = 65537L
+    private const val CONNECT_MS = 5_000
+    private const val READ_MS = 5_000
+    private const val GAP_MS = 120L
 
     private val LABELS = arrayOf("adb-label\u0000", "adb-label")
 
@@ -81,9 +85,23 @@ object Pairing {
     private var remembered: RSAPrivateKey? = null
 
     /** AUTHOR: mask added as a decoded point. HASHED: mask folded into the hash. */
-    private enum class Mode { AUTHOR, HASHED }
+    private enum class Mode { HASHED, AUTHOR }
 
+    /** The counter runs little endian from byte 0, which is what the server does. */
     private enum class Nonce { LE32, BE64, BE64_OFF4 }
+
+    /**
+     * Ordered by evidence: the server passes party names, so the named
+     * derivation is tried before the bare one, and the little endian counter
+     * before the odd ones.
+     */
+    private val TRIES: List<Triple<Mode, String, Nonce>> = buildList {
+        for (m in listOf(Mode.HASHED, Mode.AUTHOR)) {
+            for (l in LABELS) {
+                for (n in Nonce.values()) add(Triple(m, l, n))
+            }
+        }
+    }
 
     private val TRUST = object : X509TrustManager {
         override fun checkClientTrusted(chain: Array<X509Certificate>?, authType: String?) {}
@@ -149,6 +167,12 @@ object Pairing {
     /** Lets a caller that already holds the key use the short call shape. */
     fun remember(priv: RSAPrivateKey) {
         remembered = priv
+    }
+
+    /** Switches the good crypto engine on and leaves it on. */
+    private fun installProvider() {
+        if (Security.getProvider("Conscrypt") != null) return
+        runCatching { Security.insertProviderAt(Conscrypt.newProvider(), 1) }
     }
 
     fun pair(host: String, port: Int, code: String, rsa: ByteArray, name: String): String? {
@@ -297,7 +321,7 @@ object Pairing {
         return b
     }
 
-    private fun selfSigned(priv: RSAPrivateKey): ByteArray {
+    private fun selfSigned(priv: RSAPrivateKey, name: String): ByteArray {
         // Android's RSAKey has no getPublicExponent, only the CRT interface does.
         val exponent = (priv as? RSAPrivateCrtKey)?.publicExponent ?: BigInteger.valueOf(DEFAULT_EXPONENT)
         val spki = KeyFactory.getInstance("RSA")
@@ -307,8 +331,9 @@ object Pairing {
         val now = System.currentTimeMillis()
         val nb = fmt.format(Date(now - 86_400_000L))
         val na = fmt.format(Date(now + 9L * 365 * 86_400_000L))
-        val name = Der.seq(
-            Der.set(Der.seq(Der.oid(2, 5, 4, 3), Der.octet("goldeneyes".toByteArray()))),
+        val cn = name.ifBlank { "goldeneyes" }
+        val dn = Der.seq(
+            Der.set(Der.seq(Der.oid(2, 5, 4, 3), Der.octet(cn.toByteArray()))),
             Der.set(Der.seq(Der.oid(2, 5, 4, 6), Der.octet("GE".toByteArray())))
         )
         val sigOid = Der.seq(Der.oid(1, 2, 840, 113549, 1, 1, 11), Der.nullValue())
@@ -316,9 +341,9 @@ object Pairing {
             Der.explicit(0, Der.int(BigInteger.valueOf(2))),
             Der.int(BigInteger.ONE),
             sigOid,
-            name,
+            dn,
             Der.seq(Der.utcTime(nb), Der.utcTime(na)),
-            name,
+            dn,
             spki
         )
         val sig = Signature.getInstance("SHA256withRSA").apply { initSign(priv); update(tbs) }.sign()
@@ -326,9 +351,9 @@ object Pairing {
     }
 
     private fun context(priv: RSAPrivateKey, cert: X509Certificate): SSLContext {
+        installProvider()
         val km = ClientKeyManager(priv, arrayOf(cert))
-        val ctx = runCatching { SSLContext.getInstance("TLSv1.3") }
-            .getOrElse { SSLContext.getInstance("TLS") }
+        val ctx = SSLContext.getInstance("TLSv1.3")
         ctx.init(arrayOf<KeyManager>(km), arrayOf<TrustManager>(TRUST), SecureRandom())
         return ctx
     }
@@ -336,16 +361,17 @@ object Pairing {
     /** Returns null on success, or a readable reason. */
     fun pair(host: String, port: Int, code: String, priv: RSAPrivateKey, rsa: ByteArray, name: String): String? {
         var last = "no attempt"
-        for (mode in Mode.values()) {
-            for (label in LABELS) {
-                for (nonce in Nonce.values()) {
-                    val r = attempt(host, port, code, priv, rsa, mode, label, nonce)
-                    if (r == null) return null
-                    last = r
-                }
-            }
+        var wrongCode = false
+        var tries = 0
+        for ((mode, label, nonce) in TRIES) {
+            if (tries > 0) Thread.sleep(GAP_MS)
+            tries++
+            val r = attempt(host, port, code, priv, rsa, name, mode, label, nonce)
+            if (r == null) return null
+            if (r == "wrong code") wrongCode = true
+            last = r
         }
-        return last
+        return if (wrongCode) "wrong code, check the six digits" else last
     }
 
     private fun attempt(
@@ -354,22 +380,33 @@ object Pairing {
         code: String,
         priv: RSAPrivateKey,
         rsa: ByteArray,
+        name: String,
         mode: Mode,
         label: String,
         nonce: Nonce
     ): String? {
+        var raw: Socket? = null
         var sock: SSLSocket? = null
         try {
             val cert = CertificateFactory.getInstance("X.509")
-                .generateCertificate(ByteArrayInputStream(selfSigned(priv))) as X509Certificate
-            val s = context(priv, cert).socketFactory.createSocket() as SSLSocket
+                .generateCertificate(ByteArrayInputStream(selfSigned(priv, name))) as X509Certificate
+
+            val plain = Socket()
+            raw = plain
+            plain.tcpNoDelay = true
+            plain.connect(InetSocketAddress(host, port), CONNECT_MS)
+            plain.soTimeout = READ_MS
+
+            val s = context(priv, cert).socketFactory
+                .createSocket(plain, host, port, true) as SSLSocket
             sock = s
+            if (!Conscrypt.isConscrypt(s)) return "secure socket is not conscrypt backed"
+
             s.enabledProtocols = arrayOf("TLSv1.3")
             val params = s.sslParameters
             params.applicationProtocols = arrayOf("adb")
             s.sslParameters = params
-            s.connect(InetSocketAddress(host, port), 8_000)
-            s.soTimeout = 10_000
+            s.soTimeout = READ_MS
             s.startHandshake()
 
             val material = Conscrypt.exportKeyingMaterial(s, label, null, 64)
@@ -389,8 +426,8 @@ object Pairing {
             send(out, T_SPAKE, encode(bigX))
 
             val first = read(input)
-            if (first.first != T_SPAKE) return "expected spake, got ${first.first}"
-            if (first.second.size != 32) return "bad spake length ${first.second.size}"
+            if (first.first != T_SPAKE) return "expected handshake, got ${first.first}"
+            if (first.second.size != 32) return "bad handshake length ${first.second.size}"
             val bigY = decode(first.second)
 
             var k = mul(x, add(bigY, neg(mul(w, nPt))))
@@ -400,15 +437,16 @@ object Pairing {
             send(out, T_PEER, crypt.run(mine, true))
 
             val second = read(input)
-            if (second.first != T_PEER) return "expected peer info, got ${second.first}"
-            val plain = runCatching { crypt.run(second.second, false) }
-                .getOrElse { return "decrypt failed" }
-            if (plain.size != PEER_INFO) return "peer info was ${plain.size} bytes"
+            if (second.first != T_PEER) return "expected key card, got ${second.first}"
+            val plainInfo = runCatching { crypt.run(second.second, false) }
+                .getOrElse { return "wrong code" }
+            if (plainInfo.size != PEER_INFO) return "key card was ${plainInfo.size} bytes"
             return null
         } catch (t: Throwable) {
             return "${t.javaClass.simpleName}: ${t.message}"
         } finally {
             runCatching { sock?.close() }
+            runCatching { raw?.close() }
         }
     }
 }
