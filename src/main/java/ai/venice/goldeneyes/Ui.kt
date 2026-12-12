@@ -4,17 +4,28 @@ import android.content.Context
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,28 +35,34 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private enum class Pg { HOME, PICK, SCRIPTS, WORK, LIVE }
+private enum class Pg { HOME, PICK, SCRIPTS, DEF, LOG, WORK, LIVE }
 
 @Composable
 fun App(ctx: Context) {
     var dark by remember { mutableStateOf(Prefs.dark(ctx)) }
     var sound by remember { mutableStateOf(Prefs.sound(ctx)) }
     var stealth by remember { mutableStateOf(Prefs.stealth(ctx)) }
+    var armDelay by remember { mutableStateOf(Prefs.delay(ctx)) }
     var scr by remember { mutableStateOf(Pg.HOME) }
     var mode by remember { mutableStateOf(1) }
     var settings by remember { mutableStateOf(false) }
@@ -55,12 +72,39 @@ fun App(ctx: Context) {
     var note by remember { mutableStateOf("") }
     var armNote by remember { mutableStateOf("") }
     var prog by remember { mutableStateOf<Progress?>(null) }
+    var toast by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var defaultName by remember { mutableStateOf(Prefs.defaultScript(ctx)) }
     val link by Wireless.state.collectAsState()
     val logs by Log.lines.collectAsState()
     val scope = rememberCoroutineScope()
+    val clip = LocalClipboardManager.current
     val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
-    fun tick() { if (sound) Sounds.click(ctx) }
+    fun fire(kind: SoundKind) { if (sound) Sounds.play(ctx, kind) }
+
+    fun say(text: String, good: Boolean = true) {
+        toast = text to good
+        fire(if (good) SoundKind.OK else SoundKind.BAD)
+    }
+
+    fun copy(text: String) {
+        if (text.isBlank()) {
+            say("nothing to copy", false)
+            return
+        }
+        clip.setText(AnnotatedString(text))
+        say("copied")
+    }
+
+    fun paste(into: (String) -> Unit) {
+        val t = clip.getText()?.text
+        if (t.isNullOrBlank()) {
+            say("clipboard is empty", false)
+            return
+        }
+        into(t)
+        say("pasted")
+    }
 
     fun load() {
         scope.launch {
@@ -71,150 +115,264 @@ fun App(ctx: Context) {
     }
 
     LaunchedEffect(Unit) { load() }
+    LaunchedEffect(toast) {
+        if (toast == null) return@LaunchedEffect
+        delay(1600)
+        toast = null
+    }
     DisposableEffect(Unit) { onDispose { Sounds.release() } }
 
-    val delay = when (stealth) { 2 -> 0; 0 -> 25; else -> 6 }
-
     GeTheme(dark) {
-        val pal = LocalPal.current
-        Box(Modifier.fillMaxSize().background(pal.bg)) {
-            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp)) {
-                TopBar(
-                    connected = link.connected,
-                    note = link.note,
-                    onSettings = { tick(); settings = true },
-                    onLink = { tick(); if (link.connected) scope.launch { Wireless.close() } else settings = true }
-                )
-                Spacer(Modifier.height(14.dp))
-
-                when (scr) {
-                    Pg.HOME -> Home(
+        CompositionLocalProvider(LocalSound provides ::fire) {
+            val pal = LocalPal.current
+            Box(Modifier.fillMaxSize().background(pal.bg)) {
+                Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp)) {
+                    TopBar(
                         connected = link.connected,
-                        onTile = { which ->
-                            tick()
-                            when (which) {
-                                1 -> { mode = 1; scr = Pg.PICK }
-                                2 -> {
-                                    if (!link.connected) {
-                                        settings = true
-                                    } else {
-                                        if (Build.VERSION.SDK_INT >= 33) {
-                                            notifPerm.launch("android.permission.POST_NOTIFICATIONS")
-                                        }
-                                        LiveService.start(ctx)
-                                        note = ""
-                                        scr = Pg.LIVE
-                                    }
-                                }
-                                3 -> scr = Pg.SCRIPTS
-                                4 -> {
-                                    if (!link.connected) { settings = true } else { mode = 2; scr = Pg.PICK }
-                                }
-                            }
-                        },
-                        onHelp = { tick(); help = true }
-                    )
-
-                    Pg.PICK -> Picker(
-                        apps = apps,
-                        title = if (mode == 1) "patch which game?" else "spawn into which game?",
-                        onBack = { scr = Pg.HOME },
-                        onRefresh = { tick(); apps = null; load() },
-                        onPick = { t ->
-                            tick()
-                            note = ""
-                            prog = null
-                            scr = Pg.WORK
-                            scope.launch {
-                                busy = true
-                                val script = runCatching {
-                                    File(presetDir(ctx), "tomahawk.js").readText()
-                                }.getOrDefault("")
-                                if (mode == 1) {
-                                    runCatching {
-                                        pipeline(ctx, Options(t, script, false, stealth > 0, delay))
-                                            .collect { p -> prog = p; if (p.note.isNotBlank()) note = p.note }
-                                    }.onFailure { note = it.message ?: "failed" }
-                                } else {
-                                    note = spawnAndHide(ctx, t, script)
-                                }
-                                busy = false
-                            }
+                        note = link.note,
+                        onSettings = { settings = true },
+                        onLink = {
+                            if (link.connected) scope.launch { Wireless.close() } else settings = true
                         }
                     )
+                    Spacer(Modifier.height(14.dp))
 
-                    Pg.SCRIPTS -> Scripts(onBack = { scr = Pg.HOME }, tick = ::tick)
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        key(scr) {
+                            Rise {
+                                when (scr) {
+                                    Pg.HOME -> Home(
+                                        connected = link.connected,
+                                        defaultName = defaultName,
+                                        onTile = { which ->
+                                            when (which) {
+                                                1 -> { mode = 1; scr = Pg.PICK }
+                                                2 -> {
+                                                    if (!link.connected) {
+                                                        settings = true
+                                                    } else {
+                                                        if (Build.VERSION.SDK_INT >= 33) {
+                                                            notifPerm.launch("android.permission.POST_NOTIFICATIONS")
+                                                        }
+                                                        LiveService.start(ctx)
+                                                        note = ""
+                                                        scr = Pg.LIVE
+                                                    }
+                                                }
+                                                3 -> scr = Pg.SCRIPTS
+                                                4 -> {
+                                                    if (!link.connected) {
+                                                        settings = true
+                                                    } else {
+                                                        mode = 2
+                                                        scr = Pg.PICK
+                                                    }
+                                                }
+                                                5 -> scr = Pg.DEF
+                                                else -> scr = Pg.LOG
+                                            }
+                                        },
+                                        onHelp = { help = true }
+                                    )
 
-                    Pg.WORK -> Work(
-                        mode = mode,
-                        busy = busy,
-                        note = note,
-                        prog = prog,
-                        logs = logs,
-                        onBack = { scr = Pg.HOME; prog = null; note = "" }
-                    )
+                                    Pg.PICK -> Picker(
+                                        apps = apps,
+                                        title = if (mode == 1) "patch which game?" else "spawn into which game?",
+                                        onBack = { scr = Pg.HOME },
+                                        onRefresh = { apps = null; load() },
+                                        onPick = { t ->
+                                            note = ""
+                                            prog = null
+                                            scr = Pg.WORK
+                                            scope.launch {
+                                                busy = true
+                                                val script = runCatching {
+                                                    File(presetDir(ctx), defaultName).readText()
+                                                }.getOrDefault("")
+                                                if (mode == 1) {
+                                                    runCatching {
+                                                        pipeline(ctx, Options(t, script, false, stealth > 0, armDelay))
+                                                            .collect { p -> prog = p; if (p.note.isNotBlank()) note = p.note }
+                                                    }.onFailure { note = it.message ?: "failed" }
+                                                } else {
+                                                    note = spawnAndHide(ctx, t, script)
+                                                }
+                                                busy = false
+                                            }
+                                        }
+                                    )
 
-                    Pg.LIVE -> Stock(ctx, apps) {
-                        Wireless.close()
-                        LiveService.stop(ctx)
-                        scr = Pg.HOME
-                        Log.clear()
+                                    Pg.SCRIPTS -> Scripts(
+                                        onBack = { scr = Pg.HOME },
+                                        onPaste = ::paste,
+                                        onSay = ::say
+                                    )
+
+                                    Pg.DEF -> Defaults(
+                                        current = defaultName,
+                                        onBack = { scr = Pg.HOME },
+                                        onPick = { name ->
+                                            defaultName = name
+                                            Prefs.setDefaultScript(ctx, name)
+                                            say("$name is the default")
+                                        }
+                                    )
+
+                                    Pg.LOG -> Logs(
+                                        logs = logs,
+                                        onBack = { scr = Pg.HOME },
+                                        onCopy = { copy(logs.joinToString("\n")) },
+                                        onClear = { Log.clear() }
+                                    )
+
+                                    Pg.WORK -> Work(
+                                        mode = mode,
+                                        busy = busy,
+                                        note = note,
+                                        prog = prog,
+                                        logs = logs,
+                                        onBack = { scr = Pg.HOME; prog = null; note = "" },
+                                        onCopy = { copy(logs.joinToString("\n")) }
+                                    )
+
+                                    Pg.LIVE -> Stock(ctx, apps) {
+                                        Wireless.close()
+                                        LiveService.stop(ctx)
+                                        scr = Pg.HOME
+                                        Log.clear()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = settings,
+                    enter = slideInVertically(tween(260)) { it } + fadeIn(tween(180)),
+                    exit = slideOutVertically(tween(220)) { it } + fadeOut(tween(160)),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Sheet({ settings = false }) {
+                        Settings(
+                            ctx = ctx,
+                            dark = dark,
+                            sound = sound,
+                            stealth = stealth,
+                            armDelay = armDelay,
+                            connected = link.connected,
+                            phase = link.phase,
+                            note = armNote,
+                            onDark = { dark = it; Prefs.setDark(ctx, it) },
+                            onSound = { sound = it; Prefs.setSound(ctx, it) },
+                            onStealth = { stealth = it; Prefs.setStealth(ctx, it) },
+                            onDelay = { armDelay = it; Prefs.setDelay(ctx, it) },
+                            onArm = { scope.launch { armNote = arm(ctx) } },
+                            onClose = { settings = false }
+                        )
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = help,
+                    enter = slideInVertically(tween(260)) { it } + fadeIn(tween(180)),
+                    exit = slideOutVertically(tween(220)) { it } + fadeOut(tween(160)),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Sheet({ help = false }) { Help() }
+                }
+
+                Box(Modifier.align(Alignment.TopCenter).padding(top = 62.dp)) {
+                    AnimatedVisibility(
+                        visible = toast != null,
+                        enter = slideInVertically(tween(200)) { -it } + fadeIn(tween(150)),
+                        exit = slideOutVertically(tween(180)) { -it } + fadeOut(tween(140))
+                    ) {
+                        val t = toast
+                        if (t != null) {
+                            val good = t.second
+                            Row(
+                                Modifier
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(pal.panel)
+                                    .border(1.dp, if (good) pal.good else pal.bad, RoundedCornerShape(99.dp))
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (good) {
+                                    Tick(pal.good)
+                                    Spacer(Modifier.width(7.dp))
+                                } else {
+                                    Ic(Ic.INFO, pal.bad, 12.dp)
+                                    Spacer(Modifier.width(7.dp))
+                                }
+                                Text(t.first, color = pal.ink, fontSize = 10.sp)
+                            }
+                        }
                     }
                 }
             }
-
-            if (settings) Sheet({ settings = false }) {
-                Settings(
-                    ctx = ctx,
-                    dark = dark,
-                    sound = sound,
-                    stealth = stealth,
-                    connected = link.connected,
-                    phase = link.phase,
-                    note = armNote,
-                    onDark = { dark = it; Prefs.setDark(ctx, it) },
-                    onSound = { sound = it; Prefs.setSound(ctx, it) },
-                    onStealth = { stealth = it; Prefs.setStealth(ctx, it) },
-                    onArm = { scope.launch { armNote = arm(ctx) } },
-                    onClose = { settings = false }
-                )
-            }
-            if (help) Sheet({ help = false }) { Help() }
         }
     }
 }
 
 @Composable
-private fun TopBar(
-    connected: Boolean,
-    note: String,
-    onSettings: () -> Unit,
-    onLink: () -> Unit
-) {
+private fun rememberTap(kind: SoundKind = SoundKind.CLICK, onClick: () -> Unit): Modifier {
+    val src = remember { MutableInteractionSource() }
+    val held by src.collectIsPressedAsState()
+    val over by src.collectIsHoveredAsState()
+    val s by animateFloatAsState(
+        if (held) 0.955f else if (over) 1.028f else 1f,
+        spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow),
+        label = "tap"
+    )
+    val fire = LocalSound.current
+    return Modifier
+        .graphicsLayer { scaleX = s; scaleY = s }
+        .hoverable(src)
+        .clickable(interactionSource = src, indication = null) {
+            fire(kind)
+            onClick()
+        }
+}
+
+@Composable
+private fun Rise(content: @Composable () -> Unit) {
+    var on by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { on = true }
+    val a by animateFloatAsState(if (on) 1f else 0f, tween(230), label = "rise")
+    Box(Modifier.fillMaxSize().graphicsLayer { alpha = a; translationY = (1f - a) * 16f }) { content() }
+}
+
+@Composable
+private fun Tick(color: Color, size: Dp = 12.dp) {
+    Canvas(Modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val p = Path().apply {
+            moveTo(w * 0.14f, h * 0.54f)
+            lineTo(w * 0.40f, h * 0.80f)
+            lineTo(w * 0.88f, h * 0.24f)
+        }
+        drawPath(p, color, style = Stroke(width = h * 0.17f, cap = StrokeCap.Round))
+    }
+}
+
+@Composable
+private fun TopBar(connected: Boolean, note: String, onSettings: () -> Unit, onLink: () -> Unit) {
     val pal = LocalPal.current
     Row(verticalAlignment = Alignment.CenterVertically) {
         EyeMark(pal.gold)
         Spacer(Modifier.width(9.dp))
         Column(Modifier.weight(1f)) {
-            Text(
-                "GOLDENEYE'S",
-                color = pal.ink,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 1.6.sp
-            )
-            Text(
-                "SCRIPT INJECTOR",
-                color = pal.muted,
-                fontSize = 9.sp,
-                letterSpacing = 1.6.sp
-            )
+            Text("GOLDENEYE'S", color = pal.ink, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 1.6.sp)
+            Text("SCRIPT INJECTOR", color = pal.muted, fontSize = 9.sp, letterSpacing = 1.6.sp)
         }
         Box(
             Modifier
                 .clip(RoundedCornerShape(9.dp))
                 .border(1.dp, pal.line, RoundedCornerShape(9.dp))
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onLink() }
+                .then(rememberTap(SoundKind.OPEN) { onLink() })
                 .padding(7.dp)
         ) {
             Ic(if (connected) Ic.LINK else Ic.LOCK, if (connected) pal.good else pal.muted, 14.dp)
@@ -224,7 +382,7 @@ private fun TopBar(
             Modifier
                 .clip(RoundedCornerShape(9.dp))
                 .border(1.dp, pal.line, RoundedCornerShape(9.dp))
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSettings() }
+                .then(rememberTap(SoundKind.OPEN) { onSettings() })
                 .padding(7.dp)
         ) {
             Ic(Ic.GEAR, pal.muted, 14.dp)
@@ -240,12 +398,7 @@ private fun TopBar(
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            Modifier
-                .size(6.dp)
-                .clip(RoundedCornerShape(99.dp))
-                .background(if (connected) pal.good else pal.bad)
-        )
+        Box(Modifier.size(6.dp).clip(RoundedCornerShape(99.dp)).background(if (connected) pal.good else pal.bad))
         Spacer(Modifier.width(7.dp))
         Text(
             if (connected) "wireless debugging connected" else note.ifBlank { "wireless debugging off" },
@@ -260,7 +413,7 @@ private fun TopBar(
 }
 
 @Composable
-private fun EyeMark(color: Color, size: androidx.compose.ui.unit.Dp = 22.dp) {
+private fun EyeMark(color: Color, size: Dp = 22.dp) {
     Canvas(Modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
@@ -278,7 +431,12 @@ private fun EyeMark(color: Color, size: androidx.compose.ui.unit.Dp = 22.dp) {
 }
 
 @Composable
-private fun Home(connected: Boolean, onTile: (Int) -> Unit, onHelp: () -> Unit) {
+private fun Home(
+    connected: Boolean,
+    defaultName: String,
+    onTile: (Int) -> Unit,
+    onHelp: () -> Unit
+) {
     val pal = LocalPal.current
     Row(Modifier.fillMaxWidth()) {
         Tile(Ic.SHIELD, "Patch Apk", "rebuild and sign a copy", false, Modifier.weight(1f)) { onTile(1) }
@@ -287,9 +445,15 @@ private fun Home(connected: Boolean, onTile: (Int) -> Unit, onHelp: () -> Unit) 
     }
     Spacer(Modifier.height(9.dp))
     Row(Modifier.fillMaxWidth()) {
-        Tile(Ic.CODE, "Add Your Own Scripts", "drop .js in the folder", false, Modifier.weight(1f)) { onTile(3) }
+        Tile(Ic.CODE, "Add Your Own Scripts", "paste one and name it", false, Modifier.weight(1f)) { onTile(3) }
         Spacer(Modifier.width(9.dp))
         Tile(Ic.GHOST, "Spawn & Hide", "hooks while the game loads", !connected, Modifier.weight(1f)) { onTile(4) }
+    }
+    Spacer(Modifier.height(9.dp))
+    Row(Modifier.fillMaxWidth()) {
+        Tile(Ic.CODE, "Default Script", defaultName, false, Modifier.weight(1f)) { onTile(5) }
+        Spacer(Modifier.width(9.dp))
+        Tile(Ic.INFO, "Log", "copy errors from here", false, Modifier.weight(1f)) { onTile(6) }
     }
     Spacer(Modifier.height(11.dp))
     Row(
@@ -297,7 +461,7 @@ private fun Home(connected: Boolean, onTile: (Int) -> Unit, onHelp: () -> Unit) 
             .fillMaxWidth()
             .clip(RoundedCornerShape(11.dp))
             .border(1.dp, pal.line, RoundedCornerShape(11.dp))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onHelp() }
+            .then(rememberTap(SoundKind.OPEN) { onHelp() })
             .padding(horizontal = 10.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -306,7 +470,7 @@ private fun Home(connected: Boolean, onTile: (Int) -> Unit, onHelp: () -> Unit) 
         Text("what do these do?", color = pal.muted, fontSize = 10.sp)
     }
     Spacer(Modifier.height(10.dp))
-    Text("v1.9 · golds.script.inj", color = pal.muted.copy(alpha = 0.65f), fontSize = 8.sp, letterSpacing = 0.4.sp)
+    Text("v2.0 · golds.script.inj", color = pal.muted.copy(alpha = 0.65f), fontSize = 8.sp, letterSpacing = 0.4.sp)
 }
 
 @Composable
@@ -319,17 +483,13 @@ private fun Tile(
     onClick: () -> Unit
 ) {
     val pal = LocalPal.current
-    val src = remember { MutableInteractionSource() }
-    val held by src.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (held) 0.965f else 1f, label = "tile")
     val shape = RoundedCornerShape(14.dp)
     Column(
         modifier
-            .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(shape)
             .background(pal.panel.copy(alpha = if (locked) 0.55f else 1f))
             .border(1.dp, pal.line, shape)
-            .clickable(interactionSource = src, indication = null) { onClick() }
+            .then(rememberTap(SoundKind.CLICK) { onClick() })
             .padding(11.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -342,7 +502,7 @@ private fun Tile(
         Spacer(Modifier.height(9.dp))
         Text(title, color = if (locked) pal.muted else pal.ink, fontSize = 11.sp, fontWeight = FontWeight.Medium)
         Spacer(Modifier.height(2.dp))
-        Text(sub, color = pal.muted, fontSize = 9.sp, lineHeight = 12.sp)
+        Text(sub, color = pal.muted, fontSize = 9.sp, lineHeight = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -377,7 +537,7 @@ private fun Picker(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(11.dp))
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onPick(t) }
+                    .then(rememberTap(SoundKind.CLICK) { onPick(t) })
                     .padding(vertical = 7.dp, horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -403,14 +563,33 @@ private fun Picker(
 }
 
 @Composable
-private fun Scripts(onBack: () -> Unit, tick: () -> Unit) {
+private fun Scripts(onBack: () -> Unit, onPaste: ((String) -> Unit) -> Unit, onSay: (String, Boolean) -> Unit) {
     val ctx = LocalContext.current
     val pal = LocalPal.current
     val dir = remember { presetDir(ctx).also { runCatching { it.mkdirs() } } }
     var files by remember { mutableStateOf(dir.listFiles()?.filter { it.isFile && it.name.endsWith(".js") } ?: emptyList()) }
+    var name by remember { mutableStateOf("") }
+    var draft by remember { mutableStateOf("") }
 
     fun reread() {
         files = dir.listFiles()?.filter { it.isFile && it.name.endsWith(".js") } ?: emptyList()
+    }
+
+    fun clean(v: String) = v.trim().replace(Regex("[^A-Za-z0-9_-]"), "-").trim('-')
+
+    fun save() {
+        val n = clean(name)
+        if (n.isBlank()) {
+            onSay("give it a name first", false)
+            return
+        }
+        if (draft.isBlank()) {
+            onSay("the script is empty", false)
+            return
+        }
+        runCatching { File(dir, "$n.js").writeText(draft) }
+            .onSuccess { onSay("saved $n.js", true); reread() }
+            .onFailure { onSay(it.message ?: "save failed", false) }
     }
 
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -418,10 +597,36 @@ private fun Scripts(onBack: () -> Unit, tick: () -> Unit) {
         Spacer(Modifier.width(9.dp))
         Text("your scripts", color = pal.ink, fontSize = 11.sp, fontWeight = FontWeight.Medium)
         Spacer(Modifier.weight(1f))
-        SmallBtn("refresh") { tick(); reread() }
+        SmallBtn("refresh") { reread() }
     }
     Spacer(Modifier.height(8.dp))
     Text(dir.absolutePath, color = pal.muted, fontSize = 8.5.sp)
+    Spacer(Modifier.height(10.dp))
+    Row {
+        Field(name, "name", Modifier.weight(1f)) { name = it }
+        Spacer(Modifier.width(6.dp))
+        SmallBtn("paste") { onPaste { draft = it } }
+        Spacer(Modifier.width(6.dp))
+        SmallBtn("save", SoundKind.OK) { save() }
+    }
+    Spacer(Modifier.height(8.dp))
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 150.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .border(1.dp, pal.line, RoundedCornerShape(10.dp))
+            .padding(9.dp)
+    ) {
+        if (draft.isEmpty()) Text("paste a script, or type it here", color = pal.muted, fontSize = 9.5.sp)
+        BasicTextField(
+            value = draft,
+            onValueChange = { draft = it },
+            modifier = Modifier.fillMaxWidth(),
+            textStyle = TextStyle(color = pal.ink, fontSize = 9.5.sp, lineHeight = 13.sp),
+            cursorBrush = SolidColor(pal.gold)
+        )
+    }
     Spacer(Modifier.height(10.dp))
     Column(Modifier.verticalScroll(rememberScrollState())) {
         files.forEach { f ->
@@ -430,12 +635,13 @@ private fun Scripts(onBack: () -> Unit, tick: () -> Unit) {
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
                     .border(1.dp, pal.line, RoundedCornerShape(10.dp))
+                    .then(rememberTap(SoundKind.CLICK) { draft = runCatching { f.readText() }.getOrDefault(""); name = f.name.removeSuffix(".js") })
                     .padding(horizontal = 10.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Ic(Ic.CODE, pal.gold, 14.dp)
                 Spacer(Modifier.width(9.dp))
-                Text(f.name, color = pal.ink, fontSize = 10.sp, modifier = Modifier.weight(1f), maxLines = 1)
+                Text(f.name, color = pal.ink, fontSize = 10.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("${f.length() / 1024} kb", color = pal.muted, fontSize = 8.5.sp)
             }
             Spacer(Modifier.height(6.dp))
@@ -443,11 +649,69 @@ private fun Scripts(onBack: () -> Unit, tick: () -> Unit) {
     }
     Spacer(Modifier.height(8.dp))
     Text(
-        "scripts in this folder are offered on the patch and spawn screens. tomahawk.js is the one loaded by default.",
-        color = pal.muted,
-        fontSize = 9.sp,
-        lineHeight = 13.sp
+        "tap a script to load it into the editor. the default one is what patch and spawn load.",
+        color = pal.muted, fontSize = 9.sp, lineHeight = 13.sp
     )
+}
+
+@Composable
+private fun Defaults(current: String, onBack: () -> Unit, onPick: (String) -> Unit) {
+    val ctx = LocalContext.current
+    val pal = LocalPal.current
+    val files = remember { presetDir(ctx).listFiles()?.filter { it.isFile && it.name.endsWith(".js") }?.sortedBy { it.name } ?: emptyList() }
+
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        SmallBtn("back", onBack)
+        Spacer(Modifier.width(9.dp))
+        Text("default script", color = pal.ink, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+    }
+    Spacer(Modifier.height(6.dp))
+    Text("the patch and spawn screens load this one without asking.", color = pal.muted, fontSize = 9.sp)
+    Spacer(Modifier.height(10.dp))
+    if (files.isEmpty()) {
+        Text("no scripts yet, add one first", color = pal.muted, fontSize = 10.sp)
+        return
+    }
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        files.forEach { f ->
+            val on = f.name == current
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (on) pal.panel else Color.Transparent)
+                    .border(1.dp, if (on) pal.gold else pal.line, RoundedCornerShape(10.dp))
+                    .then(rememberTap(SoundKind.CLICK) { onPick(f.name) })
+                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(f.name, color = if (on) pal.gold else pal.ink, fontSize = 10.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (on) Tick(pal.gold)
+            }
+            Spacer(Modifier.height(6.dp))
+        }
+    }
+}
+
+@Composable
+private fun Logs(logs: List<String>, onBack: () -> Unit, onCopy: () -> Unit, onClear: () -> Unit) {
+    val pal = LocalPal.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        SmallBtn("back", onBack)
+        Spacer(Modifier.width(9.dp))
+        Text("log", color = pal.ink, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.weight(1f))
+        SmallBtn("copy") { onCopy() }
+        Spacer(Modifier.width(6.dp))
+        SmallBtn("clear") { onClear() }
+    }
+    Spacer(Modifier.height(8.dp))
+    Text("copy sends the whole log to the clipboard so you can paste it.", color = pal.muted, fontSize = 9.sp)
+    Spacer(Modifier.height(10.dp))
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        if (logs.isEmpty()) Text("nothing logged yet", color = pal.muted, fontSize = 10.sp)
+        logs.forEach { Text(it, color = pal.ink, fontSize = 9.5.sp, lineHeight = 13.sp) }
+    }
 }
 
 @Composable
@@ -457,13 +721,16 @@ private fun Work(
     note: String,
     prog: Progress?,
     logs: List<String>,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onCopy: () -> Unit
 ) {
     val pal = LocalPal.current
     Row(verticalAlignment = Alignment.CenterVertically) {
         SmallBtn("back", onBack)
         Spacer(Modifier.width(9.dp))
         Text(if (mode == 2) "spawn & hide" else "patch", color = pal.ink, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.weight(1f))
+        SmallBtn("copy log") { onCopy() }
     }
     Spacer(Modifier.height(12.dp))
     if (prog != null) {
@@ -499,7 +766,7 @@ private fun Work(
     Text("log", color = pal.gold, fontSize = 10.sp, fontWeight = FontWeight.Medium)
     Spacer(Modifier.height(4.dp))
     Column(Modifier.verticalScroll(rememberScrollState())) {
-        logs.takeLast(40).forEach { Text(it, color = pal.muted, fontSize = 9.sp, lineHeight = 13.sp) }
+        logs.takeLast(60).forEach { Text(it, color = pal.muted, fontSize = 9.sp, lineHeight = 13.sp) }
     }
 }
 
@@ -510,8 +777,10 @@ private fun Help() {
     Spacer(Modifier.height(10.dp))
     HelpRow(Ic.SHIELD, "Patch Apk", "Copies the game, patches its manifest, injects the loader, embeds the gadget, signs the result and opens the installer. Nothing stays on the device while you play, so there is nothing to detect. You lose the store copy.")
     HelpRow(Ic.PLAY, "Run A Vanilla Game", "Pushes a script into a game that is already running. Fast, but the anti cheat has already done its first sweep, so this is the weakest option. Needs the link.")
-    HelpRow(Ic.CODE, "Add Your Own Scripts", "Shows the folder your scripts live in. Anything ending in .js can be loaded by the patch and spawn screens. tomahawk.js is the default.")
-    HelpRow(Ic.GHOST, "Spawn & Hide", "Launches the game and attaches during the loading screen, before the first anti cheat check, with the signature guard armed at zero delay and no overlay. Best live option. Needs the link.")
+    HelpRow(Ic.CODE, "Add Your Own Scripts", "Paste a script, give it a name, save. Anything ending in .js can be loaded by the patch and spawn screens.")
+    HelpRow(Ic.GHOST, "Spawn & Hide", "Launches the game and attaches during the loading screen, before the first anti cheat check, with the signature guard armed and no overlay. Best live option. Needs the link.")
+    HelpRow(Ic.CODE, "Default Script", "Picks the one script that patch and spawn load without asking. Tap a name to make it the default.")
+    HelpRow(Ic.INFO, "Log", "Everything the build and the link did. Copy sends it to the clipboard so you can paste it for help.")
 }
 
 @Composable
@@ -534,12 +803,14 @@ private fun Settings(
     dark: Boolean,
     sound: Boolean,
     stealth: Int,
+    armDelay: Int,
     connected: Boolean,
     phase: String,
     note: String,
     onDark: (Boolean) -> Unit,
     onSound: (Boolean) -> Unit,
     onStealth: (Int) -> Unit,
+    onDelay: (Int) -> Unit,
     onArm: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -548,11 +819,12 @@ private fun Settings(
     var port by remember { mutableStateOf("") }
     var pairNote by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    val fire = LocalSound.current
 
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("SETTINGS", color = pal.ink, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 1.2.sp)
         Spacer(Modifier.weight(1f))
-        SmallBtn("close", onClose)
+        SmallBtn("close", SoundKind.CLOSE, onClose)
     }
     Spacer(Modifier.height(6.dp))
 
@@ -571,7 +843,7 @@ private fun Settings(
                     .clip(RoundedCornerShape(8.dp))
                     .background(if (on) pal.gold else Color.Transparent)
                     .border(1.dp, if (on) pal.gold else pal.line, RoundedCornerShape(8.dp))
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onStealth(i) }
+                    .then(rememberTap(SoundKind.CLICK) { onStealth(i) })
                     .padding(vertical = 7.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -590,7 +862,27 @@ private fun Settings(
         color = pal.muted, fontSize = 8.5.sp
     )
 
-    Spacer(Modifier.height(14.dp))
+    Spacer(Modifier.height(12.dp))
+    Text("load delay", color = pal.ink, fontSize = 10.sp)
+    Text(
+        if (armDelay == 0) "arms the moment the game starts"
+        else "${armDelay / 1000}s after launch, past the first sweep",
+        color = pal.muted, fontSize = 8.5.sp
+    )
+    Spacer(Modifier.height(2.dp))
+    Slider(
+        value = armDelay.toFloat(),
+        onValueChange = { onDelay((it / 500f).toInt() * 500) },
+        onValueChangeFinished = { fire(SoundKind.SLIDER) },
+        valueRange = 0f..60000f,
+        colors = SliderDefaults.colors(
+            thumbColor = pal.gold,
+            activeTrackColor = pal.gold,
+            inactiveTrackColor = pal.line
+        )
+    )
+
+    Spacer(Modifier.height(12.dp))
     Text("wireless debugging", color = pal.ink, fontSize = 10.sp)
     Spacer(Modifier.height(3.dp))
     Text(
@@ -608,14 +900,15 @@ private fun Settings(
             Modifier
                 .clip(RoundedCornerShape(8.dp))
                 .background(pal.gold)
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                .then(rememberTap(SoundKind.OK) {
                     if (code.isBlank()) {
                         pairNote = "enter the code first"
+                        fire(SoundKind.BAD)
                     } else {
                         pairNote = "pairing"
                         scope.launch { Wireless.pair(ctx, code, port.toIntOrNull() ?: 0) }
                     }
-                }
+                })
                 .padding(horizontal = 12.dp, vertical = 9.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -642,16 +935,21 @@ private fun Settings(
 @Composable
 private fun SwitchRow(label: String, on: Boolean, change: (Boolean) -> Unit) {
     val pal = LocalPal.current
+    val fire = LocalSound.current
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = pal.ink, fontSize = 10.sp)
         Spacer(Modifier.weight(1f))
-        Switch(checked = on, onCheckedChange = change)
+        Switch(checked = on, onCheckedChange = { fire(SoundKind.TOGGLE); change(it) })
     }
 }
 
 @Composable
 private fun Field(value: String, hint: String, modifier: Modifier, change: (String) -> Unit) {
     val pal = LocalPal.current
+    val fire = LocalSound.current
+    val src = remember { MutableInteractionSource() }
+    val held by src.collectIsPressedAsState()
+    LaunchedEffect(held) { if (held) fire(SoundKind.CLICK) }
     Box(
         modifier
             .clip(RoundedCornerShape(8.dp))
@@ -659,25 +957,26 @@ private fun Field(value: String, hint: String, modifier: Modifier, change: (Stri
             .padding(horizontal = 9.dp, vertical = 8.dp)
     ) {
         if (value.isEmpty()) Text(hint, color = pal.muted, fontSize = 9.5.sp)
-        androidx.compose.foundation.text.BasicTextField(
+        BasicTextField(
             value = value,
             onValueChange = change,
             singleLine = true,
+            interactionSource = src,
             modifier = Modifier.fillMaxWidth(),
-            textStyle = androidx.compose.ui.text.TextStyle(color = pal.ink, fontSize = 9.5.sp),
-            cursorBrush = androidx.compose.ui.graphics.SolidColor(pal.gold)
+            textStyle = TextStyle(color = pal.ink, fontSize = 9.5.sp),
+            cursorBrush = SolidColor(pal.gold)
         )
     }
 }
 
 @Composable
-private fun SmallBtn(text: String, onClick: () -> Unit) {
+private fun SmallBtn(text: String, kind: SoundKind = SoundKind.CLICK, onClick: () -> Unit) {
     val pal = LocalPal.current
     Box(
         Modifier
             .clip(RoundedCornerShape(8.dp))
             .border(1.dp, pal.line, RoundedCornerShape(8.dp))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClick() }
+            .then(rememberTap(kind) { onClick() })
             .padding(horizontal = 10.dp, vertical = 7.dp)
     ) {
         Text(text, color = pal.muted, fontSize = 9.5.sp)
