@@ -2,7 +2,6 @@ package ai.venice.goldeneyes
 
 import android.content.Context
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -52,6 +51,7 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
     var failed by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf<Target?>(null) }
     val scope = rememberCoroutineScope()
+    val fire = LocalSound.current
 
     // read inline, not remembered, so a preset dropped into the folder shows up on the next redraw
     val presets = presetDir(ctx).listFiles()?.filter { it.isFile && it.name.endsWith(".js") }
@@ -64,6 +64,7 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
             if (!Wireless.live()) {
                 failed = true
                 status = Wireless.state.value.note
+                fire(SoundKind.BAD)
                 return
             }
         }
@@ -71,20 +72,27 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
         if (!s) {
             status = Runtime.pushAsset(ctx, "frida-server", Runtime.SERVER)
             failed = !status.contains("pushed")
-            if (failed) return
+            if (failed) {
+                fire(SoundKind.BAD)
+                return
+            }
         }
         if (!i) {
             status = Runtime.pushAsset(ctx, "frida-inject", Runtime.INJECT)
             failed = !status.contains("pushed")
             if (failed) {
                 status = "$status - the build has no frida-inject"
+                fire(SoundKind.BAD)
                 return
             }
         }
         if (Runtime.serverPid().isBlank()) {
             status = Runtime.start(port.toIntOrNull() ?: 27043)
             failed = !status.startsWith("server pid")
-            if (failed) return
+            if (failed) {
+                fire(SoundKind.BAD)
+                return
+            }
         }
         failed = false
     }
@@ -102,10 +110,12 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
         if (pid.isBlank()) {
             failed = true
             status = "the game never showed up"
+            fire(SoundKind.BAD)
             return
         }
         failed = false
         status = "pid $pid, pick a script below"
+        fire(SoundKind.OK)
     }
 
     suspend fun send(body: String) {
@@ -113,22 +123,26 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
         if (t == null) {
             failed = true
             status = "pick a game first"
+            fire(SoundKind.BAD)
             return
         }
         val pid = Runtime.pidOf(t.pkg)
         if (pid.isBlank()) {
             failed = true
             status = "the game is not running"
+            fire(SoundKind.BAD)
             return
         }
         // a patched install already carries the guard, a store copy does not
         if (!patchedInstalled(ctx, t.pkg)) {
             failed = true
             status = "this is the store copy, the guard will not arm, build the apk instead"
+            fire(SoundKind.BAD)
             return
         }
         status = Runtime.attach(pid, body, port.toIntOrNull() ?: 27043)
         failed = !status.startsWith("attached")
+        fire(if (failed) SoundKind.BAD else SoundKind.OK)
     }
 
     Column(
@@ -160,7 +174,10 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
                 scope.launch {
                     status = "preparing"
                     up()
-                    if (!failed) status = "armed"
+                    if (!failed) {
+                        status = "armed"
+                        fire(SoundKind.OK)
+                    }
                 }
             }
             Spacer(Modifier.width(6.dp))
@@ -184,14 +201,14 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
             list.forEach { t ->
                 Row(
                     Modifier.fillMaxWidth()
-                        .clickable {
+                        .then(rememberTap(SoundKind.CLICK) {
                             picked = t
                             scope.launch {
                                 status = "preparing"
                                 up()
                                 if (!failed) open(t)
                             }
-                        }
+                        })
                         .padding(vertical = 8.dp)
                 ) {
                     Text(t.label, color = LInk, fontSize = 13.sp, modifier = Modifier.weight(1f))
@@ -232,6 +249,7 @@ private fun LBtn(text: String, onClick: () -> Unit) {
         onClick = onClick,
         shape = RoundedCornerShape(6.dp),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+        modifier = Modifier.then(rememberTap(SoundKind.CLICK) { onClick() }),
         colors = ButtonDefaults.buttonColors(containerColor = LCard, contentColor = LGold)
     ) { Text(text, fontSize = 12.sp) }
 }
