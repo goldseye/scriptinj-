@@ -1,5 +1,8 @@
 package ai.venice.goldeneyes
 
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -41,9 +44,46 @@ val LightPal = Pal(
     dark = false
 )
 
-val LocalPal = staticCompositionLocalOf { DarkPal }
+val LocalPal = staticCompositionLocalOf { LightPal }
 
 @Composable
 fun GeTheme(dark: Boolean, content: @Composable () -> Unit) {
-    CompositionLocalProvider(LocalPal provides if (dark) DarkPal else LightPal, content = content)
+    val pal = if (dark) DarkPal else LightPal
+    val scheme = if (dark) {
+        darkColorScheme(
+            primary = pal.gold,
+            onPrimary = pal.bg,
+            secondary = pal.good,
+            onSecondary = pal.bg,
+            background = pal.bg,
+            onBackground = pal.ink,
+            surface = pal.panel,
+            onSurface = pal.ink,
+            surfaceVariant = pal.panel,
+            onSurfaceVariant = pal.muted,
+            outline = pal.line,
+            error = pal.bad,
+            onError = pal.bg
+        )
+    } else {
+        lightColorScheme(
+            primary = pal.gold,
+            onPrimary = pal.ink,
+            secondary = pal.good,
+            onSecondary = pal.ink,
+            background = pal.bg,
+            onBackground = pal.ink,
+            surface = pal.panel,
+            onSurface = pal.ink,
+            surfaceVariant = pal.panel,
+            onSurfaceVariant = pal.muted,
+            outline = pal.line,
+            error = pal.bad,
+            onError = Color.White
+        )
+    }
+
+    CompositionLocalProvider(LocalPal provides pal) {
+        MaterialTheme(colorScheme = scheme, content = content)
+    }
 }
