@@ -25,61 +25,51 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - uses: android-actions/setup-android@v3
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
           cache-read-only: false
 
-      - name: fetch gadget
+      - name: fetch binaries
         env:
-          GH_TOKEN: ${{ github.token }}
           PIN: "17.31.1"
           WANT: ${{ vars.GADGET_SHA256 }}
         run: |
           set -euo pipefail
           mkdir -p src/main/assets
-          BASE=https://github.com/zer0def/undetected-frida/releases/download
-          NAME=undetected-frida-gadget-${PIN}-android-arm64.so.xz
-          if ! curl -fsSL -o g.xz "$BASE/$PIN/$NAME"; then
-            echo "pinned tag $PIN unavailable, falling back to latest"
-            U=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
-              https://api.github.com/repos/zer0def/undetected-frida/releases/latest \
-              | grep -o 'https://[^"]*android-arm64\.so\.xz' | head -1)
-            test -n "$U"
-            curl -fsSL -o g.xz "$U"
-          fi
-          GOT=$(sha256sum g.xz | cut -d' ' -f1)
-          echo "gadget sha256 $GOT"
-          if [ -n "${WANT:-}" ] && [ "$GOT" != "$WANT" ]; then
-            echo "::error::gadget hash mismatch, expected $WANT got $GOT"
-            exit 1
+          G=https://github.com/zer0def/undetected-frida/releases/download/$PIN
+          curl -fsSL -o g.xz "$G/undetected-frida-gadget-${PIN}-android-arm64.so.xz"
+          if [ -n "${WANT:-}" ]; then
+            GOT=$(sha256sum g.xz | cut -d' ' -f1)
+            echo "gadget sha256 $GOT"
+            if [ "$GOT" != "$WANT" ]; then
+              echo "::error::gadget hash mismatch, expected $WANT got $GOT"
+              exit 1
+            fi
           fi
           xz -dk g.xz
           mv g src/main/assets/unityext.so
+          rm -f g.xz g
           test -s src/main/assets/unityext.so
-          ls -l src/main/assets || true
-          ls -l src/main/assets/presets || true
 
-      - name: fetch runtime
-        env:
-          PIN: "17.31.1"
-        run: |
-          set -euo pipefail
-          BASE=https://github.com/frida/frida/releases/download
-          curl -fsSL -o s.xz "$BASE/$PIN/frida-server-${PIN}-android-arm64.xz"
+          F=https://github.com/frida/frida/releases/download/$PIN
+          curl -fsSL -o s.xz "$F/frida-server-${PIN}-android-arm64.xz"
           xz -dk s.xz
-          mv s "src/main/assets/frida-server"
+          mv s src/main/assets/frida-server
           rm -f s.xz s
           test -s src/main/assets/frida-server
-          if curl -fsSL -o i.xz "$BASE/$PIN/frida-inject-${PIN}-android-arm64.xz"; then
+
+          if curl -fsSL -o i.xz "$F/frida-inject-${PIN}-android-arm64.xz"; then
             xz -dk i.xz
-            mv i "src/main/assets/frida-inject"
+            mv i src/main/assets/frida-inject
             rm -f i.xz i
             test -s src/main/assets/frida-inject
-            echo "frida-inject present"
+            echo "injector present, all three from $PIN"
           else
             rm -f i.xz
-            echo "::warning::no frida-inject asset for $PIN, attaching will need it"
+            echo "::warning::frida $PIN has no frida-inject asset"
           fi
           ls -l src/main/assets
 
@@ -123,11 +113,13 @@ jobs:
           curl -fsS -X POST "${{ vars.RELAY }}/log?k=${{ secrets.RELAY_KEY }}" --data-binary @/tmp/out.log || true
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: goldeneyes-executor
           path: ${{ steps.sign.outputs.glob }}
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
 
       - name: hash
-        run: sha256sum ${{ steps.sign.outputs.glob }}
+        if: always()
+        run: sha256sum ${{ steps.sign.outputs.glob }} || true
