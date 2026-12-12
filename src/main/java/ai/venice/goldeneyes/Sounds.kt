@@ -3,7 +3,6 @@ package ai.venice.goldeneyes
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
-import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Build
 import android.os.VibrationEffect
@@ -82,7 +81,7 @@ object Sounds {
     private fun buzz(ctx: Context) {
         runCatching {
             val v = if (Build.VERSION.SDK_INT >= 31) {
-                (ctx.getSystemService(VibratorManager::class.java)).defaultVibrator
+                ctx.getSystemService(VibratorManager::class.java).defaultVibrator
             } else {
                 @Suppress("DEPRECATION")
                 ctx.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
