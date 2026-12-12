@@ -8,7 +8,7 @@ object Prefs {
 
     private fun p(ctx: Context) = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
-    fun dark(ctx: Context): Boolean = p(ctx).getBoolean("dark", true)
+    fun dark(ctx: Context): Boolean = p(ctx).getBoolean("dark", false)
     fun setDark(ctx: Context, v: Boolean) { p(ctx).edit().putBoolean("dark", v).apply() }
 
     fun sound(ctx: Context): Boolean = p(ctx).getBoolean("sound", true)
