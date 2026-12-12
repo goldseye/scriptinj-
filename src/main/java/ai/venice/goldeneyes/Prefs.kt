@@ -25,5 +25,5 @@ object Prefs {
 
     /** Milliseconds between launch and the guard arming. */
     fun delay(ctx: Context): Int = p(ctx).getInt("delay", 6000)
-    fun setDelay(ctx: Context, v: Int) { p(ctx).edit().putInt("delay", v).apply() }
+    fun setDelay(ctx: Context, v: Int) { p(ctx).edit().putInt("delay", v.coerceIn(0, 60_000)).apply() }
 }
