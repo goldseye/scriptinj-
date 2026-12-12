@@ -8,7 +8,20 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.sin
@@ -17,8 +30,32 @@ import kotlin.random.Random
 /** Every control picks one of these. Sliders get their own softer tone. */
 enum class SoundKind { CLICK, SLIDER, TOGGLE, OK, BAD, OPEN, CLOSE }
 
-/** Screens call the current lambda, so the mute switch only has to be read in one place. */
-val LocalSound = staticCompositionLocalOf<(SoundKind) -> Unit> { {} }
+/** Screens call the current lambda, so the mute switch is only read in one place. */
+val LocalSound = staticCompositionLocalOf<(SoundKind) -> Unit> { { _ -> } }
+
+/**
+ * Shared tap behaviour: a small lift on hover, a squash on press, and the
+ * sound for that control. Kept here so every screen animates the same way.
+ */
+@Composable
+fun rememberTap(kind: SoundKind = SoundKind.CLICK, onClick: () -> Unit): Modifier {
+    val src = remember { MutableInteractionSource() }
+    val held by src.collectIsPressedAsState()
+    val over by src.collectIsHoveredAsState()
+    val s by animateFloatAsState(
+        if (held) 0.955f else if (over) 1.028f else 1f,
+        spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow),
+        label = "tap"
+    )
+    val fire = LocalSound.current
+    return Modifier
+        .graphicsLayer { scaleX = s; scaleY = s }
+        .hoverable(src)
+        .clickable(interactionSource = src, indication = null) {
+            fire(kind)
+            onClick()
+        }
+}
 
 /**
  * Synthesised in memory, so no asset ships and nothing is licensed.
@@ -45,7 +82,7 @@ object Sounds {
     private fun scale(v: Double, amp: Double): Short =
         (v * amp * Short.MAX_VALUE).toInt().coerceIn(-32767, 32767).toShort()
 
-    private fun click(): ShortArray {
+    private fun clickSamples(): ShortArray {
         val n = RATE * 46 / 1000
         val out = ShortArray(n)
         val rnd = Random(11)
@@ -59,7 +96,7 @@ object Sounds {
         return out
     }
 
-    private fun slider(): ShortArray {
+    private fun sliderSamples(): ShortArray {
         val n = RATE * 30 / 1000
         val out = ShortArray(n)
         val rnd = Random(23)
@@ -73,7 +110,7 @@ object Sounds {
         return out
     }
 
-    private fun toggle(): ShortArray {
+    private fun toggleSamples(): ShortArray {
         val n = RATE * 24 / 1000
         val out = ShortArray(n)
         for (i in 0 until n) {
@@ -83,7 +120,7 @@ object Sounds {
         return out
     }
 
-    private fun ok(): ShortArray {
+    private fun okSamples(): ShortArray {
         val n = RATE * 130 / 1000
         val out = ShortArray(n)
         val half = n / 2
@@ -96,7 +133,7 @@ object Sounds {
         return out
     }
 
-    private fun bad(): ShortArray {
+    private fun badSamples(): ShortArray {
         val n = RATE * 150 / 1000
         val out = ShortArray(n)
         for (i in 0 until n) {
@@ -107,13 +144,13 @@ object Sounds {
         return out
     }
 
-    private fun open(): ShortArray {
+    private fun openSamples(): ShortArray {
         val n = RATE * 170 / 1000
         val out = ShortArray(n)
         val rnd = Random(31)
         for (i in 0 until n) {
             val t = i.toDouble() / RATE
-            val rise = (i.toDouble() / n)
+            val rise = i.toDouble() / n
             val f = 380.0 + 900.0 * rise
             val air = (rnd.nextDouble() * 2 - 1) * rise * 0.16
             out[i] = scale((sin(2 * PI * f * t) * 0.28 + air) * edge(i, n, 90, 300), 0.32)
@@ -121,14 +158,14 @@ object Sounds {
         return out
     }
 
-    private fun close(): ShortArray {
+    private fun closeSamples(): ShortArray {
         val n = RATE * 170 / 1000
         val out = ShortArray(n)
         val rnd = Random(37)
         for (i in 0 until n) {
             val t = i.toDouble() / RATE
             val fall = 1.0 - i.toDouble() / n
-            val f = 1280.0 - 880.0 * (1.0 - fall)
+            val f = 400.0 + 880.0 * fall
             val air = (rnd.nextDouble() * 2 - 1) * fall * 0.14
             out[i] = scale((sin(2 * PI * f * t) * 0.26 + air) * edge(i, n, 80, 320), 0.30)
         }
@@ -136,13 +173,13 @@ object Sounds {
     }
 
     private fun render(kind: SoundKind): ShortArray = when (kind) {
-        SoundKind.CLICK -> click()
-        SoundKind.SLIDER -> slider()
-        SoundKind.TOGGLE -> toggle()
-        SoundKind.OK -> ok()
-        SoundKind.BAD -> bad()
-        SoundKind.OPEN -> open()
-        SoundKind.CLOSE -> close()
+        SoundKind.CLICK -> clickSamples()
+        SoundKind.SLIDER -> sliderSamples()
+        SoundKind.TOGGLE -> toggleSamples()
+        SoundKind.OK -> okSamples()
+        SoundKind.BAD -> badSamples()
+        SoundKind.OPEN -> openSamples()
+        SoundKind.CLOSE -> closeSamples()
     }
 
     private class Voice(private val data: ShortArray) {
@@ -172,12 +209,12 @@ object Sounds {
         }
 
         fun fire() {
-            val t = slots[next] ?: runCatching { build() }.getOrNull()?.also { slots[next] = it } ?: return
+            val slot = slots[next] ?: runCatching { build() }.getOrNull()?.also { slots[next] = it } ?: return
             next = (next + 1) % slots.size
             runCatching {
-                if (t.playState == AudioTrack.PLAYSTATE_PLAYING) t.stop()
-                t.reloadStaticData()
-                t.play()
+                if (slot.playState == AudioTrack.PLAYSTATE_PLAYING) slot.stop()
+                slot.reloadStaticData()
+                slot.play()
             }
         }
 
@@ -191,6 +228,9 @@ object Sounds {
         runCatching { cache.getOrPut(kind) { Voice(render(kind)) }.fire() }
         if (kind == SoundKind.CLICK || kind == SoundKind.TOGGLE || kind == SoundKind.SLIDER) buzz(ctx, kind)
     }
+
+    /** Kept so older call sites still resolve. */
+    fun click(ctx: Context) = play(ctx, SoundKind.CLICK)
 
     private fun buzz(ctx: Context, kind: SoundKind) {
         runCatching {
