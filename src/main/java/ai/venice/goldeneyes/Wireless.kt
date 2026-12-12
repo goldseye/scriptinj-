@@ -6,11 +6,17 @@ import android.net.nsd.NsdServiceInfo
 import dadb.AdbKeyPair
 import dadb.Dadb
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -23,12 +29,36 @@ import java.security.spec.PKCS8EncodedKeySpec
 object Wireless {
     data class St(val phase: String, val note: String = "", val connected: Boolean = false)
 
+    private const val PREFS = "ge_wireless"
+    private const val RETRY_MS = 15_000L
+
     val state = MutableStateFlow(St("idle", "wireless debugging is off"))
 
     private var adb: Dadb? = null
     private var lastPort = 0
+    private var keep: Job? = null
+    private val gate = Mutex()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun paired(ctx: Context): Boolean = prefs(ctx).getBoolean("paired", false)
+
+    private fun savedPort(ctx: Context): Int = prefs(ctx).getInt("port", 0)
+
+    private fun markPaired(ctx: Context, port: Int) {
+        prefs(ctx).edit().putBoolean("paired", true).putInt("port", port).apply()
+    }
+
+    fun forget(ctx: Context) {
+        prefs(ctx).edit().clear().apply()
+        close()
+        state.value = St("idle", "forgotten, pair again")
+    }
 
     fun close() {
+        keep?.cancel()
+        keep = null
         runCatching { adb?.close() }
         adb = null
         lastPort = 0
@@ -36,6 +66,20 @@ object Wireless {
     }
 
     fun live(): Boolean = adb != null
+
+    /** Retries quietly while the link is down and the device is known. */
+    private fun watch(ctx: Context) {
+        if (keep?.isActive == true) return
+        keep = scope.launch {
+            while (true) {
+                delay(RETRY_MS)
+                if (adb != null) continue
+                if (!paired(ctx)) continue
+                state.value = St("connecting", "link dropped, retrying")
+                connect(ctx, 0)
+            }
+        }
+    }
 
     private fun privFile(ctx: Context) = File(ctx.filesDir, "adb.key")
 
@@ -173,6 +217,16 @@ object Wireless {
         return true
     }
 
+    /** One tap from the ui: connect with the saved key, pair first if there is none. */
+    suspend fun arm(ctx: Context) {
+        val keyErr = ensureKeys(ctx)
+        if (keyErr != null) {
+            state.value = St("idle", keyErr)
+            return
+        }
+        connect(ctx, 0)
+    }
+
     suspend fun pair(ctx: Context, code: String, manualPort: Int = 0) {
         withContext(Dispatchers.IO) {
             state.value = St("pairing", "looking for the pairing port")
@@ -210,6 +264,7 @@ object Wireless {
                 state.value = St("idle", "pairing failed: $err")
                 return@withContext
             }
+            prefs(ctx).edit().putBoolean("paired", true).apply()
             state.value = St("paired", "paired, connecting")
             delay(1200)
             connect(ctx, 0)
@@ -217,34 +272,47 @@ object Wireless {
     }
 
     suspend fun connect(ctx: Context, manualPort: Int = 0) {
-        withContext(Dispatchers.IO) {
-            val keyErr = ensureKeys(ctx)
-            if (keyErr != null) {
-                state.value = St("idle", keyErr)
-                return@withContext
-            }
-            privateKey(ctx)?.let { Pairing.remember(it) }
-            state.value = St("connecting", "looking for the debug port")
-            val order = ArrayList<Int>()
-            if (manualPort > 0) order += manualPort
-            if (lastPort > 0) order += lastPort
-            portOf(ctx, "_adb-tls-connect._tcp", 12_000)?.let { if (!order.contains(it)) order += it }
-            for (p in order) {
-                state.value = St("connecting", "trying port $p")
-                if (tryPort(ctx, p)) {
-                    state.value = St("connected", "connected on port $p", connected = true)
+        gate.withLock {
+            withContext(Dispatchers.IO) {
+                val keyErr = ensureKeys(ctx)
+                if (keyErr != null) {
+                    state.value = St("idle", keyErr)
                     return@withContext
                 }
-            }
-            state.value = St("connecting", "scanning ports")
-            for (p in scan(6)) {
-                state.value = St("connecting", "trying port $p")
-                if (tryPort(ctx, p)) {
-                    state.value = St("connected", "connected on port $p", connected = true)
-                    return@withContext
+                privateKey(ctx)?.let { Pairing.remember(it) }
+                state.value = St("connecting", "looking for the debug port")
+                val order = ArrayList<Int>()
+                if (manualPort > 0) order += manualPort
+                if (savedPort(ctx) > 0 && !order.contains(savedPort(ctx))) order += savedPort(ctx)
+                if (lastPort > 0 && !order.contains(lastPort)) order += lastPort
+                portOf(ctx, "_adb-tls-connect._tcp", 12_000)?.let { if (!order.contains(it)) order += it }
+                for (p in order) {
+                    state.value = St("connecting", "trying port $p")
+                    if (tryPort(ctx, p)) {
+                        markPaired(ctx, p)
+                        watch(ctx)
+                        state.value = St("connected", "connected on port $p", connected = true)
+                        return@withContext
+                    }
+                }
+                state.value = St("connecting", "scanning ports")
+                for (p in scan(6)) {
+                    state.value = St("connecting", "trying port $p")
+                    if (tryPort(ctx, p)) {
+                        markPaired(ctx, p)
+                        watch(ctx)
+                        state.value = St("connected", "connected on port $p", connected = true)
+                        return@withContext
+                    }
+                }
+                if (!paired(ctx)) {
+                    state.value = St("idle", "no debug port answered, pair first or turn wireless debugging on")
+                } else if (lastPort > 0 || savedPort(ctx) > 0) {
+                    state.value = St("idle", "no debug port answered, turn wireless debugging back on")
+                } else {
+                    state.value = St("idle", "no debug port answered, is wireless debugging on?")
                 }
             }
-            state.value = St("idle", "no debug port answered, is wireless debugging on?")
         }
     }
 
