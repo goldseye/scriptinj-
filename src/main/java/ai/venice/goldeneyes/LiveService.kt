@@ -15,11 +15,9 @@ class LiveService : Service() {
     override fun onCreate() {
         super.onCreate()
         val nm = getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= 26) {
-            nm.createNotificationChannel(
-                NotificationChannel(CH, "adb link", NotificationManager.IMPORTANCE_LOW)
-            )
-        }
+        nm.createNotificationChannel(
+            NotificationChannel(CH, "adb link", NotificationManager.IMPORTANCE_LOW)
+        )
         val n: Notification = Notification.Builder(this, CH)
             .setContentTitle("wireless debugging")
             .setContentText("keeping the adb session open")
