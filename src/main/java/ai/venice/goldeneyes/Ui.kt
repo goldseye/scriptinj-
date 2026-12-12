@@ -657,6 +657,7 @@ private fun Scripts(
     Text(
         "tap a script to load it into the editor. the default one is what patch and spawn load.",
         color = pal.muted, fontSize = 9.sp, lineHeight = 13.sp
+    )
     }
 }
 
