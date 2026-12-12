@@ -32,8 +32,6 @@ object Wireless {
         state.value = St("idle", "disconnected")
     }
 
-    fun live(): Boolean = adb != null
-
     /** The key pair, generated once in dadb's own on-disk format. */
     private fun keys(ctx: Context): AdbKeyPair? {
         val priv = File(ctx.filesDir, "adb.key")
@@ -174,24 +172,26 @@ object Wireless {
         runCatching { d.shell(cmd).output }.getOrDefault("")
     }
 
+    /** Pushes, then asks the device how many bytes actually landed. */
     suspend fun pushFile(local: File, remote: String): String = withContext(Dispatchers.IO) {
         val d = adb ?: return@withContext "not connected"
-        runCatching {
-            d.push(local, remote)
-            "pushed ${local.length()} bytes"
-        }.getOrElse { "push failed: ${it.message}" }
+        runCatching { d.push(local, remote) }
+        val got = runCatching { d.shell("wc -c < $remote").output.trim().toLong() }.getOrNull() ?: -1L
+        if (got == local.length()) "pushed ${local.length()} bytes"
+        else "push short: $got of ${local.length()} bytes"
     }
 
     suspend fun pushText(remote: String, text: String): String = withContext(Dispatchers.IO) {
-        val d = adb ?: return@withContext "not connected"
         val tmp = File.createTempFile("ge", ".txt")
         try {
             tmp.writeText(text)
-            val r = d.push(tmp, remote)
-            if (r.toString().startsWith("Success")) return@withContext "pushed ${text.length} bytes"
+            val direct = pushFile(tmp, remote)
+            if (direct.startsWith("pushed")) return@withContext direct
         } finally {
             tmp.delete()
         }
+        // fall back to base64 through the shell when the sync service refuses
+        val d = adb ?: return@withContext "not connected"
         val b64 = android.util.Base64.encodeToString(text.toByteArray(), android.util.Base64.NO_WRAP)
         d.shell("rm -f $remote.part")
         var i = 0
@@ -202,34 +202,37 @@ object Wireless {
         }
         d.shell("base64 -d $remote.part > $remote")
         d.shell("rm -f $remote.part")
-        "pushed ${text.length} bytes"
+        val got = runCatching { d.shell("wc -c < $remote").output.trim().toLong() }.getOrNull() ?: -1L
+        if (got == text.toByteArray().size.toLong()) "pushed ${text.length} bytes"
+        else "push short: $got bytes"
     }
 
     suspend fun push(pkg: String, text: String): String = withContext(Dispatchers.IO) {
         val d = adb ?: return@withContext "not connected"
         val dir = "/sdcard/Android/data/$pkg/files"
-        runCatching {
-            d.shell("mkdir -p $dir")
-            val tmp = File.createTempFile("ge", ".js")
-            try {
-                tmp.writeText(text)
-                val r = d.push(tmp, "$dir/ge.js")
-                if (r.toString().startsWith("Success")) return@runCatching "pushed ${text.length} bytes"
-            } finally {
-                tmp.delete()
+        d.shell("mkdir -p $dir")
+        val tmp = File.createTempFile("ge", ".js")
+        try {
+            tmp.writeText(text)
+            val direct = pushFile(tmp, "$dir/ge.js.next")
+            if (direct.startsWith("pushed")) {
+                d.shell("mv $dir/ge.js.next $dir/ge.js")
+                return@withContext direct
             }
-            val b64 = android.util.Base64.encodeToString(text.toByteArray(), android.util.Base64.NO_WRAP)
-            d.shell("rm -f $dir/ge.js.part")
-            var i = 0
-            while (i < b64.length) {
-                val part = b64.substring(i, minOf(i + 8000, b64.length))
-                d.shell("printf %s '$part' >> $dir/ge.js.part")
-                i += 8000
-            }
-            d.shell("base64 -d $dir/ge.js.part > $dir/ge.js.next")
-            d.shell("mv $dir/ge.js.next $dir/ge.js")
-            d.shell("rm -f $dir/ge.js.part")
-            "pushed ${text.length} bytes"
-        }.getOrElse { "push failed: ${it.message}" }
+        } finally {
+            tmp.delete()
+        }
+        val b64 = android.util.Base64.encodeToString(text.toByteArray(), android.util.Base64.NO_WRAP)
+        d.shell("rm -f $dir/ge.js.part")
+        var i = 0
+        while (i < b64.length) {
+            val part = b64.substring(i, minOf(i + 8000, b64.length))
+            d.shell("printf %s '$part' >> $dir/ge.js.part")
+            i += 8000
+        }
+        d.shell("base64 -d $dir/ge.js.part > $dir/ge.js.next")
+        d.shell("mv $dir/ge.js.next $dir/ge.js")
+        d.shell("rm -f $dir/ge.js.part")
+        "pushed ${text.length} bytes"
     }
 }
