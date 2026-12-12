@@ -17,4 +17,13 @@ object Prefs {
     /** 0 off, 1 balanced, 2 max. */
     fun stealth(ctx: Context): Int = p(ctx).getInt("stealth", 1)
     fun setStealth(ctx: Context, v: Int) { p(ctx).edit().putInt("stealth", v).apply() }
+
+    /** File name of the script the patch and spawn screens load. */
+    fun defaultScript(ctx: Context): String =
+        p(ctx).getString("default", "tomahawk.js") ?: "tomahawk.js"
+    fun setDefaultScript(ctx: Context, v: String) { p(ctx).edit().putString("default", v).apply() }
+
+    /** Milliseconds between launch and the guard arming. */
+    fun delay(ctx: Context): Int = p(ctx).getInt("delay", 6000)
+    fun setDelay(ctx: Context, v: Int) { p(ctx).edit().putInt("delay", v).apply() }
 }
