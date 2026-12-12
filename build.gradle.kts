@@ -9,12 +9,14 @@ android {
     namespace = "ai.venice.goldeneyes"
     compileSdk = 35
     defaultConfig {
-        applicationId = "ai.venice.goldeneyes"
+        applicationId = "golds.script.inj"
         minSdk = 29
         targetSdk = 34
-        versionCode = 9
-        versionName = "1.8"
-        multiDexEnabled = true
+        versionCode = 10
+        versionName = "1.9"
+    }
+    base {
+        archivesName.set("GoldeneyesScriptClient")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
