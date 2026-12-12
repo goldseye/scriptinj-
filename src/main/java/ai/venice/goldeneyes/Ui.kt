@@ -1,5 +1,6 @@
 package ai.venice.goldeneyes
 
+import android.content.Context
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -35,14 +36,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private enum class Scr { HOME, PICK, SCRIPTS, WORK }
+private enum class Pg { HOME, PICK, SCRIPTS, WORK }
 
 @Composable
 fun App(ctx: Context) {
     var dark by remember { mutableStateOf(Prefs.dark(ctx)) }
     var sound by remember { mutableStateOf(Prefs.sound(ctx)) }
     var stealth by remember { mutableStateOf(Prefs.stealth(ctx)) }
-    var scr by remember { mutableStateOf(Scr.HOME) }
+    var scr by remember { mutableStateOf(Pg.HOME) }
     var mode by remember { mutableStateOf(1) }
     var settings by remember { mutableStateOf(false) }
     var help by remember { mutableStateOf(false) }
@@ -76,70 +77,62 @@ fun App(ctx: Context) {
                 Spacer(Modifier.height(14.dp))
 
                 when (scr) {
-                    Scr.HOME -> Home(
+                    Pg.HOME -> Home(
                         connected = link.connected,
                         onTile = { which ->
                             tick()
                             when (which) {
-                                1 -> { mode = 1; scr = Scr.PICK }
+                                1 -> { mode = 1; scr = Pg.PICK }
                                 2 -> {
                                     if (!link.connected) { settings = true }
-                                    else { mode = 3; scr = Scr.WORK; note = "" }
+                                    else { mode = 3; scr = Pg.WORK; note = "" }
                                 }
-                                3 -> scr = Scr.SCRIPTS
+                                3 -> scr = Pg.SCRIPTS
                                 4 -> {
                                     if (!link.connected) { settings = true }
-                                    else { mode = 2; scr = Scr.PICK }
+                                    else { mode = 2; scr = Pg.PICK }
                                 }
                             }
                         },
                         onHelp = { tick(); help = true }
                     )
 
-                    Scr.PICK -> Picker(
+                    Pg.PICK -> Picker(
                         apps = apps,
                         title = if (mode == 1) "patch which game?" else "spawn into which game?",
-                        onBack = { scr = Scr.HOME },
+                        onBack = { scr = Pg.HOME },
                         onPick = { t ->
                             tick()
                             note = ""
                             prog = null
-                            if (mode == 1) {
-                                scr = Scr.WORK
-                                scope.launch {
-                                    busy = true
+                            scr = Pg.WORK
+                            scope.launch {
+                                busy = true
+                                val script = runCatching {
+                                    File(presetDir(ctx), "tomahawk.js").readText()
+                                }.getOrDefault("")
+                                if (mode == 1) {
                                     runCatching {
-                                        val script = runCatching {
-                                            File(presetDir(ctx), "tomahawk.js").readText()
-                                        }.getOrDefault("")
                                         pipeline(ctx, Options(t, script, false, stealth > 0, delay))
                                             .collect { p -> prog = p; if (p.note.isNotBlank()) note = p.note }
                                     }.onFailure { note = it.message ?: "failed" }
-                                    busy = false
+                                } else {
+                                    note = spawnAndHide(ctx, t, script)
                                 }
-                            } else {
-                                scr = Scr.WORK
-                                scope.launch {
-                                    busy = true
-                                    note = spawnAndHide(
-                                        ctx, t,
-                                        runCatching { File(presetDir(ctx), "tomahawk.js").readText() }.getOrDefault("")
-                                    )
-                                    busy = false
-                                }
+                                busy = false
                             }
                         }
                     )
 
-                    Scr.SCRIPTS -> Scripts(onBack = { scr = Scr.HOME }, tick = ::tick)
+                    Pg.SCRIPTS -> Scripts(onBack = { scr = Pg.HOME }, tick = ::tick)
 
-                    Scr.WORK -> Work(
+                    Pg.WORK -> Work(
                         mode = mode,
                         busy = busy,
                         note = note,
                         prog = prog,
                         logs = logs,
-                        onBack = { scr = Scr.HOME; prog = null; note = "" }
+                        onBack = { scr = Pg.HOME; prog = null; note = "" }
                     )
                 }
             }
@@ -152,7 +145,7 @@ fun App(ctx: Context) {
                     stealth = stealth,
                     connected = link.connected,
                     phase = link.phase,
-                    note = link.note,
+                    note = note,
                     onDark = { dark = it; Prefs.setDark(ctx, it) },
                     onSound = { sound = it; Prefs.setSound(ctx, it) },
                     onStealth = { stealth = it; Prefs.setStealth(ctx, it) },
@@ -229,7 +222,7 @@ private fun TopBar(
         )
         Spacer(Modifier.width(7.dp))
         Text(
-            if (connected) "wireless debugging connected" else (note.ifBlank { "wireless debugging off" }),
+            if (connected) "wireless debugging connected" else note.ifBlank { "wireless debugging off" },
             color = if (connected) pal.ink else pal.muted,
             fontSize = 10.sp,
             maxLines = 1,
@@ -309,7 +302,7 @@ private fun Tile(
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(shape)
             .background(pal.panel.copy(alpha = if (locked) 0.55f else 1f))
-            .border(1.dp, if (locked) pal.line else pal.line.copy(alpha = 0.9f), shape)
+            .border(1.dp, pal.line, shape)
             .clickable(interactionSource = src, indication = null) { onClick() }
             .padding(11.dp)
     ) {
@@ -359,16 +352,17 @@ private fun Picker(
                     .padding(vertical = 7.dp, horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Thumbs.of(LocalContext.current, t.pkg)?.let { bmp ->
+                val thumb = Thumbs.of(LocalContext.current, t.pkg)
+                if (thumb != null) {
                     Image(
-                        bmp,
+                        thumb,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp))
                     )
-                } ?: Box(
-                    Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(pal.panel)
-                )
+                } else {
+                    Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(pal.panel))
+                }
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(t.label, color = pal.ink, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -391,7 +385,10 @@ private fun Scripts(onBack: () -> Unit, tick: () -> Unit) {
         Spacer(Modifier.width(9.dp))
         Text("your scripts", color = pal.ink, fontSize = 11.sp, fontWeight = FontWeight.Medium)
         Spacer(Modifier.weight(1f))
-        SmallBtn("refresh") { tick(); files = dir.listFiles()?.filter { it.isFile && it.name.endsWith(".js") } ?: emptyList() }
+        SmallBtn("refresh") {
+            tick()
+            files = dir.listFiles()?.filter { it.isFile && it.name.endsWith(".js") } ?: emptyList()
+        }
     }
     Spacer(Modifier.height(8.dp))
     Text(dir.absolutePath, color = pal.muted, fontSize = 8.5.sp)
@@ -416,7 +413,7 @@ private fun Scripts(onBack: () -> Unit, tick: () -> Unit) {
     }
     Spacer(Modifier.height(8.dp))
     Text(
-        "scripts in this folder show up in the patch and spawn screens. tomahawk.js is the one loaded by default.",
+        "scripts in this folder are offered on the patch and spawn screens. tomahawk.js is the one loaded by default.",
         color = pal.muted,
         fontSize = 9.sp,
         lineHeight = 13.sp
@@ -433,7 +430,7 @@ private fun Work(
     onBack: () -> Unit
 ) {
     val pal = LocalPal.current
-    val title = when (mode) { 2 -> "spawn & hide" else -> "patch" }
+    val title = if (mode == 2) "spawn & hide" else "patch"
     Row(verticalAlignment = Alignment.CenterVertically) {
         SmallBtn("back", onBack)
         Spacer(Modifier.width(9.dp))
@@ -459,17 +456,17 @@ private fun Work(
         Spacer(Modifier.height(10.dp))
     }
     if (note.isNotBlank()) {
-        Text(note, color = if (note.contains("fail", true) || note.contains("not", true)) pal.bad else pal.muted, fontSize = 10.sp, lineHeight = 14.sp)
+        val bad = note.contains("fail", true) || note.contains("not ", true)
+        Text(note, color = if (bad) pal.bad else pal.muted, fontSize = 10.sp, lineHeight = 14.sp)
         Spacer(Modifier.height(10.dp))
     }
     if (mode == 2) {
-        Spacer(Modifier.height(6.dp))
         Text(
             "the game launches, then the guard attaches while it is still loading. no overlay is drawn, so there is nothing on screen to find.",
             color = pal.muted, fontSize = 9.sp, lineHeight = 13.sp
         )
+        Spacer(Modifier.height(10.dp))
     }
-    Spacer(Modifier.height(10.dp))
     Text("log", color = pal.gold, fontSize = 10.sp, fontWeight = FontWeight.Medium)
     Spacer(Modifier.height(4.dp))
     Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -568,7 +565,8 @@ private fun Settings(
     Text("wireless debugging", color = pal.ink, fontSize = 10.sp)
     Spacer(Modifier.height(3.dp))
     Text(
-        if (connected) "connected · $phase" else "not paired. in the headset open settings, developer, wireless debugging, pair with code.",
+        if (connected) "connected · $phase"
+        else "not paired. in the headset open settings, developer, wireless debugging, pair with code.",
         color = pal.muted, fontSize = 8.5.sp, lineHeight = 12.sp
     )
     Spacer(Modifier.height(7.dp))
@@ -582,8 +580,11 @@ private fun Settings(
                 .clip(RoundedCornerShape(8.dp))
                 .background(pal.gold)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                    if (code.isBlank()) { pairNote = "enter the code first" } else {
-                        scope.launch { pairNote = Wireless.pair(ctx, code, port.toIntOrNull() ?: 0) }
+                    if (code.isBlank()) {
+                        pairNote = "enter the code first"
+                    } else {
+                        pairNote = "pairing"
+                        scope.launch { Wireless.pair(ctx, code, port.toIntOrNull() ?: 0) }
                     }
                 }
                 .padding(horizontal = 12.dp, vertical = 9.dp),
@@ -594,7 +595,9 @@ private fun Settings(
     }
     Spacer(Modifier.height(7.dp))
     Row {
-        SmallBtn(if (connected) "reconnect" else "connect") { scope.launch { Wireless.connect(ctx, port.toIntOrNull() ?: 0) } }
+        SmallBtn(if (connected) "reconnect" else "connect") {
+            scope.launch { Wireless.connect(ctx, port.toIntOrNull() ?: 0) }
+        }
         Spacer(Modifier.width(6.dp))
         SmallBtn("arm helper") { onArm() }
         Spacer(Modifier.width(6.dp))
