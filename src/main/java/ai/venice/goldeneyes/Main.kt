@@ -5,7 +5,6 @@ import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
@@ -105,6 +104,8 @@ private const val ARM_LATE = 60_000
 private const val BUF = 1 shl 16
 private const val GP_FLAGS = 0x0800
 
+private val DEX_NAME = Regex("classes\\d*\\.dex")
+
 private val ACTIVITY_BASES = setOf(
     "Landroid/app/Activity;",
     "Landroid/app/ListActivity;",
@@ -168,18 +169,31 @@ private fun hexToBytes(h: String): ByteArray? = runCatching {
     h.trim().chunked(2).map { c -> c.toInt(16).toByte() }.toByteArray()
 }.getOrNull()
 
+/**
+ * True when the installed copy carries either our cert or the original one.
+ * Uses the signing history so a rotated store key still matches.
+ */
 fun patchedInstalled(ctx: Context, pkg: String): Boolean = runCatching {
     val want = ArrayList<ByteArray>()
     runCatching { want += File(ctx.filesDir, "ge.crt").readBytes() }
     runCatching { hexToBytes(File(ctx.filesDir, "origcert.hex").readText())?.let { want += it } }
     if (want.isEmpty()) return@runCatching false
-    val pi = ctx.packageManager.getPackageInfo(pkg, PackageManager.GET_SIGNATURES)
-    val got = pi.signatures?.firstOrNull()?.toByteArray() ?: return@runCatching false
-    want.any { it.contentEquals(got) }
+    val si = ctx.packageManager
+        .getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo
+        ?: return@runCatching false
+    val got = ArrayList<ByteArray>()
+    if (si.hasMultipleSigners()) {
+        si.apkContentsSigners?.forEach { got += it.toByteArray() }
+    } else {
+        si.signingCertificateHistory?.forEach { got += it.toByteArray() }
+    }
+    got.any { g -> want.any { it.contentEquals(g) } }
 }.getOrDefault(false)
 
 // ------------------------------------------------------------------ axml
 object Axml {
+    class Out(val bytes: ByteArray, val ok: Boolean, val notes: List<String>)
+
     private fun i16(b: ByteArray, o: Int): Int =
         if (o >= 0 && o + 2 <= b.size)
             ByteBuffer.wrap(b, o, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
@@ -253,14 +267,15 @@ object Axml {
         return Pair(off, list)
     }
 
-    fun patch(b: ByteArray): Pair<ByteArray, List<String>> {
+    fun patch(b: ByteArray): Out {
         val notes = ArrayList<String>()
-        val pool = poolAt(b) ?: return Pair(b, listOf("manifest string pool unreadable, left as is"))
+        val pool = poolAt(b)
+            ?: return Out(b, false, listOf("manifest string pool unreadable"))
         val (poolOff, strings) = pool
         val poolSize = i32(b, poolOff + 4)
         val poolEnd = poolOff + poolSize
         if (poolSize <= 0 || poolEnd > b.size) {
-            return Pair(b, listOf("manifest pool malformed, left as is"))
+            return Out(b, false, listOf("manifest pool malformed"))
         }
         val out = b.copyOf()
         var map: IntArray? = null
@@ -314,12 +329,11 @@ object Axml {
             if (sawApplication) {
                 notes += "extractNativeLibs was not present, libs stay uncompressed but 4K aligned"
             } else {
-                notes += "no application element found, manifest untouched"
+                return Out(out, false, notes + "no application element found")
             }
         }
         if (!bumped) notes += "versionCode not bumped"
-        val list: List<String> = notes
-        return Pair(out, list)
+        return Out(out, true, notes)
     }
 }
 
@@ -1324,8 +1338,9 @@ fun pipeline(ctx: Context, o: Options) = flow {
         require(manEntry != null) { "AndroidManifest.xml is missing" }
         val man = ZipFile(src).use { z -> z.getInputStream(manEntry).use { it.readBytes() } }
         val patched = Axml.patch(man)
-        val manOut = patched.first
-        patched.second.forEach { Log.d(it) }
+        patched.notes.forEach { Log.d(it) }
+        require(patched.ok) { "AndroidManifest.xml could not be patched" }
+        val manOut = patched.bytes
 
         emit(Progress(Stage.LIB, 0.18f))
         val gadgetTmp = File(work, "gadget.so")
@@ -1363,7 +1378,7 @@ fun pipeline(ctx: Context, o: Options) = flow {
                 while (true) {
                     val e = zis.nextEntry ?: break
                     val name = e.name
-                    if (isSignatureFile(name)) {
+                    if (isSignatureFile(name) || name.matches(DEX_NAME)) {
                         zis.closeEntry()
                         continue
                     }
@@ -1383,7 +1398,7 @@ fun pipeline(ctx: Context, o: Options) = flow {
 
             emit(Progress(Stage.DEX, 0.30f))
             val dexes = ZipFile(src).use { z ->
-                z.entries().toList().map { it.name }.filter { it.matches(Regex("classes\\d*\\.dex")) }
+                z.entries().toList().map { it.name }.filter { it.matches(DEX_NAME) }
             }
             var injected = false
             for (name in dexes) {
@@ -1392,20 +1407,18 @@ fun pipeline(ctx: Context, o: Options) = flow {
                 val outF = File(work, "out.dex")
                 outF.delete()
                 val res = runCatching { Dex.injectLoad(inF, outF, GADGET, o.delay > 0) }
-                inF.delete()
+                val hits = res.getOrNull() ?: 0
                 if (res.isFailure) {
                     Log.d("$name could not be patched: ${res.exceptionOrNull()?.message}")
-                    outF.delete()
-                    continue
-                }
-                val hits = res.getOrThrow()
-                if (hits > 0) {
+                    zw.addFile(name, inF, false)
+                } else if (hits > 0) {
                     zw.addFile(name, outF, false)
-                    outF.delete()
                     injected = true
                     Log.d("Loader placed at the ${if (o.delay > 0) "exit" else "start"} of $hits method(s) in $name.")
-                    break
+                } else {
+                    zw.addFile(name, inF, false)
                 }
+                inF.delete()
                 outF.delete()
             }
             require(injected) { "no Activity or Application class to hook - nothing injected" }
