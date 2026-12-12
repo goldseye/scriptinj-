@@ -49,15 +49,37 @@ private val LBad = Color(0xFFCF6679)
 fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
     var port by remember { mutableStateOf("27043") }
     var status by remember { mutableStateOf("idle") }
+    var failed by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf<Target?>(null) }
     val scope = rememberCoroutineScope()
     val presets = remember { presetDir(ctx).listFiles()?.sortedBy { it.name } ?: emptyList() }
 
     suspend fun up() {
+        if (!Wireless.live()) {
+            failed = true
+            status = "wireless debugging is not connected"
+            return
+        }
         val (s, i) = Runtime.installed()
-        if (!s) status = Runtime.pushAsset(ctx, "frida-server", Runtime.SERVER)
-        if (!i) status = Runtime.pushAsset(ctx, "frida-inject", Runtime.INJECT)
-        if (Runtime.serverPid().isBlank()) status = Runtime.start(port.toIntOrNull() ?: 27043)
+        if (!s) {
+            status = Runtime.pushAsset(ctx, "frida-server", Runtime.SERVER)
+            failed = !status.contains("pushed")
+            if (failed) return
+        }
+        if (!i) {
+            status = Runtime.pushAsset(ctx, "frida-inject", Runtime.INJECT)
+            failed = !status.contains("pushed")
+            if (failed) {
+                status = "$status - the build has no frida-inject"
+                return
+            }
+        }
+        if (Runtime.serverPid().isBlank()) {
+            status = Runtime.start(port.toIntOrNull() ?: 27043)
+            failed = !status.startsWith("server pid")
+            if (failed) return
+        }
+        failed = false
     }
 
     suspend fun open(t: Target) {
@@ -71,23 +93,29 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
             n++
         }
         if (pid.isBlank()) {
+            failed = true
             status = "the game never showed up"
             return
         }
+        failed = false
         status = "pid $pid, pick a script below"
     }
 
     suspend fun send(body: String) {
-        val t = picked ?: run {
+        val t = picked
+        if (t == null) {
+            failed = true
             status = "pick a game first"
             return
         }
         val pid = Runtime.pidOf(t.pkg)
         if (pid.isBlank()) {
+            failed = true
             status = "the game is not running"
             return
         }
         status = Runtime.attach(pid, body, port.toIntOrNull() ?: 27043)
+        failed = !status.startsWith("attached")
     }
 
     Column(
@@ -119,7 +147,7 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
                 scope.launch {
                     status = "preparing"
                     up()
-                    status = "armed"
+                    if (!failed) status = "armed"
                 }
             }
             Spacer(Modifier.width(6.dp))
@@ -127,11 +155,7 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
         }
 
         Spacer(Modifier.height(10.dp))
-        Text(
-            status,
-            color = if (status.startsWith("attached") || status.startsWith("pid")) LGold else LMuted,
-            fontSize = 11.sp
-        )
+        Text(status, color = if (failed) LBad else if (status.startsWith("attached") || status.startsWith("pid")) LGold else LMuted, fontSize = 11.sp)
         Spacer(Modifier.height(12.dp))
 
         Text("pick a game", color = LGold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -147,7 +171,7 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
                             scope.launch {
                                 status = "preparing"
                                 up()
-                                open(t)
+                                if (!failed) open(t)
                             }
                         }
                         .padding(vertical = 8.dp)
@@ -174,7 +198,7 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
 
         Spacer(Modifier.height(14.dp))
         Text(
-            "the script is written to the game's own process, so swapping one kills the old injector " +
+            "the script is written into the game's own process, so swapping one kills the old injector " +
                 "first and starts clean. the game is never restarted and the install is never touched.",
             color = LMuted, fontSize = 9.sp
         )
