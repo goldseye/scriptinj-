@@ -20,7 +20,7 @@ object Runtime {
     private suspend fun sh(cmd: String): String = Wireless.exec(cmd).trim()
 
     private suspend fun executable(path: String): Boolean =
-        sh("test -x $path && echo y || echo n") == "y"
+        sh("test -x '$path' && echo y || echo n") == "y"
 
     suspend fun installed(): Pair<Boolean, Boolean> = withContext(Dispatchers.IO) {
         executable(SERVER) to executable(INJECT)
@@ -28,11 +28,11 @@ object Runtime {
 
     suspend fun pushAsset(ctx: Context, asset: String, dest: String): String =
         withContext(Dispatchers.IO) {
-            val tmp = File(ctx.cacheDir, "rt.bin")
+            val tmp = File.createTempFile("rt", ".bin", ctx.cacheDir)
             try {
                 ctx.assets.open(asset).use { i -> tmp.outputStream().use { o -> i.copyTo(o) } }
                 val r = Wireless.pushFile(tmp, dest)
-                if (r.startsWith("pushed")) sh("chmod 755 $dest")
+                if (r.startsWith("pushed")) sh("chmod 755 '$dest'")
                 "$asset $r"
             } catch (t: Throwable) {
                 "$asset missing from the build: ${t.message}"
@@ -44,9 +44,15 @@ object Runtime {
     suspend fun serverPid(): String = sh("pidof .fs 2>/dev/null || echo")
 
     suspend fun start(port: Int): String {
-        sh("$SERVER -l 127.0.0.1:$port > /dev/null 2>&1 &")
-        delay(1500)
-        val p = serverPid()
+        sh("setsid '$SERVER' -l 127.0.0.1:$port > /dev/null 2>&1 &")
+        delay(1200)
+        var p = serverPid()
+        var n = 0
+        while (p.isBlank() && n < 10) {
+            delay(400)
+            p = serverPid()
+            n++
+        }
         return if (p.isBlank()) "server did not start" else "server pid $p on $port"
     }
 
@@ -63,13 +69,22 @@ object Runtime {
         detach()
         val pushed = Wireless.pushText(SCRIPT, script)
         if (!pushed.startsWith("pushed")) return pushed
-        sh("rm -f $LOG")
-        sh("$INJECT -H 127.0.0.1:$port -p $pid -s $SCRIPT > $LOG 2>&1 &")
-        delay(1800)
-        val out = sh("cat $LOG 2>/dev/null")
-        val alive = sh("pidof .fi 2>/dev/null || echo")
-        return if (alive.isBlank()) "injector exited: ${out.ifBlank { "no output" }}"
-        else "attached to pid $pid, injector $alive"
+        sh("rm -f '$LOG'")
+        sh("setsid '$INJECT' -H 127.0.0.1:$port -p $pid -s '$SCRIPT' > '$LOG' 2>&1 &")
+        var alive = ""
+        var n = 0
+        while (alive.isBlank() && n < 30) {
+            delay(400)
+            alive = sh("pidof .fi 2>/dev/null || echo")
+            n++
+        }
+        if (alive.isBlank()) {
+            val out = sh("cat '$LOG' 2>/dev/null")
+            return "injector exited after ${n * 400}ms: ${out.ifBlank { "no output" }}"
+        }
+        val out = sh("cat '$LOG' 2>/dev/null")
+        return if (out.isBlank()) "attached to pid $pid, injector $alive"
+        else "attached to pid $pid, injector $alive: ${out.take(200)}"
     }
 
     suspend fun detach(): String = sh("kill \$(pidof .fi 2>/dev/null) 2>/dev/null; echo")
