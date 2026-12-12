@@ -16,6 +16,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.security.KeyFactory
+import java.security.interfaces.RSAPrivateKey
+import java.security.spec.PKCS8EncodedKeySpec
 
 object Wireless {
     data class St(val phase: String, val note: String = "", val connected: Boolean = false)
@@ -34,44 +37,92 @@ object Wireless {
 
     fun live(): Boolean = adb != null
 
-    /** The key pair, generated once in dadb's own on-disk format. */
-    private fun keys(ctx: Context): AdbKeyPair? {
-        val priv = File(ctx.filesDir, "adb.key")
-        val pub = File(ctx.filesDir, "adb.key.pub")
-        return runCatching {
-            if (!priv.exists() || !pub.exists()) AdbKeyPair.generate(priv, pub)
-            AdbKeyPair.read(priv, pub)
-        }.getOrNull()
+    private fun privFile(ctx: Context) = File(ctx.filesDir, "adb.key")
+
+    private fun pubFile(ctx: Context) = File(ctx.filesDir, "adb.key.pub")
+
+    /** Creates the key pair on first use. Everything below assumes it exists. */
+    private fun ensureKeys(ctx: Context): Boolean {
+        val priv = privFile(ctx)
+        val pub = pubFile(ctx)
+        if (priv.exists() && pub.exists() && pub.length() > 0) return true
+        return runCatching { AdbKeyPair.generate(priv, pub); true }.getOrDefault(false)
     }
+
+    private fun privateKey(ctx: Context): RSAPrivateKey? = runCatching {
+        val f = privFile(ctx)
+        if (!f.exists()) return null
+        KeyFactory.getInstance("RSA")
+            .generatePrivate(PKCS8EncodedKeySpec(f.readBytes())) as RSAPrivateKey
+    }.getOrNull()
 
     /** The raw 524 byte rsa public key struct, which is what the pairing handshake carries. */
     private fun pubStruct(ctx: Context): ByteArray? = runCatching {
-        val f = File(ctx.filesDir, "adb.key.pub")
+        val f = pubFile(ctx)
         if (!f.exists()) return null
         val text = f.readText().substringBefore(' ').trim()
-        android.util.Base64.decode(text, android.util.Base64.DEFAULT).copyOf(524)
+        val raw = android.util.Base64.decode(text, android.util.Base64.DEFAULT)
+        if (raw.size < 524) null else raw.copyOf(524)
     }.getOrNull()
 
     private fun newAdb(ctx: Context, port: Int): Dadb? {
-        val key = keys(ctx) ?: return null
+        val key = runCatching { AdbKeyPair.read(privFile(ctx), pubFile(ctx)) }.getOrNull() ?: return null
         return runCatching { Dadb.create("127.0.0.1", port, key, 8_000, 8_000) }.getOrNull()
     }
+
+    private fun intLe(v: Int): ByteArray = byteArrayOf(
+        (v and 0xff).toByte(),
+        ((v ushr 8) and 0xff).toByte(),
+        ((v ushr 16) and 0xff).toByte(),
+        ((v ushr 24) and 0xff).toByte()
+    )
+
+    /** Sends a CNXN header; a real adbd answers AUTH or CNXN, anything else does not. */
+    private fun looksLikeAdb(port: Int): Boolean = runCatching {
+        Socket().use { s ->
+            s.connect(InetSocketAddress("127.0.0.1", port), 200)
+            s.soTimeout = 500
+            val o = s.getOutputStream()
+            o.write("CNXN".toByteArray())
+            o.write(intLe(0x01000001))
+            o.write(intLe(4096))
+            o.write(intLe(0))
+            o.write(intLe(0))
+            o.flush()
+            val head = ByteArray(4)
+            var got = 0
+            val i = s.getInputStream()
+            while (got < 4) {
+                val n = i.read(head, got, 4 - got)
+                if (n <= 0) break
+                got += n
+            }
+            if (got < 4) return@use false
+            val magic = String(head, Charsets.US_ASCII)
+            magic == "AUTH" || magic == "CNXN" || magic == "OKAY"
+        }
+    }.getOrDefault(false)
 
     private suspend fun portOf(ctx: Context, type: String, ms: Long): Int? =
         withContext(Dispatchers.IO) {
             val nsd = ctx.getSystemService(NsdManager::class.java) ?: return@withContext null
             val done = CompletableDeferred<Int?>()
+            var busy = false
             val listener = object : NsdManager.DiscoveryListener {
                 override fun onDiscoveryStarted(t: String) {}
                 override fun onServiceFound(info: NsdServiceInfo) {
+                    if (info.serviceType != type) return
+                    if (busy || done.isCompleted) return
+                    busy = true
                     runCatching {
                         nsd.resolveService(info, object : NsdManager.ResolveListener {
-                            override fun onResolveFailed(i: NsdServiceInfo, e: Int) {}
+                            override fun onResolveFailed(i: NsdServiceInfo, e: Int) { busy = false }
                             override fun onServiceResolved(i: NsdServiceInfo) {
+                                busy = false
                                 if (i.port > 0 && !done.isCompleted) done.complete(i.port)
                             }
                         })
-                    }
+                    }.onFailure { busy = false }
                 }
                 override fun onServiceLost(i: NsdServiceInfo) {}
                 override fun onDiscoveryStopped(t: String) {}
@@ -86,45 +137,57 @@ object Wireless {
             found
         }
 
-    private fun probe(port: Int): Int? = runCatching {
-        Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 150) }
-        port
-    }.getOrNull()
-
-    private suspend fun scan(): Int? = withContext(Dispatchers.IO) {
+    private suspend fun scan(limit: Int): List<Int> = withContext(Dispatchers.IO) {
+        val out = ArrayList<Int>()
         var p = 30000
-        while (p < 50000) {
+        while (p < 50000 && out.size < limit) {
             val batch = (p until minOf(p + 128, 50000)).toList()
-            val hits = batch.map { port -> async { probe(port) } }.awaitAll()
-            hits.firstOrNull { it != null }?.let { return@withContext it }
+            val hits = batch.map { port -> async { if (looksLikeAdb(port)) port else null } }.awaitAll()
+            for (h in hits) if (h != null && !out.contains(h)) out += h
             p += 128
         }
-        null
+        out
+    }
+
+    private fun tryPort(ctx: Context, port: Int): Boolean {
+        runCatching { adb?.close() }
+        adb = null
+        val d = newAdb(ctx, port) ?: return false
+        val check = runCatching { d.shell("echo ok") }.getOrNull()
+        if (check?.output?.trim() != "ok") {
+            runCatching { d.close() }
+            return false
+        }
+        adb = d
+        lastPort = port
+        return true
     }
 
     suspend fun pair(ctx: Context, code: String, manualPort: Int = 0) {
         withContext(Dispatchers.IO) {
             state.value = St("pairing", "looking for the pairing port")
-            if (keys(ctx) == null) {
+            if (code.trim().length != 6) {
+                state.value = St("idle", "the code is six digits")
+                return@withContext
+            }
+            if (!ensureKeys(ctx)) {
                 state.value = St("idle", "could not make a key")
                 return@withContext
             }
+            val pub = pubStruct(ctx)
+            val priv = privateKey(ctx)
+            if (pub == null || priv == null) {
+                state.value = St("idle", "could not read the key")
+                return@withContext
+            }
+            Pairing.remember(priv)
             val port = if (manualPort > 0) manualPort else portOf(ctx, "_adb-tls-pairing._tcp", 15_000)
             if (port == null) {
                 state.value = St("idle", "no pairing port found, open the pairing dialog first")
                 return@withContext
             }
-            if (code.trim().length != 6) {
-                state.value = St("idle", "the code is six digits")
-                return@withContext
-            }
-            val pub = pubStruct(ctx)
-            if (pub == null) {
-                state.value = St("idle", "could not read the key")
-                return@withContext
-            }
             state.value = St("pairing", "pairing on port $port")
-            val err = runCatching { Pairing.pair("127.0.0.1", port, code.trim(), pub, "goldeneyes") }
+            val err = runCatching { Pairing.pair("127.0.0.1", port, code.trim(), priv, pub, "goldeneyes") }
                 .getOrElse { "${it.javaClass.simpleName}: ${it.message}" }
             if (err != null) {
                 Log.d("pairing failed: $err")
@@ -139,32 +202,32 @@ object Wireless {
 
     suspend fun connect(ctx: Context, manualPort: Int = 0) {
         withContext(Dispatchers.IO) {
+            if (!ensureKeys(ctx)) {
+                state.value = St("idle", "could not make a key")
+                return@withContext
+            }
+            privateKey(ctx)?.let { Pairing.remember(it) }
             state.value = St("connecting", "looking for the debug port")
-            val port = when {
-                lastPort > 0 && probe(lastPort) != null -> lastPort
-                else -> portOf(ctx, "_adb-tls-connect._tcp", 15_000)
-                    ?: scan()
-                    ?: manualPort.takeIf { it > 0 && probe(it) != null }
+            val order = ArrayList<Int>()
+            if (manualPort > 0) order += manualPort
+            if (lastPort > 0) order += lastPort
+            portOf(ctx, "_adb-tls-connect._tcp", 12_000)?.let { if (!order.contains(it)) order += it }
+            for (p in order) {
+                state.value = St("connecting", "trying port $p")
+                if (tryPort(ctx, p)) {
+                    state.value = St("connected", "connected on port $p", connected = true)
+                    return@withContext
+                }
             }
-            if (port == null) {
-                state.value = St("idle", "no debug port found, is wireless debugging on?")
-                return@withContext
+            state.value = St("connecting", "scanning ports")
+            for (p in scan(6)) {
+                state.value = St("connecting", "trying port $p")
+                if (tryPort(ctx, p)) {
+                    state.value = St("connected", "connected on port $p", connected = true)
+                    return@withContext
+                }
             }
-            state.value = St("connecting", "connecting on port $port")
-            runCatching { adb?.close() }
-            val d = newAdb(ctx, port)
-            if (d == null) {
-                state.value = St("idle", "could not open the socket on port $port")
-                return@withContext
-            }
-            adb = d
-            lastPort = port
-            val check = runCatching { d.shell("echo ok") }.getOrNull()
-            if (check?.output?.trim() != "ok") {
-                state.value = St("idle", "connected but not authorised, accept the prompt on the headset")
-                return@withContext
-            }
-            state.value = St("connected", "connected on port $port", connected = true)
+            state.value = St("idle", "no debug port answered, is wireless debugging on?")
         }
     }
 
@@ -196,7 +259,6 @@ object Wireless {
         } finally {
             tmp.delete()
         }
-        // fall back to base64 through the shell when the sync service refuses
         val d = adb ?: return@withContext "not connected"
         val b64 = android.util.Base64.encodeToString(text.toByteArray(), android.util.Base64.NO_WRAP)
         d.shell("rm -f $remote.part")
