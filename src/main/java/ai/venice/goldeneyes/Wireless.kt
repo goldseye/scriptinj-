@@ -31,6 +31,8 @@ object Wireless {
 
     private const val PREFS = "ge_wireless"
     private const val RETRY_MS = 15_000L
+    private const val PAIR_TYPE = "_adb-tls-pairing._tcp"
+    private const val CONNECT_TYPE = "_adb-tls-connect._tcp"
 
     val state = MutableStateFlow(St("idle", "wireless debugging is off"))
 
@@ -100,12 +102,14 @@ object Wireless {
         }.getOrElse { "key generation failed: ${it.javaClass.simpleName}: ${it.message}" }
     }
 
-    private fun privateKey(ctx: Context): RSAPrivateKey? = runCatching {
+    private fun privateKey(ctx: Context): RSAPrivateKey? {
         val f = privFile(ctx)
         if (!f.exists()) return null
-        KeyFactory.getInstance("RSA")
-            .generatePrivate(PKCS8EncodedKeySpec(f.readBytes())) as RSAPrivateKey
-    }.getOrNull()
+        return runCatching {
+            KeyFactory.getInstance("RSA")
+                .generatePrivate(PKCS8EncodedKeySpec(f.readBytes())) as RSAPrivateKey
+        }.getOrNull()
+    }
 
     /** The raw 524 byte rsa public key struct, which is what the pairing handshake carries. */
     private fun pubStruct(ctx: Context): ByteArray? = runCatching {
@@ -122,7 +126,7 @@ object Wireless {
     }
 
     private fun probe(port: Int): Int? = runCatching {
-        Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 400) }
+        Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 600) }
         port
     }.getOrNull()
 
@@ -136,8 +140,8 @@ object Wireless {
     /** Sends a CNXN header; a real adbd answers AUTH or CNXN, anything else does not. */
     private fun looksLikeAdb(port: Int): Boolean = runCatching {
         Socket().use { s ->
-            s.connect(InetSocketAddress("127.0.0.1", port), 200)
-            s.soTimeout = 500
+            s.connect(InetSocketAddress("127.0.0.1", port), 300)
+            s.soTimeout = 600
             val o = s.getOutputStream()
             o.write("CNXN".toByteArray())
             o.write(intLe(0x01000001))
@@ -197,10 +201,10 @@ object Wireless {
         val out = ArrayList<Int>()
         var p = 30000
         while (p < 50000 && out.size < limit) {
-            val batch = (p until minOf(p + 128, 50000)).toList()
+            val batch = (p until minOf(p + 256, 50000)).toList()
             val hits = batch.map { port -> async { if (looksLikeAdb(port)) port else null } }.awaitAll()
             for (h in hits) if (h != null && !out.contains(h)) out += h
-            p += 128
+            p += 256
         }
         out
     }
@@ -249,7 +253,7 @@ object Wireless {
                 return@withContext
             }
             Pairing.remember(priv)
-            val port = if (manualPort > 0) manualPort else portOf(ctx, "_adb-tls-pairing._tcp", 15_000)
+            val port = if (manualPort > 0) manualPort else portOf(ctx, PAIR_TYPE, 15_000)
             if (port == null) {
                 state.value = St("idle", "no pairing port, open the pair-with-code dialog and leave it up")
                 return@withContext
@@ -267,9 +271,13 @@ object Wireless {
                 return@withContext
             }
             prefs(ctx).edit().putBoolean("paired", true).apply()
-            state.value = St("paired", "paired, connecting")
-            delay(1200)
-            connect(ctx, 0)
+            // the connect port is a different number from the pairing port, so
+            // ask the headset for it while the dialog is still open
+            state.value = St("paired", "paired, finding the connect port")
+            val next = portOf(ctx, CONNECT_TYPE, 10_000)
+            if (next != null) markPaired(ctx, next)
+            delay(600)
+            connect(ctx, next ?: 0)
         }
     }
 
@@ -289,7 +297,7 @@ object Wireless {
                 if (manualPort > 0) order += manualPort
                 if (saved > 0 && !order.contains(saved)) order += saved
                 if (lastPort > 0 && !order.contains(lastPort)) order += lastPort
-                portOf(ctx, "_adb-tls-connect._tcp", 12_000)?.let { if (!order.contains(it)) order += it }
+                portOf(ctx, CONNECT_TYPE, 8_000)?.let { if (!order.contains(it)) order += it }
                 for (p in order) {
                     if (mine != gen) return@withContext
                     state.value = St("connecting", "trying port $p")
@@ -301,7 +309,7 @@ object Wireless {
                     }
                 }
                 state.value = St("connecting", "scanning ports")
-                for (p in scan(6)) {
+                for (p in scan(4)) {
                     if (mine != gen) return@withContext
                     state.value = St("connecting", "trying port $p")
                     if (tryPort(ctx, p)) {
