@@ -135,7 +135,7 @@ object Log {
     fun clear() { _l.value = emptyList() }
 }
 
-data class Target(val pkg: String, val label: String, val apk: String)
+data class Target(val pkg: String, val label: String, val apk: String, val runtime: String = "il2cpp")
 data class Options(val target: Target, val script: String, val live: Boolean, val guard: Boolean, val delay: Int)
 
 enum class Stage(val label: String) {
@@ -170,14 +170,26 @@ private fun hexToBytes(h: String): ByteArray? = runCatching {
     h.trim().chunked(2).map { c -> c.toInt(16).toByte() }.toByteArray()
 }.getOrNull()
 
+fun certFile(ctx: Context, pkg: String): File = File(ctx.filesDir, "origcert-$pkg.hex")
+
 /**
- * True when the installed copy carries either our cert or the original one.
+ * The cert the store copy was signed with. Per package now, with the single
+ * global file from 1.7 and earlier as a fallback so old installs keep working.
+ */
+private fun origCertFor(ctx: Context, pkg: String): ByteArray? {
+    val hex = runCatching { certFile(ctx, pkg).readText() }.getOrNull()
+        ?: runCatching { File(ctx.filesDir, "origcert.hex").readText() }.getOrNull()
+    return hex?.let { hexToBytes(it) }
+}
+
+/**
+ * True when the installed copy carries either our cert or that package's original one.
  * Uses the signing history so a rotated store key still matches.
  */
 fun patchedInstalled(ctx: Context, pkg: String): Boolean = runCatching {
     val want = ArrayList<ByteArray>()
     runCatching { want += File(ctx.filesDir, "ge.crt").readBytes() }
-    runCatching { hexToBytes(File(ctx.filesDir, "origcert.hex").readText())?.let { want += it } }
+    origCertFor(ctx, pkg)?.let { want += it }
     if (want.isEmpty()) return@runCatching false
     val si = ctx.packageManager
         .getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo
@@ -1160,21 +1172,25 @@ function geArm() {
       origBytes = orig.toByteArray();
       origHash = orig.hashCode();
       origChars = orig.toCharsString();
+      // the installed copy carries our cert, so any signature that is not the
+      // original is ours and gets served the original instead
       Sig.toByteArray.implementation = function () {
         const b = this.toByteArray();
-        return geSame(b, origBytes) ? origBytes : b;
+        return geSame(b, origBytes) ? b : origBytes;
       };
       Sig.hashCode.implementation = function () {
-        return geSame(this.toByteArray(), origBytes) ? origHash : this.hashCode();
+        return geSame(this.toByteArray(), origBytes) ? this.hashCode() : origHash;
       };
       Sig.toCharsString.implementation = function () {
-        return geSame(this.toByteArray(), origBytes) ? origChars : this.toCharsString();
+        return geSame(this.toByteArray(), origBytes) ? this.toCharsString() : origChars;
       };
       Sig.equals.implementation = function (o) {
-        if (geSame(this.toByteArray(), origBytes)) {
-          try { return geSame(o.toByteArray(), origBytes); } catch (e) { return false; }
-        }
-        return this.equals(o);
+        const mine = geSame(this.toByteArray(), origBytes);
+        try {
+          const other = o.toByteArray();
+          if (mine) return geSame(other, origBytes);
+          return geSame(other, this.toByteArray());
+        } catch (e) { return false; }
       };
     } catch (e) {}
 
@@ -1198,6 +1214,21 @@ function geArm() {
       try { geNoDebug(pi.applicationInfo.value); } catch (e) {}
     }
 
+    function ours(pi) {
+      try { return pi && pi.packageName && pi.packageName.value === GE_PKG; } catch (e) { return false; }
+    }
+
+    function sweep(list) {
+      try {
+        const it = list.iterator();
+        while (it.hasNext()) {
+          const pi = it.next();
+          if (ours(pi)) fix(pi);
+        }
+      } catch (e) {}
+      return list;
+    }
+
     for (const n of ['android.app.ApplicationPackageManager', 'android.content.pm.PackageManager']) {
       try {
         const PM = Java.use(n);
@@ -1216,7 +1247,7 @@ function geArm() {
         try {
           PM.getPackageArchiveInfo.overload('java.lang.String', 'int').implementation = function (p, f) {
             const r = this.getPackageArchiveInfo(p, f);
-            if (r && r.packageName && r.packageName.value === GE_PKG) fix(r);
+            if (ours(r)) fix(r);
             return r;
           };
         } catch (e) {}
@@ -1225,6 +1256,36 @@ function geArm() {
             const r = this.getApplicationInfo(p, f);
             if (p === GE_PKG) geNoDebug(r);
             return r;
+          };
+        } catch (e) {}
+        try {
+          PM.getInstalledPackages.overload('int').implementation = function (f) {
+            return sweep(this.getInstalledPackages(f));
+          };
+        } catch (e) {}
+        try {
+          PM.getInstalledApplications.overload('int').implementation = function (f) {
+            const list = this.getInstalledApplications(f);
+            try {
+              const it = list.iterator();
+              while (it.hasNext()) {
+                const ai = it.next();
+                if (ai && ai.packageName && ai.packageName.value === GE_PKG) geNoDebug(ai);
+              }
+            } catch (e) {}
+            return list;
+          };
+        } catch (e) {}
+        try {
+          PM.checkSignatures.overload('java.lang.String', 'java.lang.String').implementation = function (a, b) {
+            if (a === GE_PKG || b === GE_PKG) return 0;
+            return this.checkSignatures(a, b);
+          };
+        } catch (e) {}
+        try {
+          PM.checkSignatures.overload('java.lang.String', 'int', 'java.lang.String', 'int').implementation = function (a, c, b, d) {
+            if (a === GE_PKG || b === GE_PKG) return 0;
+            return this.checkSignatures(a, c, b, d);
           };
         } catch (e) {}
         try {
@@ -1276,6 +1337,28 @@ function geArm() {
       };
     } catch (e) {}
 
+    // java reads of the maps file get redirected at the scrubbed copy
+    try {
+      const FIS = Java.use('java.io.FileInputStream');
+      FIS.${'$'}init.overload('java.lang.String').implementation = function (path) {
+        if (path === '/proc/self/maps' && globalThis.__geMapsTmp) {
+          this.${'$'}init(globalThis.__geMapsTmp);
+          return;
+        }
+        this.${'$'}init(path);
+      };
+    } catch (e) {}
+    try {
+      const RAF = Java.use('java.io.RandomAccessFile');
+      RAF.${'$'}init.overload('java.lang.String', 'java.lang.String').implementation = function (path, mode) {
+        if (path === '/proc/self/maps' && globalThis.__geMapsTmp) {
+          this.${'$'}init(globalThis.__geMapsTmp, mode);
+          return;
+        }
+        this.${'$'}init(path, mode);
+      };
+    } catch (e) {}
+
     geMapsHook();
     send('[ge] armed after ' + GE_DELAY + 'ms');
   });
@@ -1306,8 +1389,7 @@ suspend fun injectScript(ctx: Context, t: Target, script: String, launch: Boolea
         Log.d("${t.pkg} is the store copy - install the built apk first, then inject")
         return
     }
-    val hex = runCatching { File(ctx.filesDir, "origcert.hex").readText() }.getOrNull()
-    val cert = hex?.let { hexToBytes(it) }
+    val cert = origCertFor(ctx, t.pkg)
     val body = if (cert != null) guardScript(t.pkg, cert, 0) + "\n" + script else script
     val r = Wireless.push(t.pkg, body)
     Log.d(r)
@@ -1361,6 +1443,9 @@ fun pipeline(ctx: Context, o: Options) = flow {
         val origCert = runCatching { originalCert(src) }.getOrNull()
         if (origCert != null) {
             runCatching {
+                certFile(ctx, o.target.pkg)
+                    .writeText(origCert.joinToString("") { "%02x".format(it) })
+                // keep the old single file in step so 1.7 builds still line up
                 File(ctx.filesDir, "origcert.hex")
                     .writeText(origCert.joinToString("") { "%02x".format(it) })
             }
@@ -1563,6 +1648,7 @@ private fun Shell() {
     var pairCode by remember { mutableStateOf("") }
     var pairPort by remember { mutableStateOf("") }
     var connPort by remember { mutableStateOf("") }
+    var pairedSaved by remember { mutableStateOf(false) }
     val logs by Log.lines.collectAsState()
     val wst by Wireless.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -1570,6 +1656,7 @@ private fun Shell() {
 
     LaunchedEffect(Unit) {
         seedPresets(ctx)
+        pairedSaved = Wireless.paired(ctx)
         apps = withContext(Dispatchers.IO) { listTargets(ctx) }
     }
 
@@ -1592,7 +1679,7 @@ private fun Shell() {
             val ai = pi?.applicationInfo
             if (ai != null) ai.sourceDir = f.absolutePath
             val label = if (ai != null) ctx.packageManager.getApplicationLabel(ai).toString() else pkg
-            target = Target(pkg, label, f.absolutePath)
+            target = Target(pkg, label, f.absolutePath, "picked")
             scr = Scr.EDIT
         }.onFailure { err = it.message }
     }
@@ -1614,7 +1701,7 @@ private fun Shell() {
                         if (list == null) {
                             Text("reading apps…", color = Muted, fontSize = 12.sp)
                         } else if (list.isEmpty()) {
-                            Text("nothing with arm64 il2cpp found", color = Muted, fontSize = 12.sp)
+                            Text("nothing with arm64 unity found", color = Muted, fontSize = 12.sp)
                         } else {
                             list.forEach { t ->
                                 Row(
@@ -1623,7 +1710,7 @@ private fun Shell() {
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(t.label, color = Ink, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                                    Text("arm64", color = Muted, fontSize = 10.sp)
+                                    Text(t.runtime, color = Muted, fontSize = 10.sp)
                                 }
                             }
                         }
@@ -1638,6 +1725,7 @@ private fun Shell() {
                     Scr.EDIT -> Column(Modifier.verticalScroll(rememberScrollState())) {
                         Text(target?.label ?: "", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         Text(target?.pkg ?: "", color = Muted, fontSize = 10.sp)
+                        Text(target?.runtime ?: "", color = Muted, fontSize = 10.sp)
                         Spacer(Modifier.height(12.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Switch(checked = guard, onCheckedChange = { guard = it })
@@ -1678,72 +1766,89 @@ private fun Shell() {
                             Spacer(Modifier.height(10.dp))
                             Text("wireless debugging", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             Text(wst.note, color = if (wst.connected) Gold else Muted, fontSize = 10.sp)
-                            Spacer(Modifier.height(4.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(
-                                    value = pairCode,
-                                    onValueChange = { pairCode = it.filter(Char::isDigit).take(6) },
-                                    label = { Text("code", fontSize = 10.sp) },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = Gold, unfocusedBorderColor = Grey700,
-                                        focusedTextColor = Ink, unfocusedTextColor = Ink,
-                                        focusedLabelColor = Gold, unfocusedLabelColor = Muted
-                                    )
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                OutlinedTextField(
-                                    value = pairPort,
-                                    onValueChange = { pairPort = it.filter(Char::isDigit) },
-                                    label = { Text("pair port", fontSize = 10.sp) },
-                                    singleLine = true,
-                                    modifier = Modifier.width(104.dp),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = Gold, unfocusedBorderColor = Grey700,
-                                        focusedTextColor = Ink, unfocusedTextColor = Ink,
-                                        focusedLabelColor = Gold, unfocusedLabelColor = Muted
-                                    )
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Row {
-                            Btn("pair") {
-                                scope.launch {
-                                    if (Build.VERSION.SDK_INT >= 33) {
-                                        notifPerm.launch("android.permission.POST_NOTIFICATIONS")
+                            Spacer(Modifier.height(6.dp))
+                            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                                Btn(if (wst.connected) "reconnect" else "connect") {
+                                    scope.launch {
+                                        if (Build.VERSION.SDK_INT >= 33) {
+                                            notifPerm.launch("android.permission.POST_NOTIFICATIONS")
+                                        }
+                                        LiveService.start(ctx)
+                                        Wireless.arm(ctx)
                                     }
-                                    LiveService.start(ctx)
-                                    Wireless.pair(ctx, pairCode, pairPort.toIntOrNull() ?: 0)
                                 }
+                                Spacer(Modifier.width(6.dp))
+                                Btn(if (pairedSaved) "[paired]" else "pair") {
+                                    scope.launch {
+                                        if (Build.VERSION.SDK_INT >= 33) {
+                                            notifPerm.launch("android.permission.POST_NOTIFICATIONS")
+                                        }
+                                        LiveService.start(ctx)
+                                        Wireless.pair(ctx, pairCode, pairPort.toIntOrNull() ?: 0)
+                                        pairedSaved = Wireless.paired(ctx)
+                                    }
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Btn("forget") {
+                                    Wireless.forget(ctx)
+                                    pairedSaved = false
+                                    pairCode = ""
+                                    pairPort = ""
+                                    connPort = ""
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Btn("off") { Wireless.close(); LiveService.stop(ctx) }
                             }
-                            Spacer(Modifier.width(6.dp))
-                            Btn("connect") {
-                                scope.launch { Wireless.connect(ctx, connPort.toIntOrNull() ?: 0) }
+                            if (!pairedSaved) {
+                                Spacer(Modifier.height(4.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    OutlinedTextField(
+                                        value = pairCode,
+                                        onValueChange = { pairCode = it.filter(Char::isDigit).take(6) },
+                                        label = { Text("code", fontSize = 10.sp) },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = Gold, unfocusedBorderColor = Grey700,
+                                            focusedTextColor = Ink, unfocusedTextColor = Ink,
+                                            focusedLabelColor = Gold, unfocusedLabelColor = Muted
+                                        )
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    OutlinedTextField(
+                                        value = pairPort,
+                                        onValueChange = { pairPort = it.filter(Char::isDigit) },
+                                        label = { Text("pair port", fontSize = 10.sp) },
+                                        singleLine = true,
+                                        modifier = Modifier.width(104.dp),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = Gold, unfocusedBorderColor = Grey700,
+                                            focusedTextColor = Ink, unfocusedTextColor = Ink,
+                                            focusedLabelColor = Gold, unfocusedLabelColor = Muted
+                                        )
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                OutlinedTextField(
+                                    value = connPort,
+                                    onValueChange = { connPort = it.filter(Char::isDigit) },
+                                    label = { Text("connect port (optional)", fontSize = 10.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.width(200.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = Gold, unfocusedBorderColor = Grey700,
+                                        focusedTextColor = Ink, unfocusedTextColor = Ink,
+                                        focusedLabelColor = Gold, unfocusedLabelColor = Muted
+                                    )
+                                )
+                                Text(
+                                    "settings > developer > wireless debugging > pair with code. " +
+                                        "the dialog shows a pairing port and a 6 digit code, type both, hit pair. " +
+                                        "once paired the code is not needed again, connect just works and keeps retrying.",
+                                    color = Muted, fontSize = 9.sp
+                                )
                             }
-                            Spacer(Modifier.width(6.dp))
-                            Btn("off") { Wireless.close(); LiveService.stop(ctx) }
                         }
-                        Spacer(Modifier.height(4.dp))
-                        OutlinedTextField(
-                            value = connPort,
-                            onValueChange = { connPort = it.filter(Char::isDigit) },
-                            label = { Text("connect port (optional)", fontSize = 10.sp) },
-                            singleLine = true,
-                            modifier = Modifier.width(180.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = Gold, unfocusedBorderColor = Grey700,
-                                focusedTextColor = Ink, unfocusedTextColor = Ink,
-                                focusedLabelColor = Gold, unfocusedLabelColor = Muted
-                            )
-                        )
-                        Text(
-                            "settings > developer > wireless debugging > pair with code. " +
-                                "the dialog shows a pairing port and a 6 digit code, type both, hit pair. " +
-                                "the connect port is the one under wireless debugging, only fill it if connect cannot find it.",
-                            color = Muted, fontSize = 9.sp
-                        )
                         Spacer(Modifier.height(12.dp))
                         Text("scripts", color = Gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(6.dp))
@@ -1897,11 +2002,17 @@ private fun listTargets(ctx: Context): List<Target> {
         if (ai.flags and ApplicationInfo.FLAG_SYSTEM != 0) continue
         val apk = ai.sourceDir ?: continue
         if (!File(apk).canRead()) continue
-        val arm = runCatching {
-            ZipFile(apk).use { z -> z.getEntry("lib/arm64-v8a/libil2cpp.so") != null }
-        }.getOrDefault(false)
-        if (!arm) continue
-        out += Target(ai.packageName, pm.getApplicationLabel(ai).toString(), apk)
+        val runtime = runCatching {
+            ZipFile(apk).use { z ->
+                when {
+                    z.getEntry("lib/arm64-v8a/libil2cpp.so") != null -> "il2cpp"
+                    z.getEntry("lib/arm64-v8a/libmonobdwgc-2.0.so") != null -> "mono"
+                    z.getEntry("lib/arm64-v8a/libunity.so") != null -> "unity"
+                    else -> null
+                }
+            }
+        }.getOrNull() ?: continue
+        out += Target(ai.packageName, pm.getApplicationLabel(ai).toString(), apk, runtime)
     }
     return out.sortedBy { it.label.lowercase() }
 }
