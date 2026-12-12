@@ -25,6 +25,8 @@ object Wireless {
     private var adb: Dadb? = null
     private var lastPort = 0
 
+    fun live(): Boolean = adb != null
+
     fun close() {
         runCatching { adb?.close() }
         adb = null
