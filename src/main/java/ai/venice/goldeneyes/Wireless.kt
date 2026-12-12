@@ -41,12 +41,17 @@ object Wireless {
 
     private fun pubFile(ctx: Context) = File(ctx.filesDir, "adb.key.pub")
 
-    /** Creates the key pair on first use. Everything below assumes it exists. */
-    private fun ensureKeys(ctx: Context): Boolean {
+    /** Null when the key is usable, otherwise why it is not. */
+    private fun ensureKeys(ctx: Context): String? {
         val priv = privFile(ctx)
         val pub = pubFile(ctx)
-        if (priv.exists() && pub.exists() && pub.length() > 0) return true
-        return runCatching { AdbKeyPair.generate(priv, pub); true }.getOrDefault(false)
+        if (priv.exists() && pub.exists() && pub.length() > 0) return null
+        return runCatching {
+            AdbKeyPair.generate(priv, pub)
+            if (!priv.exists()) "dadb wrote no private key"
+            else if (!pub.exists() || pub.length() == 0L) "dadb wrote no public key"
+            else null
+        }.getOrElse { "key generation failed: ${it.javaClass.simpleName}: ${it.message}" }
     }
 
     private fun privateKey(ctx: Context): RSAPrivateKey? = runCatching {
@@ -69,6 +74,11 @@ object Wireless {
         val key = runCatching { AdbKeyPair.read(privFile(ctx), pubFile(ctx)) }.getOrNull() ?: return null
         return runCatching { Dadb.create("127.0.0.1", port, key, 8_000, 8_000) }.getOrNull()
     }
+
+    private fun probe(port: Int): Int? = runCatching {
+        Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 400) }
+        port
+    }.getOrNull()
 
     private fun intLe(v: Int): ByteArray = byteArrayOf(
         (v and 0xff).toByte(),
@@ -170,20 +180,26 @@ object Wireless {
                 state.value = St("idle", "the code is six digits")
                 return@withContext
             }
-            if (!ensureKeys(ctx)) {
-                state.value = St("idle", "could not make a key")
+            val keyErr = ensureKeys(ctx)
+            if (keyErr != null) {
+                Log.d(keyErr)
+                state.value = St("idle", keyErr)
                 return@withContext
             }
             val pub = pubStruct(ctx)
             val priv = privateKey(ctx)
             if (pub == null || priv == null) {
-                state.value = St("idle", "could not read the key")
+                state.value = St("idle", "the key file could not be read back")
                 return@withContext
             }
             Pairing.remember(priv)
             val port = if (manualPort > 0) manualPort else portOf(ctx, "_adb-tls-pairing._tcp", 15_000)
             if (port == null) {
-                state.value = St("idle", "no pairing port found, open the pairing dialog first")
+                state.value = St("idle", "no pairing port, open the pair-with-code dialog and leave it up")
+                return@withContext
+            }
+            if (probe(port) == null) {
+                state.value = St("idle", "port $port is closed, reopen the pairing dialog")
                 return@withContext
             }
             state.value = St("pairing", "pairing on port $port")
@@ -202,8 +218,9 @@ object Wireless {
 
     suspend fun connect(ctx: Context, manualPort: Int = 0) {
         withContext(Dispatchers.IO) {
-            if (!ensureKeys(ctx)) {
-                state.value = St("idle", "could not make a key")
+            val keyErr = ensureKeys(ctx)
+            if (keyErr != null) {
+                state.value = St("idle", keyErr)
                 return@withContext
             }
             privateKey(ctx)?.let { Pairing.remember(it) }
