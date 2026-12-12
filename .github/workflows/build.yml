@@ -25,12 +25,18 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
-
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
           cache-read-only: false
+
+      - name: sdk check
+        run: |
+          set -euo pipefail
+          echo "ANDROID_HOME=${ANDROID_HOME:-unset}"
+          ls "$ANDROID_HOME/platforms" 2>/dev/null || true
+          test -d "$ANDROID_HOME/platforms/android-35" \
+            || echo "::warning::platform 35 not preinstalled, compileSdk 35 may fail"
 
       - name: fetch binaries
         env:
