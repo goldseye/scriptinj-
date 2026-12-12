@@ -418,39 +418,48 @@ private fun Home(
     onHelp: () -> Unit
 ) {
     val pal = LocalPal.current
-    Row(Modifier.fillMaxWidth()) {
-        Tile(Ic.SHIELD, "Patch Apk", "rebuild and sign a copy", false, Modifier.weight(1f)) { onTile(1) }
-        Spacer(Modifier.width(9.dp))
-        Tile(Ic.PLAY, "Run A Vanilla Game", "attach to a game already running", !connected, Modifier.weight(1f)) { onTile(2) }
-    }
-    Spacer(Modifier.height(9.dp))
-    Row(Modifier.fillMaxWidth()) {
-        Tile(Ic.CODE, "Add Your Own Scripts", "paste one and name it", false, Modifier.weight(1f)) { onTile(3) }
-        Spacer(Modifier.width(9.dp))
-        Tile(Ic.GHOST, "Spawn & Hide", "hooks while the game loads", !connected, Modifier.weight(1f)) { onTile(4) }
-    }
-    Spacer(Modifier.height(9.dp))
-    Row(Modifier.fillMaxWidth()) {
-        Tile(Ic.CODE, "Default Script", defaultName, false, Modifier.weight(1f)) { onTile(5) }
-        Spacer(Modifier.width(9.dp))
-        Tile(Ic.INFO, "Log", "copy errors from here", false, Modifier.weight(1f)) { onTile(6) }
-    }
-    Spacer(Modifier.height(11.dp))
-    Row(
+
+    // Keep all home content in one vertical layout. A Box would stack these
+    // rows on top of each other, hiding all but the last items.
+    Column(
         Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(11.dp))
-            .border(1.dp, pal.line, RoundedCornerShape(11.dp))
-            .then(rememberTap(SoundKind.OPEN) { onHelp() })
-            .padding(horizontal = 10.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
     ) {
-        Ic(Ic.INFO, pal.muted, 13.dp)
-        Spacer(Modifier.width(7.dp))
-        Text("what do these do?", color = pal.muted, fontSize = 10.sp)
+        Row(Modifier.fillMaxWidth()) {
+            Tile(Ic.SHIELD, "Patch Apk", "rebuild and sign a copy", false, Modifier.weight(1f)) { onTile(1) }
+            Spacer(Modifier.width(9.dp))
+            Tile(Ic.PLAY, "Run A Vanilla Game", "attach to a game already running", !connected, Modifier.weight(1f)) { onTile(2) }
+        }
+        Spacer(Modifier.height(9.dp))
+        Row(Modifier.fillMaxWidth()) {
+            Tile(Ic.CODE, "Add Your Own Scripts", "paste one and name it", false, Modifier.weight(1f)) { onTile(3) }
+            Spacer(Modifier.width(9.dp))
+            Tile(Ic.GHOST, "Spawn & Hide", "hooks while the game loads", !connected, Modifier.weight(1f)) { onTile(4) }
+        }
+        Spacer(Modifier.height(9.dp))
+        Row(Modifier.fillMaxWidth()) {
+            Tile(Ic.CODE, "Default Script", defaultName, false, Modifier.weight(1f)) { onTile(5) }
+            Spacer(Modifier.width(9.dp))
+            Tile(Ic.INFO, "Log", "copy errors from here", false, Modifier.weight(1f)) { onTile(6) }
+        }
+        Spacer(Modifier.height(11.dp))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(11.dp))
+                .border(1.dp, pal.line, RoundedCornerShape(11.dp))
+                .then(rememberTap(SoundKind.OPEN) { onHelp() })
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Ic(Ic.INFO, pal.muted, 13.dp)
+            Spacer(Modifier.width(7.dp))
+            Text("what do these do?", color = pal.muted, fontSize = 10.sp)
+        }
+        Spacer(Modifier.height(10.dp))
+        Text("v2.0 · golds.script.inj", color = pal.muted.copy(alpha = 0.65f), fontSize = 8.sp, letterSpacing = 0.4.sp)
     }
-    Spacer(Modifier.height(10.dp))
-    Text("v2.0 · golds.script.inj", color = pal.muted.copy(alpha = 0.65f), fontSize = 8.sp, letterSpacing = 0.4.sp)
 }
 
 @Composable
@@ -581,7 +590,12 @@ private fun Scripts(
             .onFailure { onSay(it.message ?: "save failed", false) }
     }
 
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
         SmallBtn("back", onBack = onBack)
         Spacer(Modifier.width(9.dp))
         Text("your scripts", color = pal.ink, fontSize = 11.sp, fontWeight = FontWeight.Medium)
@@ -617,7 +631,7 @@ private fun Scripts(
         )
     }
     Spacer(Modifier.height(10.dp))
-    Column(Modifier.verticalScroll(rememberScrollState())) {
+    Column {
         files.forEach { f ->
             Row(
                 Modifier
@@ -644,6 +658,7 @@ private fun Scripts(
         "tap a script to load it into the editor. the default one is what patch and spawn load.",
         color = pal.muted, fontSize = 9.sp, lineHeight = 13.sp
     )
+    }
 }
 
 @Composable
