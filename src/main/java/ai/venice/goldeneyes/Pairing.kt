@@ -14,6 +14,7 @@ import java.security.SecureRandom
 import java.security.Signature
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import java.security.interfaces.RSAPrivateCrtKey
 import java.security.interfaces.RSAPrivateKey
 import java.security.spec.RSAPublicKeySpec
 import java.text.SimpleDateFormat
@@ -55,6 +56,7 @@ object Pairing {
     private const val MAX_PAYLOAD = 16384
     private const val GCM_INFO = "adb pairing_auth aes-128-gcm key"
     private const val ALIAS = "goldeneyes"
+    private const val DEFAULT_EXPONENT = 65537L
 
     private val LABELS = arrayOf("adb-label\u0000", "adb-label")
 
@@ -296,8 +298,10 @@ object Pairing {
     }
 
     private fun selfSigned(priv: RSAPrivateKey): ByteArray {
+        // Android's RSAKey has no getPublicExponent, only the CRT interface does.
+        val exponent = (priv as? RSAPrivateCrtKey)?.publicExponent ?: BigInteger.valueOf(DEFAULT_EXPONENT)
         val spki = KeyFactory.getInstance("RSA")
-            .generatePublic(RSAPublicKeySpec(priv.modulus, priv.publicExponent)).encoded
+            .generatePublic(RSAPublicKeySpec(priv.modulus, exponent)).encoded
         val fmt = SimpleDateFormat("yyMMddHHmmss'Z'", Locale.US)
             .apply { timeZone = TimeZone.getTimeZone("UTC") }
         val now = System.currentTimeMillis()
