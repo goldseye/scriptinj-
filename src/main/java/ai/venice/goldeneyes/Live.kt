@@ -59,9 +59,13 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
 
     suspend fun up() {
         if (!Wireless.live()) {
-            failed = true
-            status = "wireless debugging is not connected"
-            return
+            status = "connecting"
+            Wireless.arm(ctx)
+            if (!Wireless.live()) {
+                failed = true
+                status = Wireless.state.value.note
+                return
+            }
         }
         val (s, i) = Runtime.installed()
         if (!s) {
@@ -120,7 +124,8 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
         // a patched install already carries the guard, a store copy does not
         if (!patchedInstalled(ctx, t.pkg)) {
             failed = true
-            status = "this is the store copy - the guard will not arm, use build apk for a patched install"
+            status = "this is the store copy, the guard will not arm, build the apk instead"
+            return
         }
         status = Runtime.attach(pid, body, port.toIntOrNull() ?: 27043)
         failed = !status.startsWith("attached")
@@ -174,7 +179,7 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
         Text("pick a game", color = LGold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
         val list = apps
         if (list.isNullOrEmpty()) {
-            Text("nothing with arm64 il2cpp installed", color = LMuted, fontSize = 11.sp)
+            Text("nothing with arm64 unity found", color = LMuted, fontSize = 11.sp)
         } else {
             list.forEach { t ->
                 Row(
@@ -190,7 +195,7 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
                         .padding(vertical = 8.dp)
                 ) {
                     Text(t.label, color = LInk, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    Text("launch", color = LMuted, fontSize = 10.sp)
+                    Text(t.runtime, color = LMuted, fontSize = 10.sp)
                 }
             }
         }
