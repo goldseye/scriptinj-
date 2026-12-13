@@ -47,8 +47,14 @@ private fun unhex(h: String): ByteArray? = runCatching {
     h.trim().chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 }.getOrNull()
 
+/**
+ * Per package first, the old global file as the fallback. Reading only the
+ * global one meant a second patched game armed the guard with the first game's
+ * certificate, and the spoof then never matched.
+ */
 private fun body(ctx: Context, pkg: String, script: String): String {
-    val cert = runCatching { File(ctx.filesDir, "origcert.hex").readText() }.getOrNull()?.let { unhex(it) }
+    val cert = runCatching { certFile(ctx, pkg).readText() }.getOrNull()?.let { unhex(it) }
+        ?: runCatching { File(ctx.filesDir, "origcert.hex").readText() }.getOrNull()?.let { unhex(it) }
     return if (cert != null) guardScript(pkg, cert, 0) + "\n" + script else script
 }
 
