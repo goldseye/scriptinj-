@@ -33,6 +33,9 @@ object Wireless {
     private const val RETRY_MS = 15_000L
     private const val PAIR_TYPE = "_adb-tls-pairing._tcp"
     private const val CONNECT_TYPE = "_adb-tls-connect._tcp"
+    private const val SCAN_FROM = 30_000
+    private const val SCAN_TO = 50_000
+    private const val SCAN_BATCH = 64
 
     val state = MutableStateFlow(St("idle", "wireless debugging is off"))
 
@@ -89,15 +92,27 @@ object Wireless {
 
     private fun pubFile(ctx: Context) = File(ctx.filesDir, "adb.key.pub")
 
-    /** Null when the key is usable, otherwise why it is not. */
+    /**
+     * Null when the key is usable, otherwise why it is not.
+     *
+     * A pair of files is not the same as a working pair: a truncated private key
+     * or a half-written public one passes an exists() check and then makes every
+     * later read fail, so the pair is actually parsed here and both files are
+     * thrown away if it will not parse.
+     */
     private fun ensureKeys(ctx: Context): String? {
         val priv = privFile(ctx)
         val pub = pubFile(ctx)
-        if (priv.exists() && pub.exists() && pub.length() > 0) return null
+        val usable = priv.exists() && pub.exists() && pub.length() > 0 &&
+            runCatching { AdbKeyPair.read(priv, pub) }.isSuccess
+        if (usable) return null
+        priv.delete()
+        pub.delete()
         return runCatching {
             AdbKeyPair.generate(priv, pub)
             if (!priv.exists()) "dadb wrote no private key"
             else if (!pub.exists() || pub.length() == 0L) "dadb wrote no public key"
+            else if (runCatching { AdbKeyPair.read(priv, pub) }.isFailure) "dadb wrote an unreadable key"
             else null
         }.getOrElse { "key generation failed: ${it.javaClass.simpleName}: ${it.message}" }
     }
@@ -125,11 +140,6 @@ object Wireless {
         return runCatching { Dadb.create("127.0.0.1", port, key, 8_000, 8_000) }.getOrNull()
     }
 
-    private fun probe(port: Int): Int? = runCatching {
-        Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 600) }
-        port
-    }.getOrNull()
-
     private fun intLe(v: Int): ByteArray = byteArrayOf(
         (v and 0xff).toByte(),
         ((v ushr 8) and 0xff).toByte(),
@@ -137,17 +147,23 @@ object Wireless {
         ((v ushr 24) and 0xff).toByte()
     )
 
-    /** Sends a CNXN header; a real adbd answers AUTH or CNXN, anything else does not. */
+    /**
+     * Sends a full 24 byte CNXN header; a real adbd answers AUTH or CNXN.
+     * The last field is the command with every bit flipped, and leaving it out
+     * was enough for adbd to drop the packet without replying.
+     */
     private fun looksLikeAdb(port: Int): Boolean = runCatching {
         Socket().use { s ->
             s.connect(InetSocketAddress("127.0.0.1", port), 300)
             s.soTimeout = 600
+            val command = 0x4E584E43
             val o = s.getOutputStream()
-            o.write("CNXN".toByteArray())
+            o.write(intLe(command))
             o.write(intLe(0x01000001))
             o.write(intLe(4096))
             o.write(intLe(0))
             o.write(intLe(0))
+            o.write(intLe(command.inv()))
             o.flush()
             val head = ByteArray(4)
             var got = 0
@@ -199,27 +215,31 @@ object Wireless {
 
     private suspend fun scan(limit: Int): List<Int> = withContext(Dispatchers.IO) {
         val out = ArrayList<Int>()
-        var p = 30000
-        while (p < 50000 && out.size < limit) {
-            val batch = (p until minOf(p + 256, 50000)).toList()
+        var p = SCAN_FROM
+        while (p < SCAN_TO && out.size < limit) {
+            val batch = (p until minOf(p + SCAN_BATCH, SCAN_TO)).toList()
             val hits = batch.map { port -> async { if (looksLikeAdb(port)) port else null } }.awaitAll()
             for (h in hits) if (h != null && !out.contains(h)) out += h
-            p += 256
+            p += SCAN_BATCH
         }
         out
     }
 
+    /**
+     * Connects first and only then drops the old link, so a dead port does not
+     * take a working one down with it.
+     */
     private fun tryPort(ctx: Context, port: Int): Boolean {
-        runCatching { adb?.close() }
-        adb = null
-        val d = newAdb(ctx, port) ?: return false
-        val check = runCatching { d.shell("echo ok") }.getOrNull()
-        if (check?.output?.trim() != "ok") {
-            runCatching { d.close() }
+        val fresh = newAdb(ctx, port) ?: return false
+        val check = runCatching { fresh.shell("echo ok") }.getOrNull()
+        if (check == null || check.output.trim() != "ok") {
+            runCatching { fresh.close() }
             return false
         }
-        adb = d
+        val old = adb
+        adb = fresh
         lastPort = port
+        if (old != null) runCatching { old.close() }
         return true
     }
 
@@ -258,10 +278,9 @@ object Wireless {
                 state.value = St("idle", "no pairing port, open the pair-with-code dialog and leave it up")
                 return@withContext
             }
-            if (probe(port) == null) {
-                state.value = St("idle", "port $port is closed, reopen the pairing dialog")
-                return@withContext
-            }
+            // No liveness probe here. adbd takes one handshake at a time, and a
+            // socket that connects and drops leaves the server waiting, so the
+            // real attempt gets turned away.
             state.value = St("pairing", "pairing on port $port")
             val err = runCatching { Pairing.pair("127.0.0.1", port, code.trim(), priv, pub, "goldeneyes") }
                 .getOrElse { "${it.javaClass.simpleName}: ${it.message}" }
@@ -345,32 +364,34 @@ object Wireless {
     suspend fun pushFile(local: File, remote: String): String = withContext(Dispatchers.IO) {
         val d = adb ?: return@withContext "not connected"
         runCatching { d.push(local, remote) }
-        val got = runCatching { d.shell("wc -c < $remote").output.trim().toLong() }.getOrNull() ?: -1L
+        val got = runCatching { d.shell("wc -c < '$remote'").output.trim().toLong() }.getOrNull() ?: -1L
         if (got == local.length()) "pushed ${local.length()} bytes"
         else "push short: $got of ${local.length()} bytes"
     }
 
     suspend fun pushText(remote: String, text: String): String = withContext(Dispatchers.IO) {
+        val d = adb ?: return@withContext "not connected"
         val tmp = File.createTempFile("ge", ".txt")
         try {
             tmp.writeText(text)
             val direct = pushFile(tmp, remote)
             if (direct.startsWith("pushed")) return@withContext direct
+            // a short push leaves a partial file behind, so start clean
+            d.shell("rm -f '$remote'")
         } finally {
             tmp.delete()
         }
-        val d = adb ?: return@withContext "not connected"
         val b64 = android.util.Base64.encodeToString(text.toByteArray(), android.util.Base64.NO_WRAP)
-        d.shell("rm -f $remote.part")
+        d.shell("rm -f '$remote.part'")
         var i = 0
         while (i < b64.length) {
             val part = b64.substring(i, minOf(i + 8000, b64.length))
-            d.shell("printf %s '$part' >> $remote.part")
+            d.shell("printf %s '$part' >> '$remote.part'")
             i += 8000
         }
-        d.shell("base64 -d $remote.part > $remote")
-        d.shell("rm -f $remote.part")
-        val got = runCatching { d.shell("wc -c < $remote").output.trim().toLong() }.getOrNull() ?: -1L
+        d.shell("base64 -d '$remote.part' > '$remote'")
+        d.shell("rm -f '$remote.part'")
+        val got = runCatching { d.shell("wc -c < '$remote'").output.trim().toLong() }.getOrNull() ?: -1L
         if (got == text.toByteArray().size.toLong()) "pushed ${text.length} bytes"
         else "push short: $got bytes"
     }
@@ -378,29 +399,30 @@ object Wireless {
     suspend fun push(pkg: String, text: String): String = withContext(Dispatchers.IO) {
         val d = adb ?: return@withContext "not connected"
         val dir = "/sdcard/Android/data/$pkg/files"
-        d.shell("mkdir -p $dir")
+        d.shell("mkdir -p '$dir'")
         val tmp = File.createTempFile("ge", ".js")
         try {
             tmp.writeText(text)
             val direct = pushFile(tmp, "$dir/ge.js.next")
             if (direct.startsWith("pushed")) {
-                d.shell("mv $dir/ge.js.next $dir/ge.js")
+                d.shell("mv '$dir/ge.js.next' '$dir/ge.js'")
                 return@withContext direct
             }
+            d.shell("rm -f '$dir/ge.js.next'")
         } finally {
             tmp.delete()
         }
         val b64 = android.util.Base64.encodeToString(text.toByteArray(), android.util.Base64.NO_WRAP)
-        d.shell("rm -f $dir/ge.js.part")
+        d.shell("rm -f '$dir/ge.js.part'")
         var i = 0
         while (i < b64.length) {
             val part = b64.substring(i, minOf(i + 8000, b64.length))
-            d.shell("printf %s '$part' >> $dir/ge.js.part")
+            d.shell("printf %s '$part' >> '$dir/ge.js.part'")
             i += 8000
         }
-        d.shell("base64 -d $dir/ge.js.part > $dir/ge.js.next")
-        d.shell("mv $dir/ge.js.next $dir/ge.js")
-        d.shell("rm -f $dir/ge.js.part")
+        d.shell("base64 -d '$dir/ge.js.part' > '$dir/ge.js.next'")
+        d.shell("mv '$dir/ge.js.next' '$dir/ge.js'")
+        d.shell("rm -f '$dir/ge.js.part'")
         "pushed ${text.length} bytes"
     }
 }
