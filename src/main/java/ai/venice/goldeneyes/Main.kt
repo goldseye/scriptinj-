@@ -3,7 +3,6 @@ package ai.venice.goldeneyes
 import android.content.Context
 import android.content.ContentValues
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.provider.MediaStore
@@ -32,6 +31,7 @@ import org.jf.dexlib2.immutable.ImmutableMethod
 import org.jf.dexlib2.immutable.ImmutableMethodImplementation
 import org.jf.dexlib2.immutable.ImmutableTryBlock
 import org.jf.dexlib2.immutable.instruction.ImmutableInstruction21c
+import org.jf.dexlib2.immutable.instruction.ImmutableInstruction31c
 import org.jf.dexlib2.immutable.instruction.ImmutableInstruction35c
 import org.jf.dexlib2.immutable.instruction.ImmutableInstruction3rc
 import org.jf.dexlib2.immutable.reference.ImmutableMethodReference
@@ -79,8 +79,12 @@ private const val BLOCK_V3: Int = -262969152
 private const val PLAY = "com.android.vending"
 private const val MIN_SDK = 29
 private const val BUF = 1 shl 16
-private const val GP_FLAGS = 0x0800
-private const val MAX_TARGETS = 120
+
+// Bit 3 of the general purpose flags says "a data descriptor follows the data".
+// We always know the crc and both sizes before the header goes out, so the flag
+// has to be clear. Leaving it set made some parsers wait for a descriptor that
+// was never written.
+private const val GP_FLAGS = 0x0000
 
 private val DEX_NAME = Regex("classes\\d*\\.dex")
 
@@ -416,9 +420,17 @@ object Dex {
                     listOf("Ljava/lang/String;"), "V"
                 )
                 val injected = ArrayList<Instruction>(2)
-                injected.add(
-                    ImmutableInstruction21c(Opcode.CONST_STRING, slot, ImmutableStringReference(lib))
-                )
+                // const-string only addresses v0..v255, so wide register sets need
+                // the jumbo form or the dex will not verify.
+                if (slot > 255) {
+                    injected.add(
+                        ImmutableInstruction31c(Opcode.CONST_STRING_JUMBO, slot, ImmutableStringReference(lib))
+                    )
+                } else {
+                    injected.add(
+                        ImmutableInstruction21c(Opcode.CONST_STRING, slot, ImmutableStringReference(lib))
+                    )
+                }
                 if (slot > 15) {
                     injected.add(ImmutableInstruction3rc(Opcode.INVOKE_STATIC_RANGE, slot, 1, ref))
                 } else {
@@ -479,8 +491,10 @@ object Dex {
                         blocks.add(ImmutableTryBlock(s, e - s, handlers))
                     }
                 }
+                // Line numbers point at the old code offsets, so they are dropped
+                // rather than remapped. An empty list is not the same as null here.
                 val built: ImmutableMethodImplementation =
-                    ImmutableMethodImplementation(reg + grow, body, blocks, null)
+                    ImmutableMethodImplementation(reg + grow, body, blocks, emptyList())
                 methods.add(
                     ImmutableMethod(
                         m.definingClass, m.name, m.parameters, m.returnType, m.accessFlags,
@@ -1060,484 +1074,4 @@ function geScrubThreads() {
         c.close();
         let target = map[name];
         if (!target && GE_NOISE.test(name)) target = 'UnityThread';
-        if (target) fSet(ptr(parseInt(tid, 10)), Memory.allocUtf8String(target));
-      } catch (e) {}
-    }
-  } catch (e) {}
-}
-
-function geScrubMaps() {
-  try {
-    const app = Java.use('android.app.ActivityThread').currentApplication();
-    const tmp = app.getCacheDir().getAbsolutePath() + '/.gmaps';
-    const openF = new NativeFunction(Module.getExportByName(null, 'open'), 'int', ['pointer', 'int', 'int']);
-    const readF = new NativeFunction(Module.getExportByName(null, 'read'), 'long', ['int', 'pointer', 'ulong']);
-    const writeF = new NativeFunction(Module.getExportByName(null, 'write'), 'long', ['int', 'pointer', 'ulong']);
-    const closeF = new NativeFunction(Module.getExportByName(null, 'close'), 'int', ['int']);
-    const src = openF(Memory.allocUtf8String('/proc/self/maps'), 0, 0);
-    if (src < 0) return;
-    const buf = Memory.alloc(1 << 18);
-    let text = '';
-    while (true) {
-      const n = readF(src, buf, 1 << 18);
-      if (n <= 0) break;
-      text += buf.readUtf8String(n);
-    }
-    closeF(src);
-    const kept = text.split('\n')
-      .filter((l) => l && !GE_NOISE.test(l))
-      .join('\n') + '\n';
-    const dst = openF(Memory.allocUtf8String(tmp), 0x241, 0x1a4);
-    if (dst < 0) return;
-    const kb = Memory.allocUtf8String(kept);
-    let n = 0;
-    while (kb.add(n).readU8() !== 0) n++;
-    writeF(dst, kb, n);
-    closeF(dst);
-    globalThis.__geMapsTmp = tmp;
-  } catch (e) {}
-}
-
-function geMapsHook() {
-  try {
-    if (!globalThis.__geMapsTmp) return;
-    const addr = Module.getExportByName(null, 'fopen');
-    const raw = new NativeFunction(addr, 'pointer', ['pointer', 'pointer']);
-    const closeRaw = new NativeFunction(Module.getExportByName(null, 'fclose'), 'int', ['pointer']);
-    Interceptor.attach(addr, {
-      onEnter(a) {
-        try { this.p = a[0].isNull() ? null : a[0].readUtf8String(); } catch (e) { this.p = null; }
-      },
-      onLeave(ret) {
-        if (globalThis.__geMapsBusy || this.p !== '/proc/self/maps') return;
-        try {
-          globalThis.__geMapsBusy = true;
-          const orig = ret;
-          geScrubMaps();
-          if (!globalThis.__geMapsTmp) return;
-          const f = raw(
-            Memory.allocUtf8String(globalThis.__geMapsTmp),
-            Memory.allocUtf8String('r')
-          );
-          if (f && !f.isNull()) {
-            ret.replace(f);
-            try { closeRaw(orig); } catch (e) {}
-          }
-        } catch (e) {} finally { globalThis.__geMapsBusy = false; }
-      }
-    });
-  } catch (e) {}
-}
-
-function geArm() {
-  geReset();
-  geScrubThreads();
-  Java.perform(() => {
-    geScrubMaps();
-    let orig, origBytes, origHash, origChars;
-    try {
-      const Sig = Java.use('android.content.pm.Signature');
-      orig = Sig.${'$'}new(geBytes(GE_HEX));
-      origBytes = orig.toByteArray();
-      origHash = orig.hashCode();
-      origChars = orig.toCharsString();
-      // the installed copy carries our cert. every signature in this process is
-      // ours, so bytes, hash and chars all answer with the original. returning
-      // our own hash next to the original bytes breaks HashSet lookups.
-      Sig.toByteArray.implementation = function () { return origBytes; };
-      Sig.hashCode.implementation = function () { return origHash; };
-      Sig.toCharsString.implementation = function () { return origChars; };
-      Sig.equals.implementation = function (o) {
-        try { return geSame(o.toByteArray(), origBytes); } catch (e) { return false; }
-      };
-    } catch (e) {}
-
-    function geNoDebug(ai) {
-      try { ai.flags.value = ai.flags.value & ~0x2; } catch (e) {}
-    }
-
-    function fix(pi) {
-      try {
-        if (!pi) return;
-        pi.signatures.value = Java.array('android.content.pm.Signature', [orig]);
-      } catch (e) {}
-      try {
-        const SD = Java.use('android.content.pm.SigningDetails');
-        const SI = Java.use('android.content.pm.SigningInfo');
-        const arr = Java.array('android.content.pm.Signature', [orig]);
-        let d = null;
-        try { d = SD.${'$'}new(arr, 3, null, arr, 0); } catch (e) { d = SD.${'$'}new(arr, 3, arr, 0); }
-        pi.signingInfo.value = SI.${'$'}new(d);
-      } catch (e) {}
-      try { geNoDebug(pi.applicationInfo.value); } catch (e) {}
-    }
-
-    function ours(pi) {
-      try { return pi && pi.packageName && pi.packageName.value === GE_PKG; } catch (e) { return false; }
-    }
-
-    function sweep(list) {
-      try {
-        const it = list.iterator();
-        while (it.hasNext()) {
-          const pi = it.next();
-          if (ours(pi)) fix(pi);
-        }
-      } catch (e) {}
-      return list;
-    }
-
-    for (const n of ['android.app.ApplicationPackageManager', 'android.content.pm.PackageManager']) {
-      try {
-        const PM = Java.use(n);
-        PM.getPackageInfo.overload('java.lang.String', 'int').implementation = function (p, f) {
-          const r = this.getPackageInfo(p, f);
-          if (p === GE_PKG) fix(r);
-          return r;
-        };
-        try {
-          PM.getPackageInfo.overload('java.lang.String', 'int', 'int').implementation = function (p, f, u) {
-            const r = this.getPackageInfo(p, f, u);
-            if (p === GE_PKG) fix(r);
-            return r;
-          };
-        } catch (e) {}
-        try {
-          PM.getPackageArchiveInfo.overload('java.lang.String', 'int').implementation = function (p, f) {
-            const r = this.getPackageArchiveInfo(p, f);
-            if (ours(r)) fix(r);
-            return r;
-          };
-        } catch (e) {}
-        try {
-          PM.getApplicationInfo.overload('java.lang.String', 'int').implementation = function (p, f) {
-            const r = this.getApplicationInfo(p, f);
-            if (p === GE_PKG) geNoDebug(r);
-            return r;
-          };
-        } catch (e) {}
-        try {
-          PM.getInstalledPackages.overload('int').implementation = function (f) {
-            return sweep(this.getInstalledPackages(f));
-          };
-        } catch (e) {}
-        try {
-          PM.getInstalledApplications.overload('int').implementation = function (f) {
-            const list = this.getInstalledApplications(f);
-            try {
-              const it = list.iterator();
-              while (it.hasNext()) {
-                const ai = it.next();
-                if (ai && ai.packageName && ai.packageName.value === GE_PKG) geNoDebug(ai);
-              }
-            } catch (e) {}
-            return list;
-          };
-        } catch (e) {}
-        try {
-          PM.checkSignatures.overload('java.lang.String', 'java.lang.String').implementation = function (a, b) {
-            if (a === GE_PKG || b === GE_PKG) return 0;
-            return this.checkSignatures(a, b);
-          };
-        } catch (e) {}
-        try {
-          PM.checkSignatures.overload('java.lang.String', 'int', 'java.lang.String', 'int').implementation = function (a, c, b, d) {
-            if (a === GE_PKG || b === GE_PKG) return 0;
-            return this.checkSignatures(a, c, b, d);
-          };
-        } catch (e) {}
-        try {
-          PM.getInstallerPackageName.overload('java.lang.String').implementation = function (p) {
-            if (p === GE_PKG) return GE_PLAY;
-            return this.getInstallerPackageName(p);
-          };
-        } catch (e) {}
-        try {
-          PM.getInstallSourceInfo.overload('java.lang.String').implementation = function (p) {
-            const r = this.getInstallSourceInfo(p);
-            if (p !== GE_PKG) return r;
-            try {
-              const ISI = Java.use('android.content.pm.InstallSourceInfo');
-              return ISI.${'$'}new(GE_PLAY, GE_PLAY, GE_PLAY);
-            } catch (e) { return r; }
-          };
-        } catch (e) {}
-      } catch (e) {}
-    }
-
-    try {
-      const D = Java.use('android.os.Debug');
-      D.isDebuggerConnected.implementation = function () { return false; };
-      D.isDebuggerWaiting.implementation = function () { return false; };
-      D.waitingForDebugger.implementation = function () { return false; };
-    } catch (e) {}
-
-    try {
-      const F = Java.use('java.io.File');
-      const decoys = ['/data/local/tmp/frida-server', '/data/local/tmp/re.frida.server',
-        '/data/local/tmp/frida', '/data/local/tmp/frida-server-16.0.0',
-        '/system/lib/libfrida-gadget.so', '/system/lib64/libfrida-gadget.so'];
-      function isDecoy(p) {
-        for (let i = 0; i < decoys.length; i++) if (p === decoys[i]) return true;
-        return false;
-      }
-      F.exists.implementation = function () {
-        if (isDecoy(this.getAbsolutePath())) return false;
-        return this.exists();
-      };
-      F.isFile.implementation = function () {
-        if (isDecoy(this.getAbsolutePath())) return false;
-        return this.isFile();
-      };
-      F.length.implementation = function () {
-        if (isDecoy(this.getAbsolutePath())) return 0;
-        return this.length();
-      };
-    } catch (e) {}
-
-    // java reads of the maps file get redirected at the scrubbed copy
-    try {
-      const FIS = Java.use('java.io.FileInputStream');
-      FIS.${'$'}init.overload('java.lang.String').implementation = function (path) {
-        if (path === '/proc/self/maps' && globalThis.__geMapsTmp) {
-          this.${'$'}init(globalThis.__geMapsTmp);
-          return;
-        }
-        this.${'$'}init(path);
-      };
-    } catch (e) {}
-    try {
-      const RAF = Java.use('java.io.RandomAccessFile');
-      RAF.${'$'}init.overload('java.lang.String', 'java.lang.String').implementation = function (path, mode) {
-        if (path === '/proc/self/maps' && globalThis.__geMapsTmp) {
-          this.${'$'}init(globalThis.__geMapsTmp, mode);
-          return;
-        }
-        this.${'$'}init(path, mode);
-      };
-    } catch (e) {}
-
-    geMapsHook();
-    send('[ge] armed after ' + GE_DELAY + 'ms');
-  });
-}
-
-setTimeout(geArm, GE_DELAY);
-""".trimIndent()
-}
-
-// ------------------------------------------------------------------ presets
-fun presetDir(ctx: Context) = File(ctx.filesDir, "presets").apply { mkdirs() }
-
-fun seedPresets(ctx: Context) {
-    val d = presetDir(ctx)
-    val names = runCatching { ctx.assets.list("presets")?.toList() }.getOrNull() ?: return
-    for (n in names) {
-        val f = File(d, n)
-        if (f.exists()) continue
-        runCatching {
-            ctx.assets.open("presets/$n").use { i -> f.outputStream().use { i.copyTo(it) } }
-        }
-    }
-}
-
-// ------------------------------------------------------------------ live helpers
-suspend fun injectScript(ctx: Context, t: Target, script: String, launch: Boolean) {
-    if (!patchedInstalled(ctx, t.pkg)) {
-        Log.d("${t.pkg} is the store copy - install the built apk first, then inject")
-        return
-    }
-    val cert = origCertFor(ctx, t.pkg)
-    val body = if (cert != null) guardScript(t.pkg, cert, 0) + "\n" + script else script
-    val r = Wireless.push(t.pkg, body)
-    Log.d(r)
-    if (launch && r.startsWith("pushed") && !Wireless.running(t.pkg)) {
-        runCatching {
-            val i = ctx.packageManager.getLaunchIntentForPackage(t.pkg)
-            if (i != null) {
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                ctx.startActivity(i)
-            }
-        }.onFailure { Log.d("launch failed: ${it.message}") }
-    }
-}
-
-// ------------------------------------------------------------------ pipeline
-fun pipeline(ctx: Context, o: Options) = flow {
-    val work = File(ctx.cacheDir, "ge_${System.currentTimeMillis()}").apply { mkdirs() }
-    try {
-        emit(Progress(Stage.PREPARE, 0.03f))
-        val src = File(work, "base.apk")
-        val ok = withContext(Dispatchers.IO) { runCatching { File(o.target.apk).copyTo(src, true) }.isSuccess }
-        require(ok && src.length() > 0) { "cannot read ${o.target.label}" }
-        require(src.length() < MAX_APK) {
-            "apk is ${src.length() / (1024 * 1024)} MiB, the writer is 32-bit so 2048 MiB is the ceiling"
-        }
-        Log.d("Source apk copied, ${src.length() / 1024} KiB.")
-
-        emit(Progress(Stage.MANIFEST, 0.12f))
-        val manEntry = ZipFile(src).use { z -> z.getEntry("AndroidManifest.xml") }
-        require(manEntry != null) { "AndroidManifest.xml is missing" }
-        val man = ZipFile(src).use { z -> z.getInputStream(manEntry).use { it.readBytes() } }
-        val patched = Axml.patch(man)
-        patched.notes.forEach { Log.d(it) }
-        require(patched.ok) { "AndroidManifest.xml could not be patched: ${patched.notes.joinToString("; ")}" }
-        val manOut = patched.bytes
-
-        emit(Progress(Stage.LIB, 0.18f))
-        val gadgetTmp = File(work, "gadget.so")
-        val got = withContext(Dispatchers.IO) {
-            runCatching { ctx.assets.open("unityext.so").use { copyStream(it, gadgetTmp) } }.isSuccess
-        }
-        if (!got || gadgetTmp.length() == 0L) {
-            error("unityext.so is missing from the build, the workflow must fetch it")
-        }
-        Log.d("Gadget read, ${gadgetTmp.length() / 1024} KiB.")
-
-        val dir = "/sdcard/Android/data/${o.target.pkg}/files"
-        val scriptPath = if (o.live) "$dir/ge.js" else "libhook.so"
-        val cfg = """{"interaction":{"type":"script","path":"$scriptPath","on_change":"reload"},"log":{"level":"info","file":"$dir/ge.log"}}"""
-
-        val origCert = runCatching { originalCert(src) }.getOrNull()
-        if (origCert != null) {
-            runCatching {
-                certFile(ctx, o.target.pkg)
-                    .writeText(origCert.joinToString("") { "%02x".format(it) })
-                // keep the old single file in step so 1.7 builds still line up
-                File(ctx.filesDir, "origcert.hex")
-                    .writeText(origCert.joinToString("") { "%02x".format(it) })
-            }
-        } else if (o.guard) {
-            Log.d("Guard is on but the source cert could not be read.")
-        }
-
-        val body = if (o.guard && origCert != null) guardScript(o.target.pkg, origCert, o.delay) + "\n" + o.script
-        else o.script
-        runCatching { File(ctx.filesDir, "armed.js").writeText(body) }
-
-        val unsigned = File(work, "unsigned.apk")
-        val zw = ZipWriter(unsigned)
-        var seq = 0
-        try {
-            ZipInputStream(BufferedInputStream(src.inputStream(), 1 shl 20)).use { zis ->
-                while (true) {
-                    val e = zis.nextEntry ?: break
-                    val name = e.name
-                    if (isSignatureFile(name) || name.matches(DEX_NAME)) {
-                        zis.closeEntry()
-                        continue
-                    }
-                    if (name == "AndroidManifest.xml") {
-                        zw.add(name, manOut, false)
-                        zis.closeEntry()
-                        continue
-                    }
-                    val tmp = File(work, "e${seq++}.tmp")
-                    copyStream(zis, tmp)
-                    val store = name.endsWith(".so") || name == "resources.arsc"
-                    zw.addFile(name, tmp, store, if (store) 4096 else 0)
-                    tmp.delete()
-                    zis.closeEntry()
-                }
-            }
-
-            emit(Progress(Stage.DEX, 0.30f))
-            val dexes = ZipFile(src).use { z ->
-                z.entries().toList().map { it.name }.filter { it.matches(DEX_NAME) }
-            }
-            var injected = false
-            for (name in dexes) {
-                val inF = File(work, "in.dex")
-                ZipFile(src).use { z -> z.getInputStream(z.getEntry(name)).use { copyStream(it, inF) } }
-                val outF = File(work, "out.dex")
-                outF.delete()
-                val res = runCatching { Dex.injectLoad(inF, outF, GADGET, o.delay > 0) }
-                val hits = res.getOrNull() ?: 0
-                if (res.isFailure) {
-                    Log.d("$name could not be patched: ${res.exceptionOrNull()?.message}")
-                    zw.addFile(name, inF, false)
-                } else if (hits > 0) {
-                    zw.addFile(name, outF, false)
-                    injected = true
-                    Log.d("Loader placed at the ${if (o.delay > 0) "exit" else "start"} of $hits method(s) in $name.")
-                } else {
-                    zw.addFile(name, inF, false)
-                }
-                inF.delete()
-                outF.delete()
-            }
-            require(injected) { "no Activity or Application class to hook - nothing injected" }
-
-            emit(Progress(Stage.BUILD, 0.60f))
-            zw.addFile(GADGET_FILE, gadgetTmp, true, 4096)
-            zw.add(CFG_FILE, cfg.toByteArray(), true, 4096)
-            zw.add(SCRIPT_FILE, body.toByteArray(), true, 4096)
-            Log.d("Gadget, config and ${body.length} bytes of script embedded, arming after ${o.delay}ms.")
-            zw.finish()
-        } finally {
-            zw.close()
-        }
-        Log.d("Apk rebuilt, ${unsigned.length() / 1024} KiB.")
-
-        emit(Progress(Stage.SIGN, 0.72f))
-        val signer = Signer(ctx)
-        val subject = if (origCert != null) runCatching { certSubject(origCert) }.getOrNull() else null
-        val id = signer.identity(subject)
-        if (origCert != null) {
-            val d = MessageDigest.getInstance("SHA-256").digest(origCert)
-                .joinToString("") { "%02x".format(it) }
-            Log.d("Original signer cert sha256 $d (kept as the subject name).")
-        } else {
-            Log.d("No original cert, using the built in subject.")
-        }
-
-        val signed = File(work, "signed.apk")
-        var signedOk = false
-        runCatching {
-            val cert = signer.certOf(id.second)
-            ApkSigner.Builder(listOf(ApkSigner.SignerConfig.Builder("goldeneyes", id.first, listOf(cert)).build()))
-                .setInputApk(unsigned).setOutputApk(signed)
-                .setV1SigningEnabled(true).setV2SigningEnabled(true).setV3SigningEnabled(true)
-                .setMinSdkVersion(MIN_SDK).build().sign()
-            signed.copyTo(unsigned, true)
-            signedOk = true
-            Log.d("apksig signed v1, v2 and v3.")
-        }.onFailure {
-            Log.d("apksig failed (${it.javaClass.simpleName}: ${it.message}), using the built in v2 signer.")
-            signed.delete()
-        }
-        if (!signedOk) {
-            runCatching { V2.sign(unsigned, id.first, id.second, id.third) }
-                .onFailure { e -> Log.d("v2 signer failed: ${e.message}") }
-        }
-        if (hasV2(unsigned)) {
-            Log.d("v2 signature block present.")
-        } else {
-            Log.d("no v2 block written.")
-        }
-
-        emit(Progress(Stage.VERIFY, 0.82f))
-        val verdict = runCatching {
-            val r = ApkVerifier.Builder(unsigned)
-                .setMinCheckedPlatformVersion(MIN_SDK)
-                .build().verify()
-            if (r.isVerified) null else r.allErrors.take(4).joinToString("; ") { it.toString() }
-        }.getOrElse { "verifier threw: ${it.message}" }
-        val good = verdict == null
-        if (good) {
-            Log.d("Signature self check passed.")
-        } else {
-            Log.d("Signature self check FAILED: $verdict")
-        }
-
-        val pi = runCatching {
-            ctx.packageManager.getPackageArchiveInfo(unsigned.absolutePath, 0)
-        }.getOrNull()
-        val parsed = pi?.packageName != null
-        if (parsed) {
-            Log.d("Package parses as ${pi?.packageName}.")
-        } else {
-            Log.d("Package manager could not parse the apk.")
-        }
-
-        emit(Progress(
+        if
