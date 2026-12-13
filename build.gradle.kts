@@ -5,6 +5,10 @@ plugins {
 
 val geStore = System.getenv("GE_STORE_FILE")
 
+base {
+    archivesName.set("GoldeneyesScriptClient")
+}
+
 android {
     namespace = "ai.venice.goldeneyes"
     compileSdk = 35
@@ -14,9 +18,6 @@ android {
         targetSdk = 34
         versionCode = 10
         versionName = "1.9"
-    }
-    base {
-        archivesName.set("GoldeneyesScriptClient")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
