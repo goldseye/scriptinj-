@@ -49,7 +49,7 @@ private val LBad = Color(0xFFCF6679)
 /** Stock-game mode: nothing is patched, the injector is attached to the running process instead. */
 @Composable
 fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
-    var port by remember { mutableStateOf("27043") }
+    var port by remember { mutableStateOf(Runtime.port.toString()) }
     var status by remember { mutableStateOf("idle") }
     var failed by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf<Target?>(null) }
@@ -93,19 +93,31 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
             }
         }
         if (Runtime.serverPid().isBlank()) {
-            status = Runtime.start(port.toIntOrNull() ?: 27043)
+            status = Runtime.start(port.toIntOrNull() ?: Runtime.port)
             failed = !status.startsWith("server pid")
             if (failed) {
                 fire(SoundKind.BAD)
                 return
             }
+        } else {
+            // already up: keep the port the listener is actually on
+            port = Runtime.port.toString()
         }
         failed = false
     }
 
     suspend fun open(t: Target) {
+        if (!Wireless.live()) {
+            failed = true
+            status = "not connected"
+            fire(SoundKind.BAD)
+            return
+        }
         status = "launching ${t.label}"
-        status = Runtime.launch(t.pkg)
+        val launched = Runtime.launch(t.pkg)
+        if (!launched.contains("Events injected") && !launched.contains(":Monkey")) {
+            Log.d("launch said: ${launched.take(160)}")
+        }
         var pid = ""
         var n = 0
         while (n < 40 && pid.isBlank()) {
@@ -132,146 +144,8 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
             fire(SoundKind.BAD)
             return
         }
-        val pid = Runtime.pidOf(t.pkg)
-        if (pid.isBlank()) {
+        if (!Wireless.live()) {
             failed = true
-            status = "the game is not running"
+            status = "not connected"
             fire(SoundKind.BAD)
             return
-        }
-        // a patched install already carries the guard, a store copy does not
-        if (!patchedInstalled(ctx, t.pkg)) {
-            failed = true
-            status = "this is the store copy, the guard will not arm, build the apk instead"
-            fire(SoundKind.BAD)
-            return
-        }
-        status = Runtime.attach(pid, body, port.toIntOrNull() ?: 27043)
-        failed = !status.startsWith("attached")
-        fire(if (failed) SoundKind.BAD else SoundKind.OK)
-    }
-
-    Column(
-        Modifier.fillMaxSize().background(LBg)
-            .verticalScroll(rememberScrollState()).padding(18.dp)
-    ) {
-        Text("stock game", color = LGold, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-        Text(
-            "no patch, no reinstall. the game keeps running while scripts come and go.",
-            color = LMuted, fontSize = 10.sp
-        )
-        Spacer(Modifier.height(10.dp))
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = port,
-                onValueChange = { port = it.filter(Char::isDigit).take(5) },
-                label = { Text("port", fontSize = 10.sp) },
-                singleLine = true,
-                interactionSource = portSrc,
-                modifier = Modifier.width(110.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LGold, unfocusedBorderColor = LCard,
-                    focusedTextColor = LInk, unfocusedTextColor = LInk,
-                    focusedLabelColor = LGold, unfocusedLabelColor = LMuted
-                )
-            )
-            Spacer(Modifier.width(8.dp))
-            LBtn("arm") {
-                scope.launch {
-                    status = "preparing"
-                    up()
-                    if (!failed) {
-                        status = "armed"
-                        fire(SoundKind.OK)
-                    }
-                }
-            }
-            Spacer(Modifier.width(6.dp))
-            LBtn("disarm") {
-                scope.launch {
-                    status = Runtime.stop()
-                    failed = false
-                    fire(SoundKind.CLOSE)
-                }
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-        Text(
-            status,
-            color = if (failed) LBad
-            else if (status.startsWith("attached") || status.startsWith("pid")) LGold else LMuted,
-            fontSize = 11.sp
-        )
-        Spacer(Modifier.height(12.dp))
-
-        Text("pick a game", color = LGold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        val list = apps
-        if (list.isNullOrEmpty()) {
-            Text("nothing with arm64 unity found", color = LMuted, fontSize = 11.sp)
-        } else {
-            list.forEach { t ->
-                Row(
-                    Modifier.fillMaxWidth()
-                        .then(rememberTap(SoundKind.CLICK) {
-                            picked = t
-                            scope.launch {
-                                status = "preparing"
-                                up()
-                                if (!failed) open(t)
-                            }
-                        })
-                        .padding(vertical = 8.dp)
-                ) {
-                    Text(t.label, color = LInk, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    Text(t.runtime, color = LMuted, fontSize = 10.sp)
-                }
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-        Text("send to what is running", color = LGold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        Text(picked?.label ?: "nothing picked", color = LMuted, fontSize = 10.sp)
-        Spacer(Modifier.height(6.dp))
-        Row(
-            Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            presets.forEach { f ->
-                LBtn(f.name.removeSuffix(".js")) { scope.launch { send(f.readText()) } }
-            }
-            LBtn("detach") {
-                scope.launch {
-                    status = Runtime.detach()
-                    fire(SoundKind.CLOSE)
-                }
-            }
-            LBtn("reload list") { status = "${presets.size} scripts" }
-        }
-
-        Spacer(Modifier.height(14.dp))
-        Text(
-            "the script is written into the game's own process, so swapping one kills the old injector " +
-                "first and starts clean. the game is never restarted and the install is never touched.",
-            color = LMuted, fontSize = 9.sp
-        )
-        Spacer(Modifier.height(14.dp))
-        LBtn("back") { onBack() }
-    }
-}
-
-@Composable
-private fun LBtn(text: String, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(6.dp)
-    Box(
-        Modifier
-            .clip(shape)
-            .background(LCard)
-            .border(1.dp, LCard, shape)
-            .then(rememberTap(SoundKind.CLICK) { onClick() })
-            .padding(horizontal = 14.dp, vertical = 8.dp)
-    ) {
-        Text(text, color = LGold, fontSize = 12.sp)
-    }
-}
