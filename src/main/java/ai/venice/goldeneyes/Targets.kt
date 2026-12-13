@@ -10,7 +10,6 @@ import java.io.File
 import java.util.zip.ZipFile
 
 private const val MAX_APPS = 60
-private const val GE_PORT = 27042
 private const val SP_SCRIPT = "/data/local/tmp/.sp.js"
 private const val SP_LOG = "/data/local/tmp/.sp.log"
 
@@ -58,8 +57,13 @@ private fun body(ctx: Context, pkg: String, script: String): String {
     return if (cert != null) guardScript(pkg, cert, 0) + "\n" + script else script
 }
 
-/** Pushes the helper and the injector and starts the helper. Run before any attach. */
+/**
+ * Pushes the helper and the injector and starts the helper. Run before any attach.
+ * If the helper is already up it is reused rather than restarted on a new port,
+ * because the port it listens on is remembered and attaching has to match it.
+ */
 suspend fun arm(ctx: Context): String = withContext(Dispatchers.IO) {
+    if (!Wireless.live()) return@withContext "not connected"
     val (srv, inj) = Runtime.installed()
     if (!srv) {
         val r = Runtime.pushAsset(ctx, "frida-server", Runtime.SERVER)
@@ -69,10 +73,10 @@ suspend fun arm(ctx: Context): String = withContext(Dispatchers.IO) {
         val r = Runtime.pushAsset(ctx, "frida-inject", Runtime.INJECT)
         if (!r.contains("pushed")) return@withContext r
     }
-    if (Wireless.exec("pidof .fs 2>/dev/null || echo").trim().isNotBlank()) {
-        return@withContext "helper already running"
+    if (Runtime.serverPid().isNotBlank()) {
+        return@withContext "helper already running on ${Runtime.port}"
     }
-    Runtime.start(GE_PORT)
+    Runtime.start(Runtime.port)
 }
 
 /**
@@ -82,6 +86,7 @@ suspend fun arm(ctx: Context): String = withContext(Dispatchers.IO) {
  */
 suspend fun spawnAndHide(ctx: Context, t: Target, script: String): String =
     withContext(Dispatchers.IO) {
+        if (!Wireless.live()) return@withContext "not connected"
         val inj = Wireless.exec("test -x '${Runtime.INJECT}' && echo y").trim() == "y"
         if (!inj) return@withContext "the helper is not on the device, arm it in settings"
         if (Wireless.exec("pidof .fs 2>/dev/null || echo").trim().isBlank()) {
@@ -109,7 +114,7 @@ suspend fun spawnAndHide(ctx: Context, t: Target, script: String): String =
         if (pid.isBlank()) return@withContext "the game did not start"
 
         Wireless.exec("rm -f '$SP_LOG'")
-        Wireless.exec("setsid '${Runtime.INJECT}' -H 127.0.0.1:$GE_PORT -p $pid -s '$SP_SCRIPT' > '$SP_LOG' 2>&1 &")
+        Wireless.exec("setsid '${Runtime.INJECT}' -H 127.0.0.1:${Runtime.port} -p $pid -s '$SP_SCRIPT' > '$SP_LOG' 2>&1 &")
         delay(1600)
         val log = Wireless.exec("cat '$SP_LOG' 2>/dev/null").trim()
         if (log.isBlank()) "attached to ${t.label} at pid $pid" else log
