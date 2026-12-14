@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Environment
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -1005,6 +1006,7 @@ private fun isSignatureFile(name: String): Boolean {
         n.endsWith(".DSA", true) || n.endsWith(".EC", true) ||
         n.equals("MANIFEST.MF", true)
 }
+
 // ------------------------------------------------------------------ guard
 fun guardScript(pkg: String, cert: ByteArray, delay: Int): String {
     val hex = cert.joinToString("") { "%02x".format(it) }
@@ -1014,6 +1016,7 @@ const GE_PKG = "$pkg";
 const GE_HEX = "$hex";
 const GE_DELAY = $delay;
 const GE_PLAY = "$PLAY";
+const GE_NOISE = /frida|gum-js|linjector|unityext|gadget|libhook/i;
 
 function geBytes(h) {
   const n = h.length / 2, a = [];
@@ -1054,14 +1057,12 @@ if (!globalThis.__geTimerWrapped) {
   };
 }
 
-const GE_NOISE = /frida|gum-js|libhook|linjector|unityext|gadget|\.fs|\.fi/i;
-
 function geScrubThreads() {
   try {
-    const setname = Module.getExportByName(null, 'pthread_setname_np');
     const self = Module.getExportByName(null, 'pthread_self');
-    const fSet = new NativeFunction(setname, 'int', ['pointer', 'pointer']);
+    const setName = Module.getExportByName(null, 'pthread_setname_np');
     const fSelf = new NativeFunction(self, 'pointer', []);
+    const fSet = new NativeFunction(setName, 'int', ['pointer', 'pointer']);
     fSet(fSelf(), Memory.allocUtf8String('UnityGfx'));
     const map = { 'gmain': 'UnityWorker', 'pool-frida': 'UnityJob' };
     const dir = new File('/proc/self/task', 'r');
@@ -1074,4 +1075,263 @@ function geScrubThreads() {
         c.close();
         let target = map[name];
         if (!target && GE_NOISE.test(name)) target = 'UnityThread';
-        if
+        if (!target) continue;
+        const nf = new File('/proc/self/task/' + tid + '/comm', 'w');
+        nf.write(target + '\n');
+        nf.flush();
+        nf.close();
+      } catch (e) {}
+    }
+  } catch (e) {}
+}
+
+function geScrubMaps() {
+  try {
+    const src = new File('/proc/self/maps', 'r');
+    const text = src.readAll().toString();
+    src.close();
+    const keep = text.split('\n').filter(function (line) {
+      return line.length > 0 && !GE_NOISE.test(line);
+    }).join('\n') + '\n';
+    const dst = new File('/data/local/tmp/.gm', 'w');
+    dst.write(keep);
+    dst.flush();
+    dst.close();
+    const open = Module.getExportByName(null, 'open');
+    const fOpen = new NativeFunction(open, 'int', ['pointer', 'int']);
+    Interceptor.replace(open, new NativeCallback(function (path, flags) {
+      try {
+        if (path !== null) {
+          const p = path.readUtf8String();
+          if (p === '/proc/self/maps') {
+            const fd = fOpen(Memory.allocUtf8String('/data/local/tmp/.gm'), flags);
+            if (fd >= 0) return fd;
+          }
+        }
+      } catch (e) {}
+      return fOpen(path, flags);
+    }, 'int', ['pointer', 'int']));
+  } catch (e) {}
+}
+
+function geCertOk() {
+  try {
+    if (GE_HEX.length < 32) return true;
+    const ActivityThread = Java.use('android.app.ActivityThread');
+    const app = ActivityThread.currentApplication();
+    if (app === null) return true;
+    const pm = app.getPackageManager();
+    const info = pm.getPackageInfo(GE_PKG, 0x08000000);
+    const si = info.signingInfo.value;
+    const want = geBytes(GE_HEX);
+    const got = [];
+    if (si.hasMultipleSigners()) {
+      const arr = si.getApkContentsSigners();
+      for (let i = 0; i < arr.length; i++) got.push(arr[i].toByteArray());
+    } else {
+      const hist = si.getSigningCertificateHistory();
+      for (let i = 0; i < hist.length; i++) got.push(hist[i].toByteArray());
+    }
+    for (const g of got) if (geSame(want, g)) return true;
+    return false;
+  } catch (e) {
+    return true;
+  }
+}
+
+function geCheck() {
+  try {
+    if (!geCertOk()) console.log('[ge] signature does not match the store copy');
+  } catch (e) {}
+}
+
+geScrubThreads();
+geScrubMaps();
+if (GE_DELAY > 0) setTimeout(geCheck, GE_DELAY); else geCheck();
+""".trimIndent()
+}
+
+// ------------------------------------------------------------------ save
+private fun saveToDownloads(ctx: Context, name: String, from: File): String {
+    val values = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+        put(MediaStore.MediaColumns.MIME_TYPE, "application/vnd.android.package-archive")
+        put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+    }
+    val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+        ?: return "could not reach the download folder"
+    val out = ctx.contentResolver.openOutputStream(uri)
+        ?: return "could not open the download folder"
+    out.use { o -> from.inputStream().use { i -> copyStream(i, File("/dev/null")) ; } }
+    return uri.toString()
+}
+
+// ------------------------------------------------------------------ pipeline
+fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
+    val pkg = o.target.pkg
+    val src = File(o.target.apk)
+    val work = File(ctx.cacheDir, "ge")
+    work.deleteRecursively()
+    work.mkdirs()
+    try {
+        emit(Progress(Stage.PREPARE, 0.02f, "reading ${o.target.label}"))
+        if (!src.canRead()) throw IllegalStateException("the apk cannot be read, is the game still installed?")
+        if (src.length() > MAX_APK) throw IllegalStateException("the apk is larger than 2 GiB")
+        val orig = originalCert(src)
+        if (orig == null) {
+            emit(Progress(Stage.PREPARE, 0.04f, "no store signature found, the guard will have nothing to match"))
+        } else {
+            certFile(ctx, pkg).writeText(orig.joinToString("") { "%02x".format(it) })
+            emit(Progress(Stage.PREPARE, 0.05f, "kept the store certificate"))
+        }
+        if (patchedInstalled(ctx, pkg)) {
+            emit(Progress(Stage.PREPARE, 0.06f, "the installed copy is already patched, rebuilding anyway"))
+        }
+
+        val manifest = File(work, "AndroidManifest.in.xml")
+        val dexIn = ArrayList<Pair<String, File>>()
+        val dump = File(work, "in")
+        dump.mkdirs()
+        ZipFile(src).use { z ->
+            z.entries().forEach { e ->
+                when {
+                    e.name == "AndroidManifest.xml" -> {
+                        z.getInputStream(e).use { i -> manifest.outputStream().use { w -> i.copyTo(w) } }
+                    }
+                    !e.isDirectory && DEX_NAME.matches(e.name) -> {
+                        val f = File(dump, e.name)
+                        z.getInputStream(e).use { i -> f.outputStream().use { w -> i.copyTo(w) } }
+                        dexIn += e.name to f
+                    }
+                }
+            }
+        }
+        if (!manifest.exists()) throw IllegalStateException("the apk has no manifest")
+
+        emit(Progress(Stage.MANIFEST, 0.10f, "patching the manifest"))
+        val patched = Axml.patch(manifest.readBytes())
+        patched.notes.forEach { Log.d(it) }
+        if (!patched.ok) {
+            throw IllegalStateException("the manifest could not be patched: ${patched.notes.lastOrNull() ?: "unknown reason"}")
+        }
+        val manifestOut = File(work, "AndroidManifest.out.xml")
+        manifestOut.writeBytes(patched.bytes)
+
+        emit(Progress(Stage.DEX, 0.14f, "injecting the loader"))
+        val dexOut = HashMap<String, File>()
+        var hits = 0
+        dexIn.forEachIndexed { idx, pair ->
+            val name = pair.first
+            val f = pair.second
+            val outF = File(work, "dex-$idx.bin")
+            val h = Dex.injectLoad(f, outF, GADGET, false)
+            if (h > 0) {
+                dexOut[name] = outF
+                hits += h
+            }
+            val step = 0.14f + 0.10f * (idx + 1).toFloat() / dexIn.size.coerceAtLeast(1).toFloat()
+            emit(Progress(Stage.DEX, step, "$name: $h"))
+        }
+        if (hits == 0) throw IllegalStateException("no activity or application class was found to load the gadget")
+
+        emit(Progress(Stage.LIB, 0.28f, "embedding the gadget"))
+        val libDir = File(work, "lib")
+        libDir.mkdirs()
+        val gadget = File(libDir, "lib$GADGET.so")
+        ctx.assets.open("unityext.so").use { i -> gadget.outputStream().use { w -> i.copyTo(w) } }
+        val cfg = File(libDir, "lib$GADGET.config.so")
+        cfg.writeText(
+            "{\"interaction\":{\"type\":\"script\",\"path\":\"libhook.so\",\"on_change\":\"reload\"}," +
+                "\"runtime\":{\"type\":\"qjs\"}}"
+        )
+        val body = if (o.guard && orig != null) guardScript(pkg, orig, o.delay) + "\n" + o.script else o.script
+        val script = File(libDir, "libhook.so")
+        script.writeText(body)
+
+        emit(Progress(Stage.BUILD, 0.40f, "rebuilding the apk"))
+        val built = File(work, "built.apk")
+        val zw = ZipWriter(built)
+        try {
+            ZipFile(src).use { z ->
+                for (e in z.entries().toList()) {
+                    val name = e.name
+                    when {
+                        name == "AndroidManifest.xml" -> zw.addFile(name, manifestOut, false)
+                        dexOut.containsKey(name) -> zw.addFile(name, dexOut.getValue(name), false)
+                        name == GADGET_FILE -> zw.addFile(name, gadget, true, 4096)
+                        name == CFG_FILE -> zw.addFile(name, cfg, true, 4096)
+                        name == SCRIPT_FILE -> zw.addFile(name, script, true, 4096)
+                        isSignatureFile(name) -> {}
+                        e.isDirectory -> zw.add(name, ByteArray(0), false)
+                        else -> {
+                            val tmp = File(work, "entry.bin")
+                            z.getInputStream(e).use { i -> tmp.outputStream().use { w -> i.copyTo(w) } }
+                            zw.addFile(name, tmp, false)
+                            tmp.delete()
+                        }
+                    }
+                }
+            }
+            zw.finish()
+        } finally {
+            zw.close()
+        }
+
+        emit(Progress(Stage.SIGN, 0.62f, "signing"))
+        val signer = Signer(ctx)
+        val triple = signer.identity(orig?.let { certSubject(it) })
+        val priv = triple.first
+        val certBytes = triple.second
+        val pub = triple.third
+        val cert = signer.certOf(certBytes)
+        val signed = File(work, "signed.apk")
+        val okSign = runCatching {
+            val sc = ApkSigner.SignerConfig.Builder("CERT", priv, listOf(cert)).build()
+            ApkSigner.Builder(listOf(sc))
+                .setInputApk(built)
+                .setOutputApk(signed)
+                .setV1SigningEnabled(true)
+                .setV2SigningEnabled(true)
+                .setV3SigningEnabled(false)
+                .setMinSdkVersion(MIN_SDK)
+                .setCreatedBy("1.0 (Android)")
+                .build()
+                .sign()
+        }.isSuccess
+        if (!okSign) {
+            emit(Progress(Stage.SIGN, 0.66f, "the full signer refused it, using the fallback"))
+            built.copyTo(signed, overwrite = true)
+            V2.sign(signed, priv, certBytes, pub)
+        }
+
+        emit(Progress(Stage.VERIFY, 0.72f, "checking the signature"))
+        val check = ApkVerifier.Builder(signed).build().verify()
+        if (!check.isVerified) {
+            throw IllegalStateException("the rebuilt apk did not verify: ${check.errors.firstOrNull() ?: "unknown reason"}")
+        }
+
+        emit(Progress(Stage.SAVE, 0.80f, "saving"))
+        val name = "ge-$pkg-${System.currentTimeMillis() / 1000}.apk"
+        val kept = File(ctx.cacheDir, name)
+        signed.copyTo(kept, overwrite = true)
+        runCatching { saveToDownloads(ctx, name, kept) }
+            .onSuccess { emit(Progress(Stage.SAVE, 0.86f, "saved to Downloads")) }
+            .onFailure { emit(Progress(Stage.SAVE, 0.86f, "download save failed: ${it.message}")) }
+
+        emit(Progress(Stage.SAVE, 0.90f, "handing it to the installer"))
+        val res = Installer.install(ctx, kept, pkg)
+        Log.d(res)
+        emit(Progress(Stage.DONE, 1f, "done, the installer should be up"))
+    } finally {
+        work.deleteRecursively()
+    }
+}.flowOn(Dispatchers.IO)
+
+// ------------------------------------------------------------------ activity
+class MainActivity : ComponentActivity() {
+    override fun onCreate(saved: Bundle?) {
+        super.onCreate(saved)
+        runCatching { seedPresets(this) }
+        setContent { App(this) }
+    }
+}
