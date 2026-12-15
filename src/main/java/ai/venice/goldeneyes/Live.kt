@@ -54,12 +54,13 @@ private val LBad = Color(0xFFCF6679)
 
 /** The guard needs the store certificate in hex form; a missing one just means no guard. */
 private fun armed(ctx: Context, pkg: String, script: String): String {
+    if (Prefs.stealth(ctx) == 0) return script
     val hex = runCatching { certFile(ctx, pkg).readText() }.getOrNull()
         ?: runCatching { File(ctx.filesDir, "origcert.hex").readText() }.getOrNull()
     val cert = hex?.let { h ->
         runCatching { h.trim().chunked(2).map { c -> c.toInt(16).toByte() }.toByteArray() }.getOrNull()
     }
-    return if (cert != null) guardScript(pkg, cert, 0) + "\n" + script else script
+    return if (cert != null) guardScript(pkg, cert, Prefs.delay(ctx)) + "\n" + script else script
 }
 
 /** Stock-game mode: nothing is patched, the injector is attached to the running process instead. */
@@ -69,6 +70,7 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
     var status by remember { mutableStateOf("idle") }
     var failed by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf<Target?>(null) }
+    var arming by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val fire = LocalSound.current
     val link by Wireless.state.collectAsState()
@@ -81,46 +83,53 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
         ?.sortedBy { it.name.lowercase() } ?: emptyList()
 
     suspend fun up() {
-        if (!Wireless.live()) {
-            status = "connecting"
-            Wireless.arm(ctx)
+        arming = true
+        try {
             if (!Wireless.live()) {
-                failed = true
-                status = Wireless.state.value.note
-                fire(SoundKind.BAD)
-                return
+                status = "connecting"
+                Wireless.arm(ctx)
+                if (!Wireless.live()) {
+                    failed = true
+                    status = Wireless.state.value.note
+                    fire(SoundKind.BAD)
+                    return
+                }
             }
-        }
-        val (s, i) = Runtime.installed()
-        if (!s) {
-            status = Runtime.pushAsset(ctx, "frida-server", Runtime.SERVER)
-            failed = !status.contains("pushed")
-            if (failed) {
-                fire(SoundKind.BAD)
-                return
+            val (s, i) = Runtime.installed()
+            if (!s) {
+                status = Runtime.pushAsset(ctx, "frida-server", Runtime.SERVER)
+                failed = !status.contains("pushed")
+                if (failed) {
+                    fire(SoundKind.BAD)
+                    return
+                }
             }
-        }
-        if (!i) {
-            status = Runtime.pushAsset(ctx, "frida-inject", Runtime.INJECT)
-            failed = !status.contains("pushed")
-            if (failed) {
-                status = "$status - the build has no frida-inject"
-                fire(SoundKind.BAD)
-                return
+            if (!i) {
+                status = Runtime.pushAsset(ctx, "frida-inject", Runtime.INJECT)
+                failed = !status.contains("pushed")
+                if (failed) {
+                    status = "$status - the build has no frida-inject"
+                    fire(SoundKind.BAD)
+                    return
+                }
             }
-        }
-        if (Runtime.serverPid().isBlank()) {
-            status = Runtime.start(port.toIntOrNull() ?: Runtime.port)
-            failed = !status.startsWith("server pid")
-            if (failed) {
-                fire(SoundKind.BAD)
-                return
+            if (Runtime.serverPid().isBlank()) {
+                status = Runtime.start(port.toIntOrNull() ?: Runtime.port)
+                failed = !status.startsWith("server pid")
+                if (failed) {
+                    fire(SoundKind.BAD)
+                    return
+                }
+            } else {
+                // already up: keep the port the listener is actually on
+                port = Runtime.port.toString()
             }
-        } else {
-            // already up: keep the port the listener is actually on
-            port = Runtime.port.toString()
+            failed = false
+            status = "ready, pick a game"
+            fire(SoundKind.OK)
+        } finally {
+            arming = false
         }
-        failed = false
     }
 
     suspend fun open(t: Target) {
@@ -194,7 +203,13 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
                     .clip(RoundedCornerShape(9.dp))
                     .background(LCard)
                     .padding(horizontal = 10.dp, vertical = 6.dp)
-                    .rememberTap(SoundKind.CLOSE, onBack)
+                    .rememberTap(SoundKind.CLOSE) {
+                        scope.launch {
+                            runCatching { Runtime.detach() }
+                            runCatching { Runtime.stop() }
+                        }
+                        onBack()
+                    }
             ) { Text("back", color = LMuted, fontSize = 11.sp) }
             Spacer(Modifier.width(10.dp))
             Text("live", color = LInk, fontSize = 15.sp, fontWeight = FontWeight.Bold)
@@ -211,6 +226,7 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
                 onValueChange = { v -> port = v.filter { c -> c.isDigit() }.take(5) },
                 label = { Text("port", color = LMuted, fontSize = 11.sp) },
                 singleLine = true,
+                interactionSource = portSrc,
                 modifier = Modifier.weight(1f),
                 textStyle = TextStyle(color = LInk, fontSize = 13.sp),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -226,8 +242,8 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
                     .background(LCard)
                     .border(1.dp, LGold, RoundedCornerShape(10.dp))
                     .padding(horizontal = 14.dp, vertical = 15.dp)
-                    .rememberTap(SoundKind.OK) { scope.launch { up() } }
-            ) { Text("arm", color = LGold, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                    .rememberTap(SoundKind.OK) { if (!arming) scope.launch { up() } }
+            ) { Text(if (arming) "arming" else "arm", color = LGold, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
         }
 
         Spacer(Modifier.height(10.dp))
@@ -241,6 +257,7 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
         } else {
             apps.forEach { t ->
                 val on = t.pkg == picked?.pkg
+                // one tap handler: select, then launch, so the two do not race each other
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -248,12 +265,21 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
                         .background(if (on) LCard else Color.Transparent)
                         .border(1.dp, if (on) LGold else LCard, RoundedCornerShape(11.dp))
                         .padding(10.dp)
-                        .rememberTap(SoundKind.CLICK) { picked = t }
-                        .rememberTap(SoundKind.OPEN) { scope.launch { open(t) } },
+                        .rememberTap(SoundKind.OPEN) {
+                            picked = t
+                            scope.launch { open(t) }
+                        },
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(t.label, color = LInk, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    Text("launch", color = LGold, fontSize = 10.sp)
+                    Text(
+                        t.label,
+                        color = LInk,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(if (on) "running" else "launch", color = LGold, fontSize = 10.sp)
                 }
                 Spacer(Modifier.height(7.dp))
             }
@@ -265,7 +291,10 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
         if (presets.isEmpty()) {
             Text("no presets in the folder", color = LMuted, fontSize = 11.sp)
         } else {
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
                 presets.forEach { f ->
                     Box(
                         Modifier
@@ -298,12 +327,27 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
                     .padding(horizontal = 11.dp, vertical = 7.dp)
                     .rememberTap(SoundKind.BAD) {
                         scope.launch {
-                            status = Runtime.detach()
+                            status = runCatching { Runtime.detach() }.getOrElse { "nothing attached" }
                             failed = false
                             fire(SoundKind.CLOSE)
                         }
                     }
             ) { Text("stop script", color = LBad, fontSize = 11.sp) }
+            Spacer(Modifier.width(8.dp))
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(LCard)
+                    .border(1.dp, LCard, RoundedCornerShape(9.dp))
+                    .padding(horizontal = 11.dp, vertical = 7.dp)
+                    .rememberTap(SoundKind.CLOSE) {
+                        scope.launch {
+                            runCatching { Runtime.detach() }
+                            status = runCatching { Runtime.stop() }.getOrElse { "helper already down" }
+                            failed = false
+                        }
+                    }
+            ) { Text("stop helper", color = LMuted, fontSize = 11.sp) }
         }
         Spacer(Modifier.height(20.dp))
     }
