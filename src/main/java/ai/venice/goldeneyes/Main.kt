@@ -658,7 +658,10 @@ fun originalCert(apk: File): ByteArray? =
 
 private fun v1Cert(apk: File): ByteArray? = runCatching {
     ZipFile(apk).use { z ->
-        val e = z.entries().toList().firstOrNull {
+        val all = ArrayList<java.util.zip.ZipEntry>()
+        val it = z.entries()
+        while (it.hasMoreElements()) all.add(it.nextElement())
+        val e = all.firstOrNull {
             val n: String = it.name
             n.startsWith("META-INF/") && !n.substring(9).contains('/') &&
                 (n.endsWith(".RSA", true) || n.endsWith(".DSA", true) || n.endsWith(".EC", true))
@@ -1185,16 +1188,16 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
         val dump = File(work, "in")
         dump.mkdirs()
         ZipFile(src).use { z ->
-            z.entries().forEach { e ->
-                when {
-                    e.name == "AndroidManifest.xml" -> {
-                        z.getInputStream(e).use { i -> manifest.outputStream().use { w -> i.copyTo(w) } }
-                    }
-                    !e.isDirectory && DEX_NAME.matches(e.name) -> {
-                        val f = File(dump, e.name)
-                        z.getInputStream(e).use { i -> f.outputStream().use { w -> i.copyTo(w) } }
-                        dexIn += e.name to f
-                    }
+            val entries = z.entries()
+            while (entries.hasMoreElements()) {
+                val e = entries.nextElement()
+                val n = e.name
+                if (n == "AndroidManifest.xml") {
+                    z.getInputStream(e).use { i -> manifest.outputStream().use { w -> i.copyTo(w) } }
+                } else if (!e.isDirectory && DEX_NAME.matches(n)) {
+                    val f = File(dump, n)
+                    z.getInputStream(e).use { i -> f.outputStream().use { w -> i.copyTo(w) } }
+                    dexIn += n to f
                 }
             }
         }
@@ -1245,7 +1248,9 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
         val zw = ZipWriter(built)
         try {
             ZipFile(src).use { z ->
-                for (e in z.entries().toList()) {
+                val entries = z.entries()
+                while (entries.hasMoreElements()) {
+                    val e = entries.nextElement()
                     val name = e.name
                     when {
                         name == "AndroidManifest.xml" -> zw.addFile(name, manifestOut, false)
