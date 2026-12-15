@@ -33,8 +33,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -46,7 +48,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.drawable.toBitmap
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -92,6 +98,9 @@ fun App(ctx: Context) {
     val link by Wireless.state.collectAsState()
     val logs by Log.lines.collectAsState()
     val scope = rememberCoroutineScope()
+    // Pairing has to outlive the sheet. A remembered scope dies with the composable
+    // that owns it, so this one belongs to the whole app and is cancelled on dispose.
+    val work = remember { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
     val clip = LocalClipboardManager.current
     val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
@@ -136,31 +145,47 @@ fun App(ctx: Context) {
                     emptyList()
                 }
             }
-            withContext(Dispatchers.IO) { Thumbs.preload(ctx, list.map { it.pkg }) }
             apps = list
         }
     }
 
     LaunchedEffect(Unit) { load() }
+    // the list goes stale while the user installs or uninstalls something
+    LaunchedEffect(scr) {
+        if (scr == Pg.PICK) {
+            apps = null
+            load()
+        }
+    }
     LaunchedEffect(toastSeq) {
         if (toastSeq == 0) return@LaunchedEffect
         toastOn = true
         delay(1700)
         toastOn = false
     }
-    DisposableEffect(Unit) { onDispose { Sounds.release() } }
+    DisposableEffect(Unit) {
+        onDispose {
+            Sounds.release()
+            work.cancel()
+        }
+    }
 
     val sheetOpen = settings || help
+
+    fun leaveLive() {
+        scope.launch {
+            runCatching { Wireless.close() }
+            LiveService.stop(ctx)
+            runCatching { Runtime.stop() }
+            Log.clear()
+        }
+    }
 
     BackHandler(enabled = sheetOpen) {
         if (help) help = false else settings = false
     }
     BackHandler(enabled = !sheetOpen && scr != Pg.HOME) {
-        if (scr == Pg.LIVE) {
-            Wireless.close()
-            LiveService.stop(ctx)
-            Log.clear()
-        }
+        if (scr == Pg.LIVE) leaveLive()
         scr = Pg.HOME
         prog = null
         note = ""
@@ -174,9 +199,15 @@ fun App(ctx: Context) {
                     TopBar(
                         connected = link.connected,
                         note = link.note,
-                        onSettings = { settings = true },
+                        onSettings = {
+                            armNote = ""
+                            settings = true
+                        },
                         onLink = {
-                            if (link.connected) scope.launch { Wireless.close() } else settings = true
+                            if (link.connected) scope.launch { Wireless.close() } else {
+                                armNote = ""
+                                settings = true
+                            }
                         }
                     )
                     Spacer(Modifier.height(14.dp))
@@ -193,6 +224,7 @@ fun App(ctx: Context) {
                                                 1 -> { mode = 1; scr = Pg.PICK }
                                                 2 -> {
                                                     if (!link.connected) {
+                                                        armNote = ""
                                                         settings = true
                                                     } else {
                                                         LiveService.start(ctx)
@@ -206,6 +238,7 @@ fun App(ctx: Context) {
                                                 3 -> scr = Pg.SCRIPTS
                                                 4 -> {
                                                     if (!link.connected) {
+                                                        armNote = ""
                                                         settings = true
                                                     } else {
                                                         mode = 2
@@ -283,10 +316,8 @@ fun App(ctx: Context) {
                                     )
 
                                     Pg.LIVE -> Stock(ctx, apps) {
-                                        Wireless.close()
-                                        LiveService.stop(ctx)
+                                        leaveLive()
                                         scr = Pg.HOME
-                                        Log.clear()
                                     }
                                 }
                             }
@@ -310,14 +341,17 @@ fun App(ctx: Context) {
                             connected = link.connected,
                             phase = link.phase,
                             note = armNote,
+                            work = work,
                             onDark = { dark = it; Prefs.setDark(ctx, it) },
                             onSound = { sound = it; Prefs.setSound(ctx, it) },
                             onStealth = { stealth = it; Prefs.setStealth(ctx, it) },
                             onDelay = { armDelay = it; Prefs.setDelay(ctx, it) },
                             onNote = { armNote = it },
                             onForget = {
-                                Wireless.forget(ctx)
-                                armNote = "forgotten, pair again"
+                                work.launch {
+                                    runCatching { Wireless.forget(ctx) }
+                                    armNote = "forgotten, pair again"
+                                }
                             },
                             onClose = { settings = false }
                         )
@@ -414,7 +448,7 @@ private fun Head(title: String, onBack: () -> Unit, onAction: (@Composable RowSc
         ) { Text("back", color = pal.muted, fontSize = 11.sp) }
         Spacer(Modifier.width(10.dp))
         Text(title, color = pal.ink, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-        if (onAction != null) onAction()
+        onAction?.invoke(this)
     }
 }
 
@@ -609,6 +643,18 @@ private fun Picker(
 ) {
     val pal = LocalPal.current
     val ctx = LocalContext.current
+    val icons = remember { mutableStateMapOf<String, ImageBitmap?>() }
+
+    LaunchedEffect(apps) {
+        apps?.forEach { t ->
+            if (!icons.containsKey(t.pkg)) {
+                icons[t.pkg] = runCatching {
+                    ctx.packageManager.getApplicationIcon(t.pkg).toBitmap(72, 72).asImageBitmap()
+                }.getOrNull()
+            }
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
         Head(title, onBack) {
             Box(
@@ -635,7 +681,7 @@ private fun Picker(
                             .rememberTap(SoundKind.CLICK) { onPick(t) },
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val thumb = Thumbs.of(ctx, t.pkg)
+                        val thumb = icons[t.pkg]
                         if (thumb != null) {
                             Image(
                                 bitmap = thumb,
@@ -651,7 +697,14 @@ private fun Picker(
                         }
                         Spacer(Modifier.width(11.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(t.label, color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                t.label,
+                                color = pal.ink,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                             Text(t.pkg, color = pal.muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
@@ -669,7 +722,7 @@ private fun Scripts(onBack: () -> Unit, onPaste: ((String) -> Unit) -> Unit, onS
     val pal = LocalPal.current
     val ctx = LocalContext.current
     var files by remember { mutableStateOf(listOf<File>()) }
-    var open by remember { mutableStateOf<String?>(null) }
+    var opened by remember { mutableStateOf<String?>(null) }
     var text by remember { mutableStateOf("") }
 
     fun refresh() {
@@ -680,7 +733,7 @@ private fun Scripts(onBack: () -> Unit, onPaste: ((String) -> Unit) -> Unit, onS
     LaunchedEffect(Unit) { refresh() }
 
     Column(Modifier.fillMaxSize()) {
-        if (open == null) {
+        if (opened == null) {
             Head("scripts", onBack) {
                 Box(
                     Modifier
@@ -690,9 +743,9 @@ private fun Scripts(onBack: () -> Unit, onPaste: ((String) -> Unit) -> Unit, onS
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                         .rememberTap(SoundKind.OPEN) {
                             val name = "new-" + (System.currentTimeMillis() / 1000) + ".js"
-                            runCatching { File(presetDir(ctx), name).writeText("// $name\n") }
-                            open = name
-                            text = "// $name\n"
+                            runCatching { File(presetDir(ctx), name).writeText("// " + name + "\n") }
+                            opened = name
+                            text = "// " + name + "\n"
                             refresh()
                         }
                 ) { Text("new", color = pal.muted, fontSize = 11.sp) }
@@ -710,7 +763,7 @@ private fun Scripts(onBack: () -> Unit, onPaste: ((String) -> Unit) -> Unit, onS
                                 .border(1.dp, pal.line, RoundedCornerShape(12.dp))
                                 .padding(11.dp)
                                 .rememberTap(SoundKind.OPEN) {
-                                    open = f.name
+                                    opened = f.name
                                     text = runCatching { f.readText() }.getOrDefault("")
                                 },
                             verticalAlignment = Alignment.CenterVertically
@@ -719,7 +772,7 @@ private fun Scripts(onBack: () -> Unit, onPaste: ((String) -> Unit) -> Unit, onS
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(f.name, color = pal.ink, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${f.length()} bytes", color = pal.muted, fontSize = 10.sp)
+                                Text(f.length().toString() + " bytes", color = pal.muted, fontSize = 10.sp)
                             }
                         }
                         Spacer(Modifier.height(8.dp))
@@ -727,7 +780,7 @@ private fun Scripts(onBack: () -> Unit, onPaste: ((String) -> Unit) -> Unit, onS
                 }
             }
         } else {
-            Head(open ?: "", { open = null; refresh() }) {
+            Head(opened ?: "", { opened = null; refresh() }) {
                 Row {
                     Box(
                         Modifier
@@ -744,11 +797,11 @@ private fun Scripts(onBack: () -> Unit, onPaste: ((String) -> Unit) -> Unit, onS
                             .background(pal.gold)
                             .padding(horizontal = 9.dp, vertical = 6.dp)
                             .rememberTap(SoundKind.OK) {
-                                val name = open
+                                val name = opened
                                 if (name != null) {
                                     runCatching { File(presetDir(ctx), name).writeText(text) }
-                                        .onSuccess { onSay("saved $name", true) }
-                                        .onFailure { onSay("could not save: ${it.message}", false) }
+                                        .onSuccess { onSay("saved " + name, true) }
+                                        .onFailure { onSay("could not save: " + it.message, false) }
                                 }
                             }
                     ) { Text("save", color = pal.bg, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
@@ -760,11 +813,11 @@ private fun Scripts(onBack: () -> Unit, onPaste: ((String) -> Unit) -> Unit, onS
                             .border(1.dp, pal.bad, RoundedCornerShape(9.dp))
                             .padding(horizontal = 9.dp, vertical = 6.dp)
                             .rememberTap(SoundKind.BAD) {
-                                val name = open
+                                val name = opened
                                 if (name != null) {
                                     File(presetDir(ctx), name).delete()
-                                    onSay("deleted $name", true)
-                                    open = null
+                                    onSay("deleted " + name, true)
+                                    opened = null
                                     refresh()
                                 }
                             }
@@ -861,16 +914,12 @@ private fun Logs(logs: List<String>, onBack: () -> Unit, onCopy: () -> Unit, onC
                 .verticalScroll(rememberScrollState())
                 .padding(11.dp)
         ) {
-            if (logs.isEmpty()) {
-                Text("nothing logged yet", color = pal.muted, fontSize = 11.sp)
-            } else {
-                Text(
-                    logs.joinToString("\n"),
-                    color = pal.ink,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-            }
+            Text(
+                logs.joinToString("\n").ifBlank { "nothing logged yet" },
+                color = if (logs.isEmpty()) pal.muted else pal.ink,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace
+            )
         }
     }
 }
@@ -944,18 +993,17 @@ private fun Help() {
         Spacer(Modifier.height(14.dp))
         Text("patch a game", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Text(
-            "a copy of the game is rebuilt with a hidden loader and a renamed gadget inside. it is " +
-                "signed with a key that copies the store certificate's name, then handed to the installer. " +
-                "uninstall the store copy first, the signatures cannot match.",
+            "a copy of the game is rebuilt with a hidden loader and a renamed gadget inside. it is signed " +
+                "with a key that copies the store certificate's name, then handed to the installer. uninstall " +
+                "the store copy first, the signatures cannot match.",
             color = pal.muted,
             fontSize = 12.sp
         )
         Spacer(Modifier.height(14.dp))
         Text("go live", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Text(
-            "the game is left alone. a small server is pushed to the device, the game is launched, and " +
-                "the injector attaches to the running process. scripts can be sent, swapped and stopped " +
-                "while it plays.",
+            "the game is left alone. a small server is pushed to the device, the game is launched, and the " +
+                "injector attaches to the running process. scripts can be sent, swapped and stopped while it plays.",
             color = pal.muted,
             fontSize = 12.sp
         )
@@ -970,8 +1018,8 @@ private fun Help() {
         Spacer(Modifier.height(14.dp))
         Text("guard and stealth", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Text(
-            "the guard scrubs thread names and the memory map, and checks the installer certificate. " +
-                "stealth picks how much of that runs. the delay is how long after launch the guard arms.",
+            "the guard scrubs thread names and the memory map, and checks the installer certificate. stealth " +
+                "picks how much of that runs. the delay is how long after launch the guard arms.",
             color = pal.muted,
             fontSize = 12.sp
         )
@@ -991,6 +1039,7 @@ private fun Settings(
     connected: Boolean,
     phase: String,
     note: String,
+    work: CoroutineScope,
     onDark: (Boolean) -> Unit,
     onSound: (Boolean) -> Unit,
     onStealth: (Int) -> Unit,
@@ -1000,12 +1049,12 @@ private fun Settings(
     onClose: () -> Unit
 ) {
     val pal = LocalPal.current
-    val scope = rememberCoroutineScope()
     var code by remember { mutableStateOf("") }
+    var pairing by remember { mutableStateOf(false) }
 
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text("settings", color = pal.ink, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-        TapIcon(Ic.CLOSE_CLOSE, pal.muted, onClose)
+        Pill("close", false, onClose)
     }
     Spacer(Modifier.height(14.dp))
 
@@ -1032,6 +1081,7 @@ private fun Settings(
         onValueChange = { v -> code = v.filter { it.isDigit() }.take(6) },
         label = { Text("six digit code", color = pal.muted, fontSize = 11.sp) },
         singleLine = true,
+        enabled = !pairing,
         modifier = Modifier.fillMaxWidth(),
         textStyle = TextStyle(color = pal.ink, fontSize = 14.sp),
         colors = OutlinedTextFieldDefaults.colors(
@@ -1042,18 +1092,32 @@ private fun Settings(
     )
     Spacer(Modifier.height(9.dp))
     Row {
-        Pill("pair", true) {
-            scope.launch {
-                onNote("pairing, watch the headset")
-                Wireless.pair(ctx, code)
+        Pill(if (pairing) "pairing..." else "pair", true) {
+            if (pairing) return@Pill
+            if (code.length != 6) {
+                onNote("the code is six digits")
+                return@Pill
+            }
+            pairing = true
+            onNote("pairing, watch the headset")
+            // runs on the app scope, so closing this sheet does not abort the handshake
+            work.launch {
+                runCatching { Wireless.close() }
+                runCatching { Wireless.pair(ctx, code) }
+                    .onFailure { onNote(it.message ?: "pair failed") }
+                onNote("connecting")
+                runCatching { Wireless.connect(ctx) }
+                    .onFailure { onNote(it.message ?: "connect failed") }
                 onNote(Wireless.state.value.note)
+                pairing = false
             }
         }
         Spacer(Modifier.width(8.dp))
         Pill("connect", false) {
-            scope.launch {
+            work.launch {
                 onNote("connecting")
-                Wireless.connect(ctx)
+                runCatching { Wireless.connect(ctx) }
+                    .onFailure { onNote(it.message ?: "connect failed") }
                 onNote(Wireless.state.value.note)
             }
         }
@@ -1072,7 +1136,7 @@ private fun Settings(
         Pill("max", stealth == 2) { onStealth(2) }
     }
     Spacer(Modifier.height(16.dp))
-    Text("guard delay: ${armDelay} ms", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    Text("guard delay: " + armDelay + " ms", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
     Slider(
         value = armDelay.toFloat(),
         onValueChange = { onDelay(it.toInt()) },
