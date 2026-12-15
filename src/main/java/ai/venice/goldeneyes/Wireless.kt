@@ -5,6 +5,7 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import dadb.AdbKeyPair
 import dadb.Dadb
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -12,7 +13,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -20,11 +23,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
-import java.net.InetSocketAddress
-import java.net.Socket
+import java.io.IOException
 import java.security.KeyFactory
+import java.security.MessageDigest
 import java.security.interfaces.RSAPrivateKey
 import java.security.spec.PKCS8EncodedKeySpec
+import java.util.concurrent.atomic.AtomicBoolean
 
 object Wireless {
     data class St(val phase: String, val note: String = "", val connected: Boolean = false)
@@ -36,13 +40,15 @@ object Wireless {
     private const val SCAN_FROM = 30_000
     private const val SCAN_TO = 50_000
     private const val SCAN_BATCH = 64
+    private const val SCAN_TIMEOUT_MS = 8_000L
 
     val state = MutableStateFlow(St("idle", "wireless debugging is off"))
 
-    private var adb: Dadb? = null
-    private var lastPort = 0
-    private var keep: Job? = null
-    private var gen = 0
+    @Volatile private var adb: Dadb? = null
+    @Volatile private var lastPort = 0
+    @Volatile private var keep: Job? = null
+    @Volatile private var gen = 0
+    private val connectionLock = Any()
     private val gate = Mutex()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -63,12 +69,16 @@ object Wireless {
     }
 
     fun close() {
-        gen++
-        keep?.cancel()
-        keep = null
-        runCatching { adb?.close() }
-        adb = null
-        lastPort = 0
+        var old: Dadb? = null
+        synchronized(connectionLock) {
+            gen++
+            keep?.cancel()
+            keep = null
+            old = adb
+            adb = null
+            lastPort = 0
+        }
+        runCatching { old?.close() }
         state.value = St("idle", "disconnected")
     }
 
@@ -119,10 +129,22 @@ object Wireless {
 
     private fun privateKey(ctx: Context): RSAPrivateKey? {
         val f = privFile(ctx)
-        if (!f.exists()) return null
+        if (!f.isFile || !f.canRead()) return null
         return runCatching {
+            // dadb 1.2.10 saves this key in PEM armor, not as raw DER bytes.
+            val pem = f.readText(Charsets.US_ASCII)
+            val encoded = if (pem.contains("-----BEGIN PRIVATE KEY-----")) {
+                require(pem.contains("-----END PRIVATE KEY-----")) { "private key PEM footer is missing" }
+                val body = pem.substringAfter("-----BEGIN PRIVATE KEY-----")
+                    .substringBefore("-----END PRIVATE KEY-----")
+                    .filterNot { it.isWhitespace() }
+                java.util.Base64.getDecoder().decode(body)
+            } else {
+                // Accept a raw PKCS#8 file too, in case an earlier app build created one.
+                f.readBytes()
+            }
             KeyFactory.getInstance("RSA")
-                .generatePrivate(PKCS8EncodedKeySpec(f.readBytes())) as RSAPrivateKey
+                .generatePrivate(PKCS8EncodedKeySpec(encoded)) as RSAPrivateKey
         }.getOrNull()
     }
 
@@ -132,7 +154,7 @@ object Wireless {
         if (!f.exists()) return null
         val text = f.readText().substringBefore(' ').trim()
         val raw = android.util.Base64.decode(text, android.util.Base64.DEFAULT)
-        if (raw.size < 524) null else raw.copyOf(524)
+        if (raw.size != 524) null else raw
     }.getOrNull()
 
     private fun newAdb(ctx: Context, port: Int): Dadb? {
@@ -140,85 +162,91 @@ object Wireless {
         return runCatching { Dadb.create("127.0.0.1", port, key, 8_000, 8_000) }.getOrNull()
     }
 
-    private fun intLe(v: Int): ByteArray = byteArrayOf(
-        (v and 0xff).toByte(),
-        ((v ushr 8) and 0xff).toByte(),
-        ((v ushr 16) and 0xff).toByte(),
-        ((v ushr 24) and 0xff).toByte()
-    )
-
     /**
-     * Sends a full 24 byte CNXN header; a real adbd answers AUTH or CNXN.
-     * The last field is the command with every bit flipped, and leaving it out
-     * was enough for adbd to drop the packet without replying.
+     * A wireless-debugging connect port speaks TLS before the ADB protocol.
+     * Sending a raw CNXN packet here is incorrect: the TLS listener will never
+     * interpret those bytes as an ADB header. Probe with the same Dadb TLS
+     * client used by the real connection path instead.
      */
-    private fun looksLikeAdb(port: Int): Boolean = runCatching {
-        Socket().use { s ->
-            s.connect(InetSocketAddress("127.0.0.1", port), 300)
-            s.soTimeout = 600
-            val command = 0x4E584E43
-            val o = s.getOutputStream()
-            o.write(intLe(command))
-            o.write(intLe(0x01000001))
-            o.write(intLe(4096))
-            o.write(intLe(0))
-            o.write(intLe(0))
-            o.write(intLe(command.inv()))
-            o.flush()
-            val head = ByteArray(4)
-            var got = 0
-            val i = s.getInputStream()
-            while (got < 4) {
-                val n = i.read(head, got, 4 - got)
-                if (n <= 0) break
-                got += n
-            }
-            if (got < 4) return@use false
-            val magic = String(head, Charsets.US_ASCII)
-            magic == "AUTH" || magic == "CNXN" || magic == "OKAY"
+    private fun looksLikeAdb(port: Int, key: AdbKeyPair): Boolean {
+        if (port !in 1..65535) return false
+        val candidate = runCatching {
+            Dadb.create("127.0.0.1", port, key, 350, 700)
+        }.getOrNull() ?: return false
+        return try {
+            val response = candidate.shell("echo ok")
+            response.exitCode == 0 && response.output.trim() == "ok"
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { candidate.close() }
         }
-    }.getOrDefault(false)
+    }
 
     private suspend fun portOf(ctx: Context, type: String, ms: Long): Int? =
         withContext(Dispatchers.IO) {
+            if (ms <= 0L) return@withContext null
             val nsd = ctx.getSystemService(NsdManager::class.java) ?: return@withContext null
             val done = CompletableDeferred<Int?>()
-            var busy = false
+            val resolving = AtomicBoolean(false)
             val listener = object : NsdManager.DiscoveryListener {
                 override fun onDiscoveryStarted(t: String) {}
+
                 override fun onServiceFound(info: NsdServiceInfo) {
-                    if (info.serviceType != type) return
-                    if (busy || done.isCompleted) return
-                    busy = true
-                    runCatching {
+                    if (!info.serviceType.trimEnd('.').equals(type.trimEnd('.'), ignoreCase = true) || done.isCompleted) return
+                    if (!resolving.compareAndSet(false, true)) return
+                    try {
                         nsd.resolveService(info, object : NsdManager.ResolveListener {
-                            override fun onResolveFailed(i: NsdServiceInfo, e: Int) { busy = false }
+                            override fun onResolveFailed(i: NsdServiceInfo, e: Int) {
+                                resolving.set(false)
+                            }
+
                             override fun onServiceResolved(i: NsdServiceInfo) {
-                                busy = false
-                                if (i.port > 0 && !done.isCompleted) done.complete(i.port)
+                                resolving.set(false)
+                                if (i.port in 1..65535 && !done.isCompleted) {
+                                    done.complete(i.port)
+                                }
                             }
                         })
-                    }.onFailure { busy = false }
+                    } catch (_: Exception) {
+                        resolving.set(false)
+                    }
                 }
+
                 override fun onServiceLost(i: NsdServiceInfo) {}
                 override fun onDiscoveryStopped(t: String) {}
+
                 override fun onStartDiscoveryFailed(t: String, e: Int) {
                     if (!done.isCompleted) done.complete(null)
                 }
+
                 override fun onStopDiscoveryFailed(t: String, e: Int) {}
             }
-            runCatching { nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, listener) }
-            val found = withTimeoutOrNull(ms) { done.await() }
-            runCatching { nsd.stopServiceDiscovery(listener) }
-            found
+
+            var discoveryStarted = false
+            try {
+                nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, listener)
+                discoveryStarted = true
+                withTimeoutOrNull(ms) { done.await() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            } finally {
+                if (discoveryStarted) {
+                    runCatching { nsd.stopServiceDiscovery(listener) }
+                }
+            }
         }
 
-    private suspend fun scan(limit: Int): List<Int> = withContext(Dispatchers.IO) {
+    private suspend fun scan(key: AdbKeyPair, limit: Int, expectedGeneration: Int): List<Int> = withContext(Dispatchers.IO) {
         val out = ArrayList<Int>()
         var p = SCAN_FROM
         while (p < SCAN_TO && out.size < limit) {
+            currentCoroutineContext().ensureActive()
+            if (expectedGeneration != gen) break
             val batch = (p until minOf(p + SCAN_BATCH, SCAN_TO)).toList()
-            val hits = batch.map { port -> async { if (looksLikeAdb(port)) port else null } }.awaitAll()
+            val hits = batch.map { port -> async { if (looksLikeAdb(port, key)) port else null } }.awaitAll()
             for (h in hits) if (h != null && !out.contains(h)) out += h
             p += SCAN_BATCH
         }
@@ -229,23 +257,32 @@ object Wireless {
      * Connects first and only then drops the old link, so a dead port does not
      * take a working one down with it.
      */
-    private fun tryPort(ctx: Context, port: Int): Boolean {
+    private fun tryPort(ctx: Context, port: Int, expectedGeneration: Int): Boolean {
+        if (port !in 1..65535) return false
         val fresh = newAdb(ctx, port) ?: return false
         val check = runCatching { fresh.shell("echo ok") }.getOrNull()
-        if (check == null || check.output.trim() != "ok") {
+        if (check == null || check.exitCode != 0 || check.output.trim() != "ok") {
             runCatching { fresh.close() }
             return false
         }
-        val old = adb
-        adb = fresh
-        lastPort = port
-        if (old != null) runCatching { old.close() }
+        var old: Dadb? = null
+        synchronized(connectionLock) {
+            if (expectedGeneration != gen) {
+                runCatching { fresh.close() }
+                return false
+            }
+            old = adb
+            adb = fresh
+            lastPort = port
+        }
+        val prev = old
+        if (prev != null && prev !== fresh) runCatching { prev.close() }
         return true
     }
 
     /** One tap from the ui: connect with the saved key, pair first if there is none. */
     suspend fun arm(ctx: Context) {
-        val keyErr = ensureKeys(ctx)
+        val keyErr = withContext(Dispatchers.IO) { ensureKeys(ctx) }
         if (keyErr != null) {
             state.value = St("idle", keyErr)
             return
@@ -256,8 +293,12 @@ object Wireless {
     suspend fun pair(ctx: Context, code: String, manualPort: Int = 0) {
         withContext(Dispatchers.IO) {
             state.value = St("pairing", "looking for the pairing port")
-            if (code.trim().length != 6) {
-                state.value = St("idle", "the code is six digits")
+            if (manualPort != 0 && manualPort !in 1..65535) {
+                state.value = St("idle", "invalid pairing port")
+                return@withContext
+            }
+            if (!code.trim().matches(Regex("[0-9]{6}"))) {
+                state.value = St("idle", "the code must contain six digits")
                 return@withContext
             }
             val keyErr = ensureKeys(ctx)
@@ -282,8 +323,13 @@ object Wireless {
             // socket that connects and drops leaves the server waiting, so the
             // real attempt gets turned away.
             state.value = St("pairing", "pairing on port $port")
-            val err = runCatching { Pairing.pair("127.0.0.1", port, code.trim(), priv, pub, "goldeneyes") }
-                .getOrElse { "${it.javaClass.simpleName}: ${it.message}" }
+            val err = try {
+                Pairing.pair("127.0.0.1", port, code.trim(), priv, pub, "goldeneyes")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                "${e.javaClass.simpleName}: ${e.message}"
+            }
             if (err != null) {
                 Log.d("pairing failed: $err")
                 state.value = St("idle", "pairing failed: $err")
@@ -301,6 +347,10 @@ object Wireless {
     }
 
     suspend fun connect(ctx: Context, manualPort: Int = 0) {
+        if (manualPort !in 0..65535) {
+            state.value = St("idle", "invalid debug port")
+            return
+        }
         gate.withLock {
             withContext(Dispatchers.IO) {
                 val mine = gen
@@ -310,6 +360,11 @@ object Wireless {
                     return@withContext
                 }
                 privateKey(ctx)?.let { Pairing.remember(it) }
+                val adbKey = runCatching { AdbKeyPair.read(privFile(ctx), pubFile(ctx)) }.getOrNull()
+                if (adbKey == null) {
+                    state.value = St("idle", "the saved ADB key could not be loaded")
+                    return@withContext
+                }
                 state.value = St("connecting", "looking for the debug port")
                 val saved = savedPort(ctx)
                 val order = ArrayList<Int>()
@@ -317,24 +372,33 @@ object Wireless {
                 if (saved > 0 && !order.contains(saved)) order += saved
                 if (lastPort > 0 && !order.contains(lastPort)) order += lastPort
                 portOf(ctx, CONNECT_TYPE, 8_000)?.let { if (!order.contains(it)) order += it }
+                if (mine != gen) return@withContext
                 for (p in order) {
                     if (mine != gen) return@withContext
                     state.value = St("connecting", "trying port $p")
-                    if (tryPort(ctx, p)) {
-                        markPaired(ctx, p)
-                        watch(ctx)
-                        state.value = St("connected", "connected on port $p", connected = true)
+                    if (tryPort(ctx, p, mine)) {
+                        synchronized(connectionLock) {
+                            if (mine != gen || adb == null) return@withContext
+                            markPaired(ctx, p)
+                            watch(ctx)
+                            state.value = St("connected", "connected on port $p", connected = true)
+                        }
                         return@withContext
                     }
                 }
+                if (mine != gen) return@withContext
                 state.value = St("connecting", "scanning ports")
-                for (p in scan(4)) {
+                val scanned = withTimeoutOrNull(SCAN_TIMEOUT_MS) { scan(adbKey, 4, mine) } ?: emptyList()
+                for (p in scanned) {
                     if (mine != gen) return@withContext
                     state.value = St("connecting", "trying port $p")
-                    if (tryPort(ctx, p)) {
-                        markPaired(ctx, p)
-                        watch(ctx)
-                        state.value = St("connected", "connected on port $p", connected = true)
+                    if (tryPort(ctx, p, mine)) {
+                        synchronized(connectionLock) {
+                            if (mine != gen || adb == null) return@withContext
+                            markPaired(ctx, p)
+                            watch(ctx)
+                            state.value = St("connected", "connected on port $p", connected = true)
+                        }
                         return@withContext
                     }
                 }
@@ -350,9 +414,59 @@ object Wireless {
         }
     }
 
+    private fun validPackageName(pkg: String): Boolean =
+        pkg.length in 1..255 && pkg.matches(
+            Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)*")
+        )
+
+    private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+
+    private fun validRemotePath(path: String): Boolean {
+        if (path.length !in 2..3500 || !path.startsWith('/') || path.endsWith('/')) return false
+        if (path.any { it.code < 0x20 || it.code == 0x7f }) return false
+        val segments = path.split('/')
+        return segments.drop(1).all { it.isNotEmpty() && it != "." && it != ".." }
+    }
+
+    /** Run a remote command and fail on a non-zero shell exit status. */
+    private fun shellChecked(d: Dadb, command: String): String {
+        val response = d.shell(command)
+        if (response.exitCode != 0) {
+            val detail = response.output.trim().take(240)
+            throw IOException("remote command failed (${response.exitCode})${if (detail.isEmpty()) "" else ": $detail"}")
+        }
+        return response.output
+    }
+
+    private fun localSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                if (count > 0) digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun remoteSha256(d: Dadb, pathQ: String): String {
+        val output = shellChecked(d, "sha256sum $pathQ").trim()
+        val hash = output.substringBefore(' ').trim().lowercase()
+        if (!hash.matches(Regex("[0-9a-f]{64}"))) {
+            throw IOException("remote SHA-256 output was invalid")
+        }
+        return hash
+    }
+
     suspend fun running(pkg: String): Boolean = withContext(Dispatchers.IO) {
+        if (!validPackageName(pkg)) return@withContext false
         val d = adb ?: return@withContext false
-        runCatching { d.shell("pidof $pkg").output.trim().isNotEmpty() }.getOrDefault(false)
+        runCatching {
+            val result = d.shell("pidof ${shellQuote(pkg)}")
+            result.exitCode == 0 && result.output.trim().isNotEmpty()
+        }.getOrDefault(false)
     }
 
     suspend fun exec(cmd: String): String = withContext(Dispatchers.IO) {
@@ -360,69 +474,140 @@ object Wireless {
         runCatching { d.shell(cmd).output }.getOrDefault("")
     }
 
-    /** Pushes, then asks the device how many bytes actually landed. */
+    /** Pushes to a temporary path, verifies SHA-256, then atomically renames. */
     suspend fun pushFile(local: File, remote: String): String = withContext(Dispatchers.IO) {
         val d = adb ?: return@withContext "not connected"
-        runCatching { d.push(local, remote) }
-        val got = runCatching { d.shell("wc -c < '$remote'").output.trim().toLong() }.getOrNull() ?: -1L
-        if (got == local.length()) "pushed ${local.length()} bytes"
-        else "push short: $got of ${local.length()} bytes"
+        if (!local.isFile || !local.canRead()) return@withContext "local file is missing or unreadable"
+        if (!validRemotePath(remote)) return@withContext "invalid remote path"
+
+        val expectedLength = local.length()
+        val expectedHash = try {
+            localSha256(local)
+        } catch (e: Exception) {
+            return@withContext "could not read local file: ${e.message ?: "unknown error"}"
+        }
+        val staging = "$remote.ge-upload-${System.nanoTime()}"
+        val stagingQ = shellQuote(staging)
+        val remoteQ = shellQuote(remote)
+        try {
+            val parent = remote.substringBeforeLast('/', "")
+            shellChecked(d, "mkdir -p ${shellQuote(parent.ifEmpty { "/" })}")
+            runCatching { d.shell("rm -f $stagingQ") }
+
+            d.push(local, staging)
+
+            if (local.length() != expectedLength || localSha256(local) != expectedHash) {
+                throw IOException("local file changed during transfer")
+            }
+            val stagedLength = shellChecked(d, "wc -c < $stagingQ").trim().toLongOrNull()
+                ?: throw IOException("could not read staged file size")
+            if (stagedLength != expectedLength) {
+                throw IOException("push short: $stagedLength of $expectedLength bytes")
+            }
+            val stagedHash = remoteSha256(d, stagingQ)
+            if (stagedHash != expectedHash) throw IOException("staged file SHA-256 does not match")
+
+            shellChecked(d, "mv -f $stagingQ $remoteQ")
+            val finalLength = shellChecked(d, "wc -c < $remoteQ").trim().toLongOrNull()
+                ?: throw IOException("could not read final file size")
+            if (finalLength != expectedLength) {
+                throw IOException("final file size mismatch: expected $expectedLength, found $finalLength")
+            }
+            val finalHash = remoteSha256(d, remoteQ)
+            if (finalHash != expectedHash) throw IOException("final file SHA-256 does not match")
+            "pushed $expectedLength bytes (SHA-256 verified)"
+        } catch (e: CancellationException) {
+            runCatching { d.shell("rm -f $stagingQ") }
+            throw e
+        } catch (e: Exception) {
+            runCatching { d.shell("rm -f $stagingQ") }
+            "push failed: ${e.javaClass.simpleName}: ${e.message ?: "unknown error"}"
+        }
+    }
+
+    private suspend fun pushBase64(d: Dadb, bytes: ByteArray, remote: String): String {
+        if (!validRemotePath(remote)) return "invalid remote path"
+        val partPath = "$remote.ge-part-${System.nanoTime()}"
+        val nextPath = "$remote.ge-next-${System.nanoTime()}"
+        val partQ = shellQuote(partPath)
+        val nextQ = shellQuote(nextPath)
+        val remoteQ = shellQuote(remote)
+        val expectedHash = MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+        val encoded = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        return try {
+            val parent = remote.substringBeforeLast('/', "")
+            shellChecked(d, "mkdir -p ${shellQuote(parent.ifEmpty { "/" })}")
+            shellChecked(d, "rm -f $partQ $nextQ")
+            // This also creates the input file for an empty payload.
+            shellChecked(d, ": > $partQ")
+            var offset = 0
+            while (offset < encoded.length) {
+                currentCoroutineContext().ensureActive()
+                val chunk = encoded.substring(offset, minOf(offset + 8000, encoded.length))
+                // Base64 alphabet contains no shell metacharacters.
+                shellChecked(d, "printf %s '$chunk' >> $partQ")
+                offset += chunk.length
+            }
+            shellChecked(d, "base64 -d $partQ > $nextQ")
+            val stagedSize = shellChecked(d, "wc -c < $nextQ").trim().toLongOrNull()
+                ?: throw IOException("could not read staged file size")
+            if (stagedSize != bytes.size.toLong()) {
+                throw IOException("push short: $stagedSize of ${bytes.size} bytes")
+            }
+            val stagedHash = remoteSha256(d, nextQ)
+            if (stagedHash != expectedHash) throw IOException("staged file SHA-256 does not match")
+            shellChecked(d, "mv -f $nextQ $remoteQ")
+            val finalSize = shellChecked(d, "wc -c < $remoteQ").trim().toLongOrNull()
+                ?: throw IOException("could not read final file size")
+            if (finalSize != bytes.size.toLong()) {
+                throw IOException("final file size mismatch: expected ${bytes.size}, found $finalSize")
+            }
+            val finalHash = remoteSha256(d, remoteQ)
+            if (finalHash != expectedHash) throw IOException("final file SHA-256 does not match")
+            shellChecked(d, "rm -f $partQ $nextQ")
+            "pushed ${bytes.size} bytes (SHA-256 verified)"
+        } catch (e: CancellationException) {
+            runCatching { d.shell("rm -f $partQ $nextQ") }
+            throw e
+        } catch (e: Exception) {
+            runCatching { d.shell("rm -f $partQ $nextQ") }
+            "push failed: ${e.javaClass.simpleName}: ${e.message ?: "unknown error"}"
+        }
     }
 
     suspend fun pushText(remote: String, text: String): String = withContext(Dispatchers.IO) {
         val d = adb ?: return@withContext "not connected"
-        val tmp = File.createTempFile("ge", ".txt")
+        if (!validRemotePath(remote)) return@withContext "invalid remote path"
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        val tmp = runCatching { File.createTempFile("ge_", ".txt") }.getOrElse {
+            return@withContext "temporary file failed: ${it.message ?: "unknown error"}"
+        }
         try {
-            tmp.writeText(text)
+            tmp.writeBytes(bytes)
             val direct = pushFile(tmp, remote)
-            if (direct.startsWith("pushed")) return@withContext direct
-            // a short push leaves a partial file behind, so start clean
-            d.shell("rm -f '$remote'")
+            if (direct.startsWith("pushed ")) return@withContext direct
+            pushBase64(d, bytes, remote)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            "text push failed: ${e.javaClass.simpleName}: ${e.message ?: "unknown error"}"
         } finally {
-            tmp.delete()
+            runCatching { tmp.delete() }
         }
-        val b64 = android.util.Base64.encodeToString(text.toByteArray(), android.util.Base64.NO_WRAP)
-        d.shell("rm -f '$remote.part'")
-        var i = 0
-        while (i < b64.length) {
-            val part = b64.substring(i, minOf(i + 8000, b64.length))
-            d.shell("printf %s '$part' >> '$remote.part'")
-            i += 8000
-        }
-        d.shell("base64 -d '$remote.part' > '$remote'")
-        d.shell("rm -f '$remote.part'")
-        val got = runCatching { d.shell("wc -c < '$remote'").output.trim().toLong() }.getOrNull() ?: -1L
-        if (got == text.toByteArray().size.toLong()) "pushed ${text.length} bytes"
-        else "push short: $got bytes"
     }
 
     suspend fun push(pkg: String, text: String): String = withContext(Dispatchers.IO) {
+        if (!validPackageName(pkg)) return@withContext "invalid Android package name"
         val d = adb ?: return@withContext "not connected"
         val dir = "/sdcard/Android/data/$pkg/files"
-        d.shell("mkdir -p '$dir'")
-        val tmp = File.createTempFile("ge", ".js")
         try {
-            tmp.writeText(text)
-            val direct = pushFile(tmp, "$dir/ge.js.next")
-            if (direct.startsWith("pushed")) {
-                d.shell("mv '$dir/ge.js.next' '$dir/ge.js'")
-                return@withContext direct
-            }
-            d.shell("rm -f '$dir/ge.js.next'")
-        } finally {
-            tmp.delete()
+            shellChecked(d, "mkdir -p ${shellQuote(dir)}")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return@withContext "could not create app files directory: ${e.message ?: "unknown error"}"
         }
-        val b64 = android.util.Base64.encodeToString(text.toByteArray(), android.util.Base64.NO_WRAP)
-        d.shell("rm -f '$dir/ge.js.part'")
-        var i = 0
-        while (i < b64.length) {
-            val part = b64.substring(i, minOf(i + 8000, b64.length))
-            d.shell("printf %s '$part' >> '$dir/ge.js.part'")
-            i += 8000
-        }
-        d.shell("base64 -d '$dir/ge.js.part' > '$dir/ge.js.next'")
-        d.shell("mv '$dir/ge.js.next' '$dir/ge.js'")
-        d.shell("rm -f '$dir/ge.js.part'")
-        "pushed ${text.length} bytes"
+        pushText("$dir/ge.js", text)
     }
 }
