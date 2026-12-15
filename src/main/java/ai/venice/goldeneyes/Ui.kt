@@ -33,8 +33,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -60,9 +60,16 @@ import java.io.File
 
 private enum class Pg { HOME, PICK, SCRIPTS, DEF, LOG, WORK, LIVE }
 
+// Sounds.rememberTap is a plain function, not an extension, so this makes it
+// chainable. Every control in the app goes through it.
+@Composable
+fun Modifier.tap(kind: SoundKind = SoundKind.CLICK, onClick: () -> Unit): Modifier =
+    then(rememberTap(kind, onClick))
+
 fun presetDir(ctx: Context): File = File(ctx.filesDir, "presets").apply { mkdirs() }
 
-/** First run puts the shipped presets on disk, so the editor and the default picker have something. */
+// First run puts the shipped presets on disk, so the editor and the default
+// picker have something to work with.
 fun seedPresets(ctx: Context) {
     val dir = presetDir(ctx)
     val names = runCatching { ctx.assets.list("presets")?.toList() }.getOrNull() ?: return
@@ -98,8 +105,8 @@ fun App(ctx: Context) {
     val link by Wireless.state.collectAsState()
     val logs by Log.lines.collectAsState()
     val scope = rememberCoroutineScope()
-    // Pairing has to outlive the sheet. A remembered scope dies with the composable
-    // that owns it, so this one belongs to the whole app and is cancelled on dispose.
+    // Pairing has to outlive the sheet, and a remembered scope dies with the
+    // composable that owns it, so this one belongs to the whole app.
     val work = remember { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
     val clip = LocalClipboardManager.current
     val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -132,11 +139,9 @@ fun App(ctx: Context) {
         say("pasted")
     }
 
-    /**
-     * A package manager read can throw on its own, and an unguarded throw inside
-     * the launch would cancel the coroutine and leave the picker stuck on the
-     * loading line for good. Fall back to an empty list so the screen resolves.
-     */
+    // A package manager read can throw on its own, and an unguarded throw inside
+    // the launch would cancel the coroutine and leave the picker stuck on the
+    // loading line for good. Fall back to an empty list so the screen resolves.
     fun load() {
         scope.launch {
             val list = withContext(Dispatchers.IO) {
@@ -204,7 +209,9 @@ fun App(ctx: Context) {
                             settings = true
                         },
                         onLink = {
-                            if (link.connected) scope.launch { Wireless.close() } else {
+                            if (link.connected) {
+                                scope.launch { Wireless.close() }
+                            } else {
                                 armNote = ""
                                 settings = true
                             }
@@ -409,7 +416,7 @@ private fun TapIcon(kind: Ic, tint: Color, onClick: () -> Unit) {
             .clip(RoundedCornerShape(11.dp))
             .background(pal.panel)
             .border(1.dp, pal.line, RoundedCornerShape(11.dp))
-            .rememberTap(SoundKind.CLICK, onClick),
+            .tap(SoundKind.CLICK, onClick),
         contentAlignment = Alignment.Center
     ) { Ic(kind, tint, 17.dp) }
 }
@@ -423,7 +430,7 @@ private fun Pill(text: String, on: Boolean, onClick: () -> Unit) {
             .background(if (on) pal.gold else pal.panel)
             .border(1.dp, if (on) pal.gold else pal.line, RoundedCornerShape(9.dp))
             .padding(horizontal = 12.dp, vertical = 7.dp)
-            .rememberTap(SoundKind.TOGGLE, onClick)
+            .tap(SoundKind.TOGGLE, onClick)
     ) {
         Text(
             text,
@@ -444,7 +451,7 @@ private fun Head(title: String, onBack: () -> Unit, onAction: (@Composable RowSc
                 .background(pal.panel)
                 .border(1.dp, pal.line, RoundedCornerShape(9.dp))
                 .padding(horizontal = 10.dp, vertical = 6.dp)
-                .rememberTap(SoundKind.CLOSE, onBack)
+                .tap(SoundKind.CLOSE, onBack)
         ) { Text("back", color = pal.muted, fontSize = 11.sp) }
         Spacer(Modifier.width(10.dp))
         Text(title, color = pal.ink, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -594,7 +601,7 @@ private fun Home(connected: Boolean, defaultName: String, onTile: (Int) -> Unit,
                     .background(pal.panel)
                     .border(1.dp, pal.line, RoundedCornerShape(9.dp))
                     .padding(horizontal = 10.dp, vertical = 6.dp)
-                    .rememberTap(SoundKind.OPEN, onHelp)
+                    .tap(SoundKind.OPEN, onHelp)
             ) { Text("how it works", color = pal.muted, fontSize = 11.sp) }
         }
         Spacer(Modifier.height(10.dp))
@@ -611,7 +618,7 @@ private fun Tile(index: Int, icon: Ic, title: String, sub: String, enabled: Bool
             .background(pal.panel)
             .border(1.dp, pal.line, RoundedCornerShape(14.dp))
             .padding(13.dp)
-            .rememberTap(SoundKind.CLICK) { onTile(index) },
+            .tap(SoundKind.CLICK) { onTile(index) },
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -663,7 +670,7 @@ private fun Picker(
                     .background(pal.panel)
                     .border(1.dp, pal.line, RoundedCornerShape(9.dp))
                     .padding(horizontal = 10.dp, vertical = 6.dp)
-                    .rememberTap(SoundKind.SLIDER, onRefresh)
+                    .tap(SoundKind.SLIDER, onRefresh)
             ) { Text("refresh", color = pal.muted, fontSize = 11.sp) }
         }
         Spacer(Modifier.height(12.dp))
@@ -678,7 +685,7 @@ private fun Picker(
                             .clip(RoundedCornerShape(12.dp))
                             .border(1.dp, pal.line, RoundedCornerShape(12.dp))
                             .padding(10.dp)
-                            .rememberTap(SoundKind.CLICK) { onPick(t) },
+                            .tap(SoundKind.CLICK) { onPick(t) },
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val thumb = icons[t.pkg]
@@ -741,7 +748,7 @@ private fun Scripts(onBack: () -> Unit, onPaste: ((String) -> Unit) -> Unit, onS
                         .background(pal.panel)
                         .border(1.dp, pal.line, RoundedCornerShape(9.dp))
                         .padding(horizontal = 10.dp, vertical = 6.dp)
-                        .rememberTap(SoundKind.OPEN) {
+                        .tap(SoundKind.OPEN) {
                             val name = "new-" + (System.currentTimeMillis() / 1000) + ".js"
                             runCatching { File(presetDir(ctx), name).writeText("// " + name + "\n") }
                             opened = name
@@ -762,7 +769,7 @@ private fun Scripts(onBack: () -> Unit, onPaste: ((String) -> Unit) -> Unit, onS
                                 .clip(RoundedCornerShape(12.dp))
                                 .border(1.dp, pal.line, RoundedCornerShape(12.dp))
                                 .padding(11.dp)
-                                .rememberTap(SoundKind.OPEN) {
+                                .tap(SoundKind.OPEN) {
                                     opened = f.name
                                     text = runCatching { f.readText() }.getOrDefault("")
                                 },
@@ -788,7 +795,7 @@ private fun Scripts(onBack: () -> Unit, onPaste: ((String) -> Unit) -> Unit, onS
                             .background(pal.panel)
                             .border(1.dp, pal.line, RoundedCornerShape(9.dp))
                             .padding(horizontal = 9.dp, vertical = 6.dp)
-                            .rememberTap(SoundKind.SLIDER) { onPaste { text = it } }
+                            .tap(SoundKind.SLIDER) { onPaste { text = it } }
                     ) { Text("paste", color = pal.muted, fontSize = 11.sp) }
                     Spacer(Modifier.width(7.dp))
                     Box(
@@ -796,7 +803,7 @@ private fun Scripts(onBack: () -> Unit, onPaste: ((String) -> Unit) -> Unit, onS
                             .clip(RoundedCornerShape(9.dp))
                             .background(pal.gold)
                             .padding(horizontal = 9.dp, vertical = 6.dp)
-                            .rememberTap(SoundKind.OK) {
+                            .tap(SoundKind.OK) {
                                 val name = opened
                                 if (name != null) {
                                     runCatching { File(presetDir(ctx), name).writeText(text) }
@@ -812,7 +819,7 @@ private fun Scripts(onBack: () -> Unit, onPaste: ((String) -> Unit) -> Unit, onS
                             .background(pal.panel)
                             .border(1.dp, pal.bad, RoundedCornerShape(9.dp))
                             .padding(horizontal = 9.dp, vertical = 6.dp)
-                            .rememberTap(SoundKind.BAD) {
+                            .tap(SoundKind.BAD) {
                                 val name = opened
                                 if (name != null) {
                                     File(presetDir(ctx), name).delete()
@@ -876,7 +883,7 @@ private fun Defaults(current: String, onBack: () -> Unit, onPick: (String) -> Un
                             .background(if (on) pal.panel else Color.Transparent)
                             .border(1.dp, if (on) pal.gold else pal.line, RoundedCornerShape(12.dp))
                             .padding(11.dp)
-                            .rememberTap(SoundKind.TOGGLE) { onPick(f.name) },
+                            .tap(SoundKind.TOGGLE) { onPick(f.name) },
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Ic(if (on) Ic.SHIELD else Ic.CODE, if (on) pal.gold else pal.muted, 16.dp)
@@ -1100,7 +1107,7 @@ private fun Settings(
             }
             pairing = true
             onNote("pairing, watch the headset")
-            // runs on the app scope, so closing this sheet does not abort the handshake
+            // runs on the app scope, so closing this sheet does not abort it
             work.launch {
                 runCatching { Wireless.close() }
                 runCatching { Wireless.pair(ctx, code) }
