@@ -64,5 +64,5 @@ dependencies {
     implementation("com.android.tools.build:apksig:8.1.0")
     implementation("dev.mobile:dadb:1.2.10")
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
-    implementation("org.conscrypt:conscrypt-android:2.5.2")
+    implementation("org.conscrypt:conscrypt-android:2.10.0")
 }
