@@ -52,7 +52,8 @@ private val LMuted = Color(0xFF8A8A8A)
 private val LGold = Color(0xFFD4AF37)
 private val LBad = Color(0xFFCF6679)
 
-/** The guard needs the store certificate in hex form; a missing one just means no guard. */
+// The guard needs the store certificate in hex form. A missing one, or stealth
+// turned off, just means the script goes in bare.
 private fun armed(ctx: Context, pkg: String, script: String): String {
     if (Prefs.stealth(ctx) == 0) return script
     val hex = runCatching { certFile(ctx, pkg).readText() }.getOrNull()
@@ -63,7 +64,8 @@ private fun armed(ctx: Context, pkg: String, script: String): String {
     return if (cert != null) guardScript(pkg, cert, Prefs.delay(ctx)) + "\n" + script else script
 }
 
-/** Stock-game mode: nothing is patched, the injector is attached to the running process instead. */
+// Stock-game mode: nothing is patched, the injector is attached to the running
+// process instead.
 @Composable
 fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
     var port by remember { mutableStateOf(Runtime.port.toString()) }
@@ -78,7 +80,8 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
     val portHeld by portSrc.collectIsPressedAsState()
     LaunchedEffect(portHeld) { if (portHeld) fire(SoundKind.CLICK) }
 
-    // read inline, not remembered, so a preset dropped into the folder shows up on the next redraw
+    // read inline, not remembered, so a preset dropped into the folder shows up
+    // on the next redraw
     val presets = presetDir(ctx).listFiles()?.filter { it.isFile && it.name.endsWith(".js") }
         ?.sortedBy { it.name.lowercase() } ?: emptyList()
 
@@ -203,7 +206,7 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
                     .clip(RoundedCornerShape(9.dp))
                     .background(LCard)
                     .padding(horizontal = 10.dp, vertical = 6.dp)
-                    .rememberTap(SoundKind.CLOSE) {
+                    .tap(SoundKind.CLOSE) {
                         scope.launch {
                             runCatching { Runtime.detach() }
                             runCatching { Runtime.stop() }
@@ -242,7 +245,7 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
                     .background(LCard)
                     .border(1.dp, LGold, RoundedCornerShape(10.dp))
                     .padding(horizontal = 14.dp, vertical = 15.dp)
-                    .rememberTap(SoundKind.OK) { if (!arming) scope.launch { up() } }
+                    .tap(SoundKind.OK) { if (!arming) scope.launch { up() } }
             ) { Text(if (arming) "arming" else "arm", color = LGold, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
         }
 
@@ -257,7 +260,7 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
         } else {
             apps.forEach { t ->
                 val on = t.pkg == picked?.pkg
-                // one tap handler: select, then launch, so the two do not race each other
+                // one tap handler: select, then launch, so the two do not race
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -265,7 +268,7 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
                         .background(if (on) LCard else Color.Transparent)
                         .border(1.dp, if (on) LGold else LCard, RoundedCornerShape(11.dp))
                         .padding(10.dp)
-                        .rememberTap(SoundKind.OPEN) {
+                        .tap(SoundKind.OPEN) {
                             picked = t
                             scope.launch { open(t) }
                         },
@@ -302,7 +305,7 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
                             .background(LCard)
                             .border(1.dp, LCard, RoundedCornerShape(9.dp))
                             .padding(horizontal = 11.dp, vertical = 7.dp)
-                            .rememberTap(SoundKind.CLICK) {
+                            .tap(SoundKind.CLICK) {
                                 val body = runCatching { f.readText() }.getOrDefault("")
                                 if (body.isBlank()) {
                                     failed = true
@@ -325,7 +328,7 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
                     .background(LCard)
                     .border(1.dp, LCard, RoundedCornerShape(9.dp))
                     .padding(horizontal = 11.dp, vertical = 7.dp)
-                    .rememberTap(SoundKind.BAD) {
+                    .tap(SoundKind.BAD) {
                         scope.launch {
                             status = runCatching { Runtime.detach() }.getOrElse { "nothing attached" }
                             failed = false
@@ -340,7 +343,7 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
                     .background(LCard)
                     .border(1.dp, LCard, RoundedCornerShape(9.dp))
                     .padding(horizontal = 11.dp, vertical = 7.dp)
-                    .rememberTap(SoundKind.CLOSE) {
+                    .tap(SoundKind.CLOSE) {
                         scope.launch {
                             runCatching { Runtime.detach() }
                             status = runCatching { Runtime.stop() }.getOrElse { "helper already down" }
