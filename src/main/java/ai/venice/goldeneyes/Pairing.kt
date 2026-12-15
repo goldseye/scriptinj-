@@ -54,15 +54,16 @@ object Pairing {
     private const val T_PEER = 1
     private const val KEY_RSA = 0
     private const val PEER_INFO = 8192
+    private const val RSA_STRUCT_SIZE = 524
     private const val MAX_PAYLOAD = 16384
     private const val GCM_INFO = "adb pairing_auth aes-128-gcm key"
     private const val ALIAS = "goldeneyes"
-    private const val DEFAULT_EXPONENT = 65537L
     private const val CONNECT_MS = 5_000
     private const val READ_MS = 5_000
     private const val GAP_MS = 120L
 
-    private val LABELS = arrayOf("adb-label\u0000", "adb-label")
+    // Android's ADB pairing profile uses the NUL-terminated TLS exporter label.
+    private val LABELS = arrayOf("adb-label\u0000")
 
     private val P = BigInteger.ONE.shiftLeft(255).subtract(BigInteger.valueOf(19))
     private val D = BigInteger("-121665").mod(P).multiply(BigInteger("121666").modInverse(P)).mod(P)
@@ -82,18 +83,18 @@ object Pairing {
 
     private val rnd = SecureRandom()
 
+    @Volatile
     private var remembered: RSAPrivateKey? = null
 
     /** AUTHOR: mask added as a decoded point. HASHED: mask folded into the hash. */
     private enum class Mode { HASHED, AUTHOR }
 
-    /** The counter runs little endian from byte 0, which is what the server does. */
-    private enum class Nonce { LE32, BE64, BE64_OFF4 }
+    /** ADB places its uint64 sequence counter little-endian at the start of the GCM IV. */
+    private enum class Nonce { LE64 }
 
     /**
-     * Ordered by evidence: the server passes party names, so the named
-     * derivation is tried before the bare one, and the little endian counter
-     * before the odd ones.
+     * Only the two experimental SPAKE2 derivations remain as attempts. The
+     * exporter label and GCM nonce are fixed to the ADB protocol values.
      */
     private val TRIES: List<Triple<Mode, String, Nonce>> = buildList {
         for (m in listOf(Mode.HASHED, Mode.AUTHOR)) {
@@ -111,32 +112,92 @@ object Pairing {
 
     private class Pt(val x: BigInteger, val y: BigInteger)
 
-    private class Crypt(private val key: ByteArray, private val nonce: Nonce) {
-        private var counter = 0L
+    /** Minimal DER encoder for the self-signed client certificate. */
+    private object Der {
+        private fun length(size: Int): ByteArray {
+            require(size >= 0)
+            if (size < 128) return byteArrayOf(size.toByte())
+            var value = size
+            val bytes = ArrayList<Byte>()
+            while (value > 0) {
+                bytes.add((value and 0xff).toByte())
+                value = value ushr 8
+            }
+            val out = ByteArray(bytes.size + 1)
+            out[0] = (0x80 or bytes.size).toByte()
+            for (i in bytes.indices) out[i + 1] = bytes[bytes.lastIndex - i]
+            return out
+        }
 
+        private fun tlv(tag: Int, value: ByteArray): ByteArray {
+            val len = length(value.size)
+            return byteArrayOf(tag.toByte()) + len + value
+        }
+
+        private fun join(parts: Array<out ByteArray>): ByteArray {
+            val total = parts.sumOf { it.size }
+            val out = ByteArray(total)
+            var offset = 0
+            for (part in parts) {
+                System.arraycopy(part, 0, out, offset, part.size)
+                offset += part.size
+            }
+            return out
+        }
+
+        fun seq(vararg parts: ByteArray): ByteArray = tlv(0x30, join(parts))
+        fun set(vararg parts: ByteArray): ByteArray = tlv(0x31, join(parts))
+        fun utf8String(value: String): ByteArray = tlv(0x0c, value.toByteArray(Charsets.UTF_8))
+        fun printableString(value: String): ByteArray {
+            require(value.all { it.code in 0x20..0x7e }) { "invalid PrintableString" }
+            return tlv(0x13, value.toByteArray(Charsets.US_ASCII))
+        }
+        fun nullValue(): ByteArray = byteArrayOf(0x05, 0x00)
+        fun explicit(tag: Int, value: ByteArray): ByteArray {
+            require(tag in 0..30)
+            return tlv(0xa0 or tag, value)
+        }
+        fun int(value: BigInteger): ByteArray = tlv(0x02, value.toByteArray())
+        fun utcTime(value: String): ByteArray = tlv(0x17, value.toByteArray(Charsets.US_ASCII))
+        fun bitString(value: ByteArray): ByteArray = tlv(0x03, byteArrayOf(0) + value)
+
+        fun oid(vararg arcs: Int): ByteArray {
+            require(arcs.size >= 2 && arcs[0] in 0..2 && arcs[1] >= 0)
+            require(arcs[0] == 2 || arcs[1] < 40)
+            val out = ArrayList<Byte>()
+            fun appendBase128(input: Long) {
+                require(input >= 0)
+                var v = input
+                val encoded = ArrayList<Byte>()
+                encoded.add((v and 0x7f).toByte())
+                v = v ushr 7
+                while (v > 0) {
+                    encoded.add(((v and 0x7f) or 0x80).toByte())
+                    v = v ushr 7
+                }
+                for (i in encoded.indices.reversed()) out.add(encoded[i])
+            }
+            appendBase128(arcs[0].toLong() * 40L + arcs[1].toLong())
+            for (arc in arcs.drop(2)) appendBase128(arc.toLong())
+            return tlv(0x06, out.toByteArray())
+        }
+    }
+
+    private class Crypt(private val key: ByteArray, private val nonce: Nonce) {
+        // AES-GCM sequence numbers are independent in each direction. The first
+        // server response therefore uses sequence zero, just like our first send.
+        private var encryptCounter = 0L
+        private var decryptCounter = 0L
+
+        @Synchronized
         fun run(plain: ByteArray, encrypt: Boolean): ByteArray {
+            require(key.size == 16) { "AES-128 key must be 16 bytes" }
             val iv = ByteArray(12)
-            val c = counter++
+            val c = if (encrypt) encryptCounter else decryptCounter
             when (nonce) {
-                Nonce.LE32 -> {
-                    var v = c.toInt()
-                    for (i in 0 until 4) {
-                        iv[i] = (v and 0xff).toByte()
-                        v = v ushr 8
-                    }
-                }
-                Nonce.BE64 -> {
-                    var v = c
-                    for (i in 7 downTo 0) {
-                        iv[i] = (v and 0xff).toByte()
-                        v = v ushr 8
-                    }
-                }
-                Nonce.BE64_OFF4 -> {
-                    var v = c
-                    for (i in 11 downTo 4) {
-                        iv[i] = (v and 0xff).toByte()
-                        v = v ushr 8
+                Nonce.LE64 -> {
+                    for (i in 0 until 8) {
+                        iv[i] = (c ushr (i * 8)).toByte()
                     }
                 }
             }
@@ -146,7 +207,10 @@ object Pairing {
                 SecretKeySpec(key, "AES"),
                 GCMParameterSpec(128, iv)
             )
-            return ci.doFinal(plain)
+            val result = ci.doFinal(plain)
+            // Do not consume a sequence number when authentication fails.
+            if (encrypt) encryptCounter++ else decryptCounter++
+            return result
         }
     }
 
@@ -172,7 +236,10 @@ object Pairing {
     /** Switches the good crypto engine on and leaves it on. */
     private fun installProvider() {
         if (Security.getProvider("Conscrypt") != null) return
-        runCatching { Security.insertProviderAt(Conscrypt.newProvider(), 1) }
+        val inserted = Security.insertProviderAt(Conscrypt.newProvider(), 1)
+        check(inserted != -1 || Security.getProvider("Conscrypt") != null) {
+            "could not install the Conscrypt TLS provider"
+        }
     }
 
     fun pair(host: String, port: Int, code: String, rsa: ByteArray, name: String): String? {
@@ -227,17 +294,23 @@ object Pairing {
     }
 
     private fun decode(b: ByteArray): Pt {
+        require(b.size == 32) { "Ed25519 point must be 32 bytes" }
         val yb = b.copyOf()
         val sign = (yb[31].toInt() and 0x80) != 0
         yb[31] = (yb[31].toInt() and 0x7f).toByte()
         var y = BigInteger.ZERO
         for (i in 31 downTo 0) y = y.shiftLeft(8).or(BigInteger.valueOf((yb[i].toInt() and 0xff).toLong()))
-        val uu = y.multiply(y).subtract(BigInteger.ONE).mod(P).multiply(
-            D.multiply(y).multiply(y).add(BigInteger.ONE).mod(P).modInverse(P)
-        ).mod(P)
+        require(y < P) { "non-canonical Ed25519 point" }
+        val y2 = y.multiply(y).mod(P)
+        val denominator = D.multiply(y2).add(BigInteger.ONE).mod(P)
+        require(denominator.signum() != 0) { "invalid Ed25519 point" }
+        val uu = y2.subtract(BigInteger.ONE).mod(P)
+            .multiply(denominator.modInverse(P)).mod(P)
         var x = uu.modPow(P.add(BigInteger.valueOf(3)).shiftRight(3), P)
         if (x.multiply(x).mod(P) != uu) x = x.multiply(SQRT_M1).mod(P)
-        if (x.testBit(0) != sign) x = P.subtract(x)
+        require(x.multiply(x).mod(P) == uu) { "point is not on Ed25519 curve" }
+        if (x.testBit(0) != sign) x = P.subtract(x).mod(P)
+        require(x.signum() != 0 || !sign) { "non-canonical Ed25519 sign bit" }
         return Pt(x, y)
     }
 
@@ -251,7 +324,7 @@ object Pairing {
         return r
     }
 
-    /** Elligator2, matching BoringSSL's hash-to-curve for this group. */
+    /** Experimental local Elligator-style mapping; not verified as BoringSSL-compatible. */
     private fun fromHash(h0: ByteArray): Pt {
         val r = h0.copyOf(32)
         r[31] = (r[31].toInt() and 0x7f).toByte()
@@ -271,7 +344,8 @@ object Pairing {
         var x = check.multiply(v).mod(P)
         val num = BigInteger.ONE.subtract(x.multiply(x)).mod(P)
         val den = BigInteger.ONE.subtract(D.multiply(x).multiply(x)).mod(P)
-        var y = sqrt(num.multiply(den.modInverse(P)).mod(P)) ?: BigInteger.ONE
+        var y = sqrt(num.multiply(den.modInverse(P)).mod(P))
+            ?: throw IllegalStateException("hash-to-curve produced an invalid point")
         if (y.testBit(0)) y = P.subtract(y)
         if (y.signum() == 0 && x.signum() == 0) x = BigInteger.ONE
         return Pt(x, y)
@@ -291,7 +365,7 @@ object Pairing {
         }.doFinal(ikm)
         val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(prk, "HmacSHA256")) }
         mac.update(GCM_INFO.toByteArray())
-        mac.update(1)
+        mac.update(1.toByte())
         return mac.doFinal().copyOf(16)
     }
 
@@ -315,15 +389,32 @@ object Pairing {
     }
 
     private fun peerInfo(rsa: ByteArray): ByteArray {
-        val b = ByteArray(PEER_INFO)
-        b[0] = KEY_RSA.toByte()
-        System.arraycopy(rsa, 0, b, 1, minOf(rsa.size, PEER_INFO - 1))
-        return b
+        require(rsa.size == RSA_STRUCT_SIZE) {
+            "ADB RSA public key must be $RSA_STRUCT_SIZE bytes (was ${rsa.size})"
+        }
+        return ByteArray(PEER_INFO).also {
+            it[0] = KEY_RSA.toByte()
+            System.arraycopy(rsa, 0, it, 1, rsa.size)
+        }
     }
 
-    private fun selfSigned(priv: RSAPrivateKey, name: String): ByteArray {
-        // Android's RSAKey has no getPublicExponent, only the CRT interface does.
-        val exponent = (priv as? RSAPrivateCrtKey)?.publicExponent ?: BigInteger.valueOf(DEFAULT_EXPONENT)
+    private fun selfSigned(priv: RSAPrivateKey, name: String, rsa: ByteArray): ByteArray {
+        // The ADB public-key struct stores its exponent as a little-endian uint32
+        // after the modulus and Montgomery RR values. Use it when constructing
+        // the certificate instead of silently assuming 65537.
+        require(rsa.size == RSA_STRUCT_SIZE) { "invalid ADB RSA public key size" }
+        val encodedModulus = BigInteger(1, rsa.copyOfRange(8, 264).reversedArray())
+        require(encodedModulus == priv.modulus) { "ADB public and private keys do not match" }
+        val exponentValue = (rsa[520].toLong() and 0xff) or
+            ((rsa[521].toLong() and 0xff) shl 8) or
+            ((rsa[522].toLong() and 0xff) shl 16) or
+            ((rsa[523].toLong() and 0xff) shl 24)
+        require(exponentValue in 3..Int.MAX_VALUE.toLong() && exponentValue % 2L == 1L) {
+            "invalid ADB RSA public exponent"
+        }
+        val exponent = BigInteger.valueOf(exponentValue)
+        val crtExponent = (priv as? RSAPrivateCrtKey)?.publicExponent
+        require(crtExponent == null || crtExponent == exponent) { "ADB RSA public exponent does not match private key" }
         val spki = KeyFactory.getInstance("RSA")
             .generatePublic(RSAPublicKeySpec(priv.modulus, exponent)).encoded
         val fmt = SimpleDateFormat("yyMMddHHmmss'Z'", Locale.US)
@@ -333,8 +424,8 @@ object Pairing {
         val na = fmt.format(Date(now + 9L * 365 * 86_400_000L))
         val cn = name.ifBlank { "goldeneyes" }
         val dn = Der.seq(
-            Der.set(Der.seq(Der.oid(2, 5, 4, 3), Der.octet(cn.toByteArray()))),
-            Der.set(Der.seq(Der.oid(2, 5, 4, 6), Der.octet("GE".toByteArray())))
+            Der.set(Der.seq(Der.oid(2, 5, 4, 3), Der.utf8String(cn))),
+            Der.set(Der.seq(Der.oid(2, 5, 4, 6), Der.printableString("GE")))
         )
         val sigOid = Der.seq(Der.oid(1, 2, 840, 113549, 1, 1, 11), Der.nullValue())
         val tbs = Der.seq(
@@ -360,11 +451,22 @@ object Pairing {
 
     /** Returns null on success, or a readable reason. */
     fun pair(host: String, port: Int, code: String, priv: RSAPrivateKey, rsa: ByteArray, name: String): String? {
+        if (host.isBlank()) return "host is empty"
+        if (port !in 1..65535) return "port must be between 1 and 65535"
+        if (!code.matches(Regex("[0-9]{6}"))) return "pairing code must contain exactly six digits"
+        if (rsa.size != RSA_STRUCT_SIZE) return "invalid ADB public key size: ${rsa.size}"
         var last = "no attempt"
         var wrongCode = false
         var tries = 0
         for ((mode, label, nonce) in TRIES) {
-            if (tries > 0) Thread.sleep(GAP_MS)
+            if (tries > 0) {
+                try {
+                    Thread.sleep(GAP_MS)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return "pairing interrupted"
+                }
+            }
             tries++
             val r = attempt(host, port, code, priv, rsa, name, mode, label, nonce)
             if (r == null) return null
@@ -389,7 +491,7 @@ object Pairing {
         var sock: SSLSocket? = null
         try {
             val cert = CertificateFactory.getInstance("X.509")
-                .generateCertificate(ByteArrayInputStream(selfSigned(priv, name))) as X509Certificate
+                .generateCertificate(ByteArrayInputStream(selfSigned(priv, name, rsa))) as X509Certificate
 
             val plain = Socket()
             raw = plain
@@ -441,9 +543,15 @@ object Pairing {
             val plainInfo = runCatching { crypt.run(second.second, false) }
                 .getOrElse { return "wrong code" }
             if (plainInfo.size != PEER_INFO) return "key card was ${plainInfo.size} bytes"
+            if ((plainInfo[0].toInt() and 0xff) != KEY_RSA) {
+                return "unsupported peer key type ${plainInfo[0].toInt() and 0xff}"
+            }
             return null
-        } catch (t: Throwable) {
-            return "${t.javaClass.simpleName}: ${t.message}"
+        } catch (t: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return "pairing interrupted"
+        } catch (t: Exception) {
+            return "${t.javaClass.simpleName}: ${t.message ?: "pairing failed"}"
         } finally {
             runCatching { sock?.close() }
             runCatching { raw?.close() }
