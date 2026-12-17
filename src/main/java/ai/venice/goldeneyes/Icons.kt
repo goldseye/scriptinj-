@@ -13,7 +13,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-enum class Ic { SHIELD, PLAY, CODE, GHOST, GEAR, INFO, LOCK, LINK }
+enum class Ic { SHIELD, PLAY, CODE, GHOST, GEAR, INFO, LINK, TARGET }
 
 /** Hand drawn, one stroke weight throughout, so nothing has to be shipped as an asset. */
 @Composable
@@ -98,20 +98,13 @@ fun Ic(kind: Ic, color: Color, size: Dp = 20.dp) {
                 drawLine(color, Offset(12 * s, 10.8f * s), Offset(12 * s, 16 * s), st.width, StrokeCap.Round)
                 drawCircle(color, radius = 1f * s, center = Offset(12 * s, 8 * s))
             }
-            Ic.LOCK -> {
-                drawRoundRect(
-                    color,
-                    topLeft = Offset(5 * s, 10.5f * s),
-                    size = androidx.compose.ui.geometry.Size(14 * s, 9.5f * s),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.2f * s),
-                    style = st
-                )
-                p {
-                    moveTo(8.5f * s, 10.5f * s)
-                    lineTo(8.5f * s, 8 * s)
-                    cubicTo(8.5f * s, 5.5f * s, 15.5f * s, 5.5f * s, 15.5f * s, 8 * s)
-                    lineTo(15.5f * s, 10.5f * s)
-                }
+            Ic.TARGET -> {
+                drawCircle(color, radius = 6.5f * s, center = Offset(w / 2, h / 2), style = st)
+                drawCircle(color, radius = 1.6f * s, center = Offset(w / 2, h / 2), style = st)
+                drawLine(color, Offset(12 * s, 3 * s), Offset(12 * s, 6.2f * s), st.width, StrokeCap.Round)
+                drawLine(color, Offset(12 * s, 17.8f * s), Offset(12 * s, 21 * s), st.width, StrokeCap.Round)
+                drawLine(color, Offset(3 * s, 12 * s), Offset(6.2f * s, 12 * s), st.width, StrokeCap.Round)
+                drawLine(color, Offset(17.8f * s, 12 * s), Offset(21 * s, 12 * s), st.width, StrokeCap.Round)
             }
             Ic.LINK -> {
                 p {

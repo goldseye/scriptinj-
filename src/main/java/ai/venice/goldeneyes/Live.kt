@@ -1,31 +1,30 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package ai.venice.goldeneyes
 
 import android.content.Context
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,131 +40,203 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.io.File
-
-private val LBg = Color(0xFF141414)
-private val LCard = Color(0xFF242424)
-private val LInk = Color(0xFFEDEDED)
-private val LMuted = Color(0xFF8A8A8A)
-private val LGold = Color(0xFFD4AF37)
-private val LBad = Color(0xFFCF6679)
-
-// The guard needs the store certificate in hex form. A missing one, or stealth
-// turned off, just means the script goes in bare.
-private fun armed(ctx: Context, pkg: String, script: String): String {
-    if (Prefs.stealth(ctx) == 0) return script
-    val hex = runCatching { certFile(ctx, pkg).readText() }.getOrNull()
-        ?: runCatching { File(ctx.filesDir, "origcert.hex").readText() }.getOrNull()
-    val cert = hex?.let { h ->
-        runCatching { h.trim().chunked(2).map { c -> c.toInt(16).toByte() }.toByteArray() }.getOrNull()
-    }
-    return if (cert != null) guardScript(pkg, cert, Prefs.delay(ctx)) + "\n" + script else script
-}
+import kotlinx.coroutines.withContext
 
 // Stock-game mode: nothing is patched, the injector is attached to the running
-// process instead.
+// process instead. With root this needs no wireless debugging link.
 @Composable
-fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
+fun Stock(ctx: Context, apps: List<Target>?, error: String = "", onBack: () -> Unit) {
     var port by remember { mutableStateOf(Runtime.port.toString()) }
-    var status by remember { mutableStateOf("idle") }
+    var status by remember { mutableStateOf("pick a game to launch, then tap a script to send it") }
     var failed by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf<Target?>(null) }
+    var runningPkg by remember { mutableStateOf<String?>(null) }
     var arming by remember { mutableStateOf(false) }
+    var launching by remember { mutableStateOf<String?>(null) }
+    var sending by remember { mutableStateOf(false) }
+    var patching by remember { mutableStateOf(false) }
+    var lastBody by remember { mutableStateOf("") }
+    var lastPreset by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val fire = LocalSound.current
+    val pal = LocalPal.current
     val link by Wireless.state.collectAsState()
-    val portSrc = remember { MutableInteractionSource() }
-    val portHeld by portSrc.collectIsPressedAsState()
-    LaunchedEffect(portHeld) { if (portHeld) fire(SoundKind.CLICK) }
+    val root by Root.status.collectAsState()
+    val portSrc = rememberFieldSound()
 
     // read inline, not remembered, so a preset dropped into the folder shows up
     // on the next redraw
     val presets = presetDir(ctx).listFiles()?.filter { it.isFile && it.name.endsWith(".js") }
         ?.sortedBy { it.name.lowercase() } ?: emptyList()
 
+    fun rootWhy(): String = when (Root.status.value) {
+        Root.St.DENIED -> "root was denied; allow this app in your root manager, then try again"
+        Root.St.ABSENT -> "no root found; live attach needs root. patch a game works without root"
+        else -> "root is not ready; try again"
+    }
+
+    fun grant() {
+        if (arming) return
+        arming = true
+        failed = false
+        status = "asking the root manager"
+        scope.launch {
+            try {
+                val ok = withContext(Dispatchers.IO) { runCatching { Root.probe(true) }.getOrDefault(false) }
+                if (ok) {
+                    failed = false
+                    status = "root ready, tap arm to start the helper"
+                    fire(SoundKind.OK)
+                } else {
+                    failed = true
+                    status = rootWhy()
+                    fire(SoundKind.BAD)
+                }
+            } finally {
+                arming = false
+            }
+        }
+    }
+
     suspend fun up() {
         arming = true
+        failed = false
         try {
-            if (!Wireless.live()) {
-                status = "connecting"
-                Wireless.arm(ctx)
-                if (!Wireless.live()) {
+            if (Root.status.value != Root.St.READY) {
+                status = "asking the root manager, accept the prompt on screen"
+                val ok = withContext(Dispatchers.IO) { runCatching { Root.probe(true) }.getOrDefault(false) }
+                if (!ok) {
                     failed = true
-                    status = Wireless.state.value.note
+                    status = rootWhy()
                     fire(SoundKind.BAD)
                     return
                 }
             }
-            val (s, i) = Runtime.installed()
-            if (!s) {
-                status = Runtime.pushAsset(ctx, "frida-server", Runtime.SERVER)
-                failed = !status.contains("pushed")
-                if (failed) {
-                    fire(SoundKind.BAD)
-                    return
-                }
-            }
-            if (!i) {
-                status = Runtime.pushAsset(ctx, "frida-inject", Runtime.INJECT)
-                failed = !status.contains("pushed")
-                if (failed) {
-                    status = "$status - the build has no frida-inject"
-                    fire(SoundKind.BAD)
-                    return
-                }
-            }
-            if (Runtime.serverPid().isBlank()) {
-                status = Runtime.start(port.toIntOrNull() ?: Runtime.port)
-                failed = !status.startsWith("server pid")
-                if (failed) {
-                    fire(SoundKind.BAD)
-                    return
-                }
-            } else {
-                // already up: keep the port the listener is actually on
+            val typed = port.toIntOrNull() ?: Runtime.port
+            status = "starting the helper"
+            val res = Runtime.ensure(ctx, typed)
+            if (res.startsWith("server")) {
+                // show the port the listener is actually on
                 port = Runtime.port.toString()
+                failed = false
+                status = "ready, pick a game"
+                fire(SoundKind.OK)
+            } else {
+                failed = true
+                status = res
+                fire(SoundKind.BAD)
             }
-            failed = false
-            status = "ready, pick a game"
-            fire(SoundKind.OK)
         } finally {
             arming = false
         }
     }
 
     suspend fun open(t: Target) {
-        if (!Wireless.live()) {
-            failed = true
-            status = "not connected"
-            fire(SoundKind.BAD)
-            return
-        }
-        status = "launching ${t.label}"
-        val launched = Runtime.launch(t.pkg)
-        if (!launched.contains("Events injected") && !launched.contains(":Monkey")) {
-            Log.d("launch said: ${launched.take(160)}")
-        }
-        var pid = ""
-        var n = 0
-        while (n < 40 && pid.isBlank()) {
-            delay(500)
-            pid = Runtime.pidOf(t.pkg)
-            n++
-        }
-        if (pid.isBlank()) {
-            failed = true
-            status = "the game never showed up"
-            fire(SoundKind.BAD)
-            return
-        }
+        if (launching != null) return
+        launching = t.pkg
         failed = false
-        status = "pid $pid, pick a script below"
-        fire(SoundKind.OK)
+        runningPkg = null
+        try {
+            val why = withContext(Dispatchers.IO) { Runtime.prepare(ctx) }
+            if (why != null) {
+                failed = true
+                status = why
+                fire(SoundKind.BAD)
+                return
+            }
+            status = "launching ${t.label}"
+            val launched = Runtime.launch(t.pkg)
+            if (!launched.contains("Events injected") && !launched.contains(":Monkey")) {
+                Log.d("launch said: ${launched.take(160)}")
+            }
+            var pid = ""
+            var n = 0
+            while (n < 40 && pid.isBlank()) {
+                delay(500)
+                pid = Runtime.pidOf(t.pkg)
+                n++
+            }
+            if (pid.isBlank()) {
+                failed = true
+                status = "the game never showed up"
+                fire(SoundKind.BAD)
+                return
+            }
+            runningPkg = t.pkg
+            failed = false
+            status = "pid $pid, tap a script to send it"
+            fire(SoundKind.OK)
+        } finally {
+            launching = null
+        }
     }
 
     suspend fun send(body: String) {
+        if (sending) return
+        sending = true
+        try {
+            val t = picked
+            if (t == null) {
+                failed = true
+                status = "pick a game first"
+                fire(SoundKind.BAD)
+                return
+            }
+            val why = withContext(Dispatchers.IO) { Runtime.prepare(ctx) }
+            if (why != null) {
+                failed = true
+                status = why
+                fire(SoundKind.BAD)
+                return
+            }
+            val pid = Runtime.pidOf(t.pkg)
+            if (pid.isBlank()) {
+                runningPkg = null
+                failed = true
+                status = "the game is not running, tap it above to launch it"
+                fire(SoundKind.BAD)
+                return
+            }
+            runningPkg = t.pkg
+            status = "pushing the script"
+            val prepared = withContext(Dispatchers.IO) {
+                runCatching {
+                    val base = guardFor(ctx, t.pkg, t.apk, body, Prefs.delay(ctx), Prefs.stealth(ctx), false)
+                    withJavaBridge(ctx, base)
+                }
+            }
+            val guarded = prepared.getOrElse {
+                failed = true
+                status = "could not prepare the script: ${it.message ?: it.javaClass.simpleName}"
+                fire(SoundKind.BAD)
+                return
+            }
+            val armed = Runtime.ensure(ctx, Runtime.port)
+            if (!armed.startsWith("server")) {
+                failed = true
+                status = armed
+                fire(SoundKind.BAD)
+                return
+            }
+            if (port.toIntOrNull() != Runtime.port) port = Runtime.port.toString()
+            status = "attaching to ${t.label}"
+            val res = Runtime.attach(pid, guarded)
+            failed = !res.startsWith("attached")
+            status = res
+            fire(if (failed) SoundKind.BAD else SoundKind.OK)
+        } finally {
+            sending = false
+        }
+    }
+
+    // No-root path: put the guard and the last tapped script into a copy of
+    // the picked apk and open the system installer.
+    suspend fun patchCopy() {
+        if (patching) return
         val t = picked
         if (t == null) {
             failed = true
@@ -173,151 +244,232 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
             fire(SoundKind.BAD)
             return
         }
-        if (!Wireless.live()) {
+        if (lastBody.isBlank()) {
             failed = true
-            status = "not connected"
+            status = "tap a script first, then build patched copy"
             fire(SoundKind.BAD)
             return
         }
-        val pid = Runtime.pidOf(t.pkg)
-        if (pid.isBlank()) {
+        if (Installer.needsPermission(ctx)) {
+            Installer.openPermissionSettings(ctx)
             failed = true
-            status = "the game is not running, open it first"
+            status = "allow installs from this app in settings, then tap build patched copy again"
             fire(SoundKind.BAD)
             return
         }
-        status = "pushing the script"
-        val res = Runtime.attach(pid, armed(ctx, t.pkg, body))
-        failed = !res.startsWith("attached")
-        status = res
-        fire(if (failed) SoundKind.BAD else SoundKind.OK)
+        patching = true
+        failed = false
+        status = "patch: preparing ${t.label}"
+        try {
+            var doneNote = ""
+            pipeline(ctx, Options(t, lastBody, Prefs.stealth(ctx), Prefs.delay(ctx), true)).collect { p ->
+                if (p.note.isNotBlank()) status = "patch: ${p.note}"
+                if (p.stage == Stage.DONE) doneNote = p.note
+            }
+            val ok = doneNote.startsWith("done")
+            failed = !ok
+            status = "patch: ${doneNote.ifBlank { "finished" }}"
+            fire(if (ok) SoundKind.OK else SoundKind.BAD)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            failed = true
+            status = "patch: ${e.message ?: e.javaClass.simpleName}"
+            fire(SoundKind.BAD)
+        } finally {
+            patching = false
+        }
     }
 
     Column(
         Modifier
             .fillMaxSize()
-            .background(LBg)
             .verticalScroll(rememberScrollState())
-            .padding(14.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier
                     .clip(RoundedCornerShape(9.dp))
-                    .background(LCard)
+                    .background(pal.panel)
+                    .border(1.dp, pal.line, RoundedCornerShape(9.dp))
                     .padding(horizontal = 10.dp, vertical = 6.dp)
-                    .tap(SoundKind.CLOSE) {
-                        scope.launch {
-                            runCatching { Runtime.detach() }
-                            runCatching { Runtime.stop() }
-                        }
-                        onBack()
-                    }
-            ) { Text("back", color = LMuted, fontSize = 11.sp) }
+                    .tap(SoundKind.CLOSE) { onBack() }
+            ) { Text("back", color = pal.muted, fontSize = 11.sp) }
             Spacer(Modifier.width(10.dp))
-            Text("live", color = LInk, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text("live", color = pal.ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.weight(1f))
-            Box(Modifier.size(7.dp).clip(CircleShape).background(if (link.connected) LGold else LBad))
+            val upNow = root == Root.St.READY || link.connected
+            PulseDot(upNow, pal.gold, if (root == Root.St.DENIED) pal.bad else pal.muted)
             Spacer(Modifier.width(6.dp))
-            Text(if (link.connected) "linked" else "off", color = if (link.connected) LGold else LBad, fontSize = 10.sp)
+            Text(
+                when {
+                    root == Root.St.READY -> "root ready"
+                    link.connected -> "linked"
+                    root == Root.St.DENIED -> "root denied"
+                    root == Root.St.ABSENT -> "no root"
+                    else -> "checking"
+                },
+                color = if (upNow) pal.gold else pal.muted,
+                fontSize = 10.sp
+            )
         }
 
         Spacer(Modifier.height(12.dp))
+        RootBanner(root) { grant() }
+        Spacer(Modifier.height(12.dp))
+
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = port,
-                onValueChange = { v -> port = v.filter { c -> c.isDigit() }.take(5) },
-                label = { Text("port", color = LMuted, fontSize = 11.sp) },
+                onValueChange = { v -> port = v.filter { c -> c in '0'..'9' }.take(5) },
+                label = { Text("helper port", color = pal.muted, fontSize = 11.sp) },
                 singleLine = true,
                 interactionSource = portSrc,
                 modifier = Modifier.weight(1f),
-                textStyle = TextStyle(color = LInk, fontSize = 13.sp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = LGold,
-                    unfocusedBorderColor = LCard,
-                    cursorColor = LGold
-                )
+                textStyle = TextStyle(color = pal.ink, fontSize = 13.sp),
+                colors = fieldColors(pal)
             )
             Spacer(Modifier.width(8.dp))
             Box(
                 Modifier
                     .clip(RoundedCornerShape(10.dp))
-                    .background(LCard)
-                    .border(1.dp, LGold, RoundedCornerShape(10.dp))
+                    .background(pal.panel)
+                    .border(1.dp, pal.gold, RoundedCornerShape(10.dp))
                     .padding(horizontal = 14.dp, vertical = 15.dp)
                     .tap(SoundKind.OK) { if (!arming) scope.launch { up() } }
-            ) { Text(if (arming) "arming" else "arm", color = LGold, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+            ) { Text(if (arming) "arming" else "arm", color = pal.gold, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
         }
 
         Spacer(Modifier.height(10.dp))
-        Text(status, color = if (failed) LBad else LInk, fontSize = 11.sp)
+        val edge by animateColorAsState(if (failed) pal.bad else pal.line, tween(200), label = "statusedge")
+        val ink by animateColorAsState(if (failed) pal.bad else pal.ink, tween(200), label = "statusink")
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(11.dp))
+                .background(pal.panel)
+                .border(1.dp, edge, RoundedCornerShape(11.dp))
+                .padding(11.dp)
+        ) { Text(status, color = ink, fontSize = 11.sp) }
 
         Spacer(Modifier.height(16.dp))
-        Text("game", color = LMuted, fontSize = 11.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("game", color = pal.muted, fontSize = 11.sp)
+            Spacer(Modifier.width(8.dp))
+            Text("tap one to launch it", color = pal.muted, fontSize = 10.sp)
+        }
         Spacer(Modifier.height(6.dp))
-        if (apps.isNullOrEmpty()) {
-            Text("no game found", color = LMuted, fontSize = 11.sp)
+        if (apps == null) {
+            Empty("scanning games...", pulse = true)
+        } else if (apps.isEmpty()) {
+            Text(
+                if (error.isNotBlank()) "could not scan games: $error" else "no game found",
+                color = pal.muted,
+                fontSize = 11.sp
+            )
         } else {
-            apps.forEach { t ->
-                val on = t.pkg == picked?.pkg
-                // one tap handler: select, then launch, so the two do not race
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(if (on) LCard else Color.Transparent)
-                        .border(1.dp, if (on) LGold else LCard, RoundedCornerShape(11.dp))
-                        .padding(10.dp)
-                        .tap(SoundKind.OPEN) {
-                            picked = t
-                            scope.launch { open(t) }
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                apps.forEach { t ->
+                    val selected = t.pkg == picked?.pkg
+                    val live = t.pkg == runningPkg
+                    val starting = t.pkg == launching
+                    Pill(
+                        t.label + if (live) " - running" else if (starting) " - launching" else "",
+                        selected,
+                        onClick = {
+                            if (launching == null) {
+                                picked = t
+                                lastBody = ""
+                                lastPreset = ""
+                                scope.launch { open(t) }
+                            }
                         },
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        t.label,
-                        color = LInk,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.widthIn(max = 240.dp),
+                        sound = SoundKind.OPEN
                     )
-                    Text(if (on) "running" else "launch", color = LGold, fontSize = 10.sp)
                 }
-                Spacer(Modifier.height(7.dp))
             }
         }
 
         Spacer(Modifier.height(16.dp))
-        Text("script", color = LMuted, fontSize = 11.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("script", color = pal.muted, fontSize = 11.sp)
+            Spacer(Modifier.width(8.dp))
+            Text("tap one to send it to the running game", color = pal.muted, fontSize = 10.sp)
+        }
         Spacer(Modifier.height(6.dp))
         if (presets.isEmpty()) {
-            Text("no presets in the folder", color = LMuted, fontSize = 11.sp)
+            Text("no presets in the folder", color = pal.muted, fontSize = 11.sp)
         } else {
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 presets.forEach { f ->
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(LCard)
-                            .border(1.dp, LCard, RoundedCornerShape(9.dp))
-                            .padding(horizontal = 11.dp, vertical = 7.dp)
-                            .tap(SoundKind.CLICK) {
+                    val on = f.name == lastPreset
+                    Pill(
+                        f.name,
+                        on,
+                        onClick = {
+                            if (arming) {
+                                status = "wait for arm to finish"
+                                failed = false
+                            } else if (launching != null) {
+                                status = "wait for the launch"
+                                failed = false
+                            } else if (!sending) {
                                 val body = runCatching { f.readText() }.getOrDefault("")
                                 if (body.isBlank()) {
                                     failed = true
                                     status = f.name + " is empty"
                                     fire(SoundKind.BAD)
                                 } else {
+                                    lastBody = body
+                                    lastPreset = f.name
                                     scope.launch { send(body) }
                                 }
                             }
-                    ) { Text(f.name, color = LInk, fontSize = 11.sp) }
+                        },
+                        modifier = Modifier.widthIn(max = 240.dp)
+                    )
                 }
             }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Box(
+            Modifier
+                .clip(RoundedCornerShape(9.dp))
+                .background(pal.panel)
+                .border(1.dp, pal.line, RoundedCornerShape(9.dp))
+                .padding(horizontal = 11.dp, vertical = 8.dp)
+                .tap(SoundKind.CLICK) {
+                    if (arming) {
+                        status = "wait for arm to finish"
+                        failed = false
+                    } else if (launching != null) {
+                        status = "wait for the launch"
+                        failed = false
+                    } else if (sending) {
+                        status = "wait for the script to finish"
+                        failed = false
+                    } else if (!patching) {
+                        scope.launch { patchCopy() }
+                    }
+                }
+        ) {
+            Text(
+                if (patching) "building patched copy..."
+                else "build patched copy (no root)" + if (lastPreset.isNotBlank()) " ($lastPreset)" else "",
+                color = if (patching) pal.muted else pal.ink,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
         }
 
         Spacer(Modifier.height(16.dp))
@@ -325,33 +477,44 @@ fun Stock(ctx: Context, apps: List<Target>?, onBack: () -> Unit) {
             Box(
                 Modifier
                     .clip(RoundedCornerShape(9.dp))
-                    .background(LCard)
-                    .border(1.dp, LCard, RoundedCornerShape(9.dp))
-                    .padding(horizontal = 11.dp, vertical = 7.dp)
-                    .tap(SoundKind.BAD) {
-                        scope.launch {
-                            status = runCatching { Runtime.detach() }.getOrElse { "nothing attached" }
-                            failed = false
-                            fire(SoundKind.CLOSE)
-                        }
-                    }
-            ) { Text("stop script", color = LBad, fontSize = 11.sp) }
-            Spacer(Modifier.width(8.dp))
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(LCard)
-                    .border(1.dp, LCard, RoundedCornerShape(9.dp))
+                    .background(pal.panel)
+                    .border(1.dp, pal.bad, RoundedCornerShape(9.dp))
                     .padding(horizontal = 11.dp, vertical = 7.dp)
                     .tap(SoundKind.CLOSE) {
                         scope.launch {
                             runCatching { Runtime.detach() }
-                            status = runCatching { Runtime.stop() }.getOrElse { "helper already down" }
+                            lastPreset = ""
+                            lastBody = ""
+                            status = "script stopped"
                             failed = false
                         }
                     }
-            ) { Text("stop helper", color = LMuted, fontSize = 11.sp) }
+            ) { Text("stop script", color = pal.bad, fontSize = 11.sp) }
+            Spacer(Modifier.width(8.dp))
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(pal.panel)
+                    .border(1.dp, pal.line, RoundedCornerShape(9.dp))
+                    .padding(horizontal = 11.dp, vertical = 7.dp)
+                    .tap(SoundKind.CLOSE) {
+                        scope.launch {
+                            runCatching { Runtime.detach() }
+                            val res = runCatching { Runtime.stop() }.getOrElse { it.message ?: "could not stop the helper" }
+                            status = res
+                            failed = res != "helper stopped" && res != "the helper is not running"
+                            fire(if (failed) SoundKind.BAD else SoundKind.CLOSE)
+                        }
+                    }
+            ) { Text("stop helper", color = pal.muted, fontSize = 11.sp) }
         }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "live attach leaves the game untouched. it needs root; accept the prompt on screen. " +
+                "without root, build patched copy below makes a signed copy with the script inside and opens the installer.",
+            color = pal.muted,
+            fontSize = 10.sp
+        )
         Spacer(Modifier.height(20.dp))
     }
 }

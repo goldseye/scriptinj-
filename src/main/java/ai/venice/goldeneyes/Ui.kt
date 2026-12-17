@@ -1,22 +1,40 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package ai.venice.goldeneyes
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -36,29 +54,36 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.graphics.drawable.toBitmap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import java.io.File
+import java.security.MessageDigest
 
-private enum class Pg { HOME, PICK, SCRIPTS, DEF, LOG, WORK, LIVE }
+private enum class Pg { HOME, PICK, SCRIPTS, DEF, LOG, WORK, LIVE, INJECT }
 
 // Sounds.rememberTap is a plain function, not an extension, so this makes it
 // chainable. Every control in the app goes through it.
@@ -66,20 +91,134 @@ private enum class Pg { HOME, PICK, SCRIPTS, DEF, LOG, WORK, LIVE }
 fun Modifier.tap(kind: SoundKind = SoundKind.CLICK, onClick: () -> Unit): Modifier =
     then(rememberTap(kind, onClick))
 
+/** Gives a text field a soft click when it takes focus. */
+@Composable
+fun rememberFieldSound(): MutableInteractionSource {
+    val src = remember { MutableInteractionSource() }
+    val focused by src.collectIsFocusedAsState()
+    val fire = LocalSound.current
+    LaunchedEffect(focused) { if (focused) fire(SoundKind.CLICK) }
+    return src
+}
+
+@Composable
+fun fieldColors(pal: Pal) = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = pal.ink,
+    unfocusedTextColor = pal.ink,
+    focusedLabelColor = pal.muted,
+    unfocusedLabelColor = pal.muted,
+    focusedBorderColor = pal.gold,
+    unfocusedBorderColor = pal.line,
+    disabledTextColor = pal.muted,
+    disabledBorderColor = pal.line,
+    disabledLabelColor = pal.muted,
+    cursorColor = pal.gold
+)
+
 fun presetDir(ctx: Context): File = File(ctx.filesDir, "presets").apply { mkdirs() }
 
-// First run puts the shipped presets on disk, so the editor and the default
-// picker have something to work with.
-fun seedPresets(ctx: Context) {
-    val dir = presetDir(ctx)
-    val names = runCatching { ctx.assets.list("presets")?.toList() }.getOrNull() ?: return
-    for (n in names) {
-        val f = File(dir, n)
-        if (f.exists() && f.length() > 0L) continue
-        runCatching {
-            ctx.assets.open("presets/$n").use { i -> f.outputStream().use { o -> i.copyTo(o) } }
+// Copies a picked .js file into the presets folder. The name is cleaned up and
+// made unique so an import never overwrites an existing script.
+private fun importScript(ctx: Context, uri: Uri): Pair<String?, String?> {
+    var picked = "imported.js"
+    runCatching {
+        ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (i >= 0) c.getString(i)?.takeIf { it.isNotBlank() }?.let { picked = it }
+            }
         }
     }
+    val raw = picked.substringAfterLast('/').substringAfterLast('\\')
+    val safe = raw.replace(Regex("[^A-Za-z0-9._-]"), "_").trim('.', '_')
+    val stem = (if (safe.endsWith(".js", ignoreCase = true)) safe.dropLast(3) else safe)
+        .trim('.', '_').ifBlank { "imported" }.take(60)
+    var tooBig = false
+    val bytes = runCatching {
+        ctx.contentResolver.openInputStream(uri)?.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > 1_000_000) {
+                    tooBig = true
+                    return@use null
+                }
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        }
+    }.getOrNull()
+    if (tooBig) return null to "the picked file is larger than 1 MB"
+    if (bytes == null) return null to "could not read the picked file"
+    if (bytes.isEmpty()) return null to "the picked file is empty"
+    val dir = presetDir(ctx)
+    var name = "$stem.js"
+    var n = 1
+    while (File(dir, name).exists()) {
+        name = "$stem-$n.js"
+        n++
+    }
+    val saved = runCatching { File(dir, name).writeBytes(bytes) }
+    if (saved.isFailure) {
+        return null to "could not save the imported script: ${saved.exceptionOrNull()?.message ?: "unknown error"}"
+    }
+    return name to null
+}
+
+private fun sha256(bytes: ByteArray): String =
+    MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+private fun shippedNames(ctx: Context): List<String> =
+    runCatching { ctx.assets.list("presets")?.toList() }.getOrNull() ?: emptyList()
+
+// Copies shipped presets that are missing. A shipped preset that the user did
+// not edit is updated when the app ships a newer copy. Edited scripts stay.
+fun seedPresets(ctx: Context) {
+    val dir = presetDir(ctx)
+    val names = shippedNames(ctx)
+    if (names.isEmpty()) return
+    val sp = ctx.getSharedPreferences("ge_presets", Context.MODE_PRIVATE)
+    for (n in names) {
+        val asset = runCatching { ctx.assets.open("presets/$n").use { it.readBytes() } }.getOrNull() ?: continue
+        val assetHash = sha256(asset)
+        val f = File(dir, n)
+        val localHash = if (f.exists() && f.length() > 0L) runCatching { sha256(f.readBytes()) }.getOrNull() else null
+        val shipped = sp.getString(n, null)
+        val tracked = shipped != null && shipped != "user"
+        val missing = localHash == null
+        val newer = tracked && localHash == shipped && localHash != assetHash
+        if (missing || newer) {
+            val ok = runCatching { f.writeBytes(asset) }.isSuccess
+            if (ok) sp.edit().putString(n, assetHash).apply()
+        } else if (shipped == null) {
+            sp.edit().putString(n, if (localHash == assetHash) assetHash else "user").apply()
+        } else if (tracked && localHash != shipped) {
+            sp.edit().putString(n, "user").apply()
+        }
+    }
+    if (!Prefs.seeded(ctx)) Prefs.setSeeded(ctx)
+}
+
+// Puts the shipped copies back. It overwrites edits to shipped scripts and
+// leaves scripts with other names alone.
+fun restorePresets(ctx: Context): Int {
+    val dir = presetDir(ctx)
+    val names = shippedNames(ctx)
+    val sp = ctx.getSharedPreferences("ge_presets", Context.MODE_PRIVATE)
+    var count = 0
+    for (n in names) {
+        val asset = runCatching { ctx.assets.open("presets/$n").use { it.readBytes() } }.getOrNull() ?: continue
+        val ok = runCatching { File(dir, n).writeBytes(asset) }.isSuccess
+        if (ok) {
+            sp.edit().putString(n, sha256(asset)).apply()
+            count++
+        }
+    }
+    return count
 }
 
 @Composable
@@ -88,21 +227,35 @@ fun App(ctx: Context) {
     var sound by remember { mutableStateOf(Prefs.sound(ctx)) }
     var stealth by remember { mutableStateOf(Prefs.stealth(ctx)) }
     var armDelay by remember { mutableStateOf(Prefs.delay(ctx)) }
+    var accent by remember { mutableStateOf(Prefs.accent(ctx)) }
+    var textSize by remember { mutableStateOf(Prefs.textSize(ctx)) }
+    var installAfter by remember { mutableStateOf(Prefs.installAfterBuild(ctx)) }
     var scr by remember { mutableStateOf(Pg.HOME) }
     var mode by remember { mutableStateOf(1) }
     var settings by remember { mutableStateOf(false) }
     var help by remember { mutableStateOf(false) }
     var apps by remember { mutableStateOf<List<Target>?>(null) }
+    var scanError by remember { mutableStateOf("") }
+    var scanJob by remember { mutableStateOf<Job?>(null) }
+    var presetsRev by remember { mutableStateOf(0) }
     var busy by remember { mutableStateOf(false) }
+    var resultOk by remember { mutableStateOf(true) }
+    var patchJob by remember { mutableStateOf<Job?>(null) }
+    var teardown by remember { mutableStateOf<Job?>(null) }
     var note by remember { mutableStateOf("") }
     var armNote by remember { mutableStateOf("") }
+    var linkBusy by remember { mutableStateOf("") }
     var prog by remember { mutableStateOf<Progress?>(null) }
     var toastOn by remember { mutableStateOf(false) }
     var toastText by remember { mutableStateOf("") }
     var toastGood by remember { mutableStateOf(true) }
     var toastSeq by remember { mutableStateOf(0) }
     var defaultName by remember { mutableStateOf(Prefs.defaultScript(ctx)) }
+    var pickScripts by remember { mutableStateOf(listOf(defaultName)) }
+    var injectSeed by remember { mutableStateOf<String?>(null) }
+    var pickInstall by remember { mutableStateOf(true) }
     val link by Wireless.state.collectAsState()
+    val root by Root.status.collectAsState()
     val logs by Log.lines.collectAsState()
     val scope = rememberCoroutineScope()
     // Pairing has to outlive the sheet, and a remembered scope dies with the
@@ -143,21 +296,32 @@ fun App(ctx: Context) {
     // the launch would cancel the coroutine and leave the picker stuck on the
     // loading line for good. Fall back to an empty list so the screen resolves.
     fun load() {
-        scope.launch {
+        scanJob?.cancel()
+        scanJob = scope.launch {
+            scanError = ""
+            var why = ""
             val list = withContext(Dispatchers.IO) {
                 runCatching { listApps(ctx) }.getOrElse {
-                    Log.d("app scan failed: ${it.message}")
+                    why = it.message ?: it.javaClass.simpleName
+                    Log.d("app scan failed: $why")
                     emptyList()
                 }
             }
+            scanError = why
             apps = list
         }
     }
 
     LaunchedEffect(Unit) { load() }
+    // Ask the root manager once at start. A granted app answers with no prompt;
+    // a headset without root answers at once and patch mode stays in use.
+    LaunchedEffect(Unit) { runCatching { Root.probe(true) } }
+    LaunchedEffect(sound) {
+        if (sound) withContext(Dispatchers.IO) { runCatching { Sounds.warm() } }
+    }
     // the list goes stale while the user installs or uninstalls something
     LaunchedEffect(scr) {
-        if (scr == Pg.PICK) {
+        if (scr == Pg.PICK || scr == Pg.INJECT || scr == Pg.LIVE) {
             apps = null
             load()
         }
@@ -178,39 +342,72 @@ fun App(ctx: Context) {
     val sheetOpen = settings || help
 
     fun leaveLive() {
+        val job = scope.launch {
+            try {
+                teardown?.join()
+            } catch (_: CancellationException) {}
+            try {
+                // Stop the injector and helper before closing the link, because
+                // shell commands cannot reach the device after the link is gone.
+                runCatching { Runtime.detach() }
+                runCatching { Runtime.stop() }
+                runCatching { Wireless.close() }
+                runCatching { LiveService.stop(ctx) }
+                Log.clear()
+            } finally {
+                if (teardown === coroutineContext[Job]) teardown = null
+            }
+        }
+        teardown = job
+    }
+
+    fun openLive() {
         scope.launch {
-            runCatching { Wireless.close() }
-            LiveService.stop(ctx)
-            runCatching { Runtime.stop() }
-            Log.clear()
+            teardown?.join()
+            val started = runCatching { LiveService.start(ctx) }
+            if (started.isFailure) say("could not start the live service", false)
+            if (Build.VERSION.SDK_INT >= 33) notifPerm.launch("android.permission.POST_NOTIFICATIONS")
+            note = ""
+            scr = Pg.LIVE
         }
     }
 
     BackHandler(enabled = sheetOpen) {
+        fire(SoundKind.CLOSE)
         if (help) help = false else settings = false
     }
     BackHandler(enabled = !sheetOpen && scr != Pg.HOME) {
+        fire(SoundKind.CLOSE)
         if (scr == Pg.LIVE) leaveLive()
+        if (scr == Pg.WORK) {
+            patchJob?.cancel()
+            patchJob = null
+            busy = false
+        }
+        if (scr == Pg.INJECT) injectSeed = null
         scr = Pg.HOME
         prog = null
         note = ""
     }
 
-    GeTheme(dark) {
+    GeTheme(dark, accent, textSize) {
         CompositionLocalProvider(LocalSound provides ::fire) {
             val pal = LocalPal.current
             Box(Modifier.fillMaxSize().background(pal.bg)) {
                 Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp)) {
                     TopBar(
                         connected = link.connected,
+                        root = root,
                         note = link.note,
+                        onHelp = { help = true },
                         onSettings = {
                             armNote = ""
                             settings = true
                         },
                         onLink = {
                             if (link.connected) {
-                                scope.launch { Wireless.close() }
+                                if (scr == Pg.LIVE) scr = Pg.HOME
+                                leaveLive()
                             } else {
                                 armNote = ""
                                 settings = true
@@ -220,40 +417,57 @@ fun App(ctx: Context) {
                     Spacer(Modifier.height(14.dp))
 
                     Box(Modifier.weight(1f).fillMaxWidth()) {
-                        key(scr) {
-                            Rise {
-                                when (scr) {
+                        AnimatedContent(
+                            targetState = scr,
+                            transitionSpec = {
+                                val dir = if (targetState == Pg.HOME) -1 else 1
+                                (fadeIn(tween(220)) + slideInHorizontally(tween(300)) { it / 12 * dir } + scaleIn(tween(260), initialScale = 0.985f)) togetherWith
+                                    (fadeOut(tween(130)) + slideOutHorizontally(tween(200)) { -it / 18 * dir })
+                            },
+                            label = "screen",
+                            modifier = Modifier.fillMaxSize()
+                        ) { page ->
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .pointerInput(page, scr) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                if (page != scr) event.changes.forEach { it.consume() }
+                                            }
+                                        }
+                                    }
+                            ) {
+                                when (page) {
                                     Pg.HOME -> Home(
                                         connected = link.connected,
+                                        root = root,
                                         defaultName = defaultName,
                                         onTile = { which ->
                                             when (which) {
-                                                1 -> { mode = 1; scr = Pg.PICK }
-                                                2 -> {
-                                                    if (!link.connected) {
-                                                        armNote = ""
-                                                        settings = true
-                                                    } else {
-                                                        LiveService.start(ctx)
-                                                        if (Build.VERSION.SDK_INT >= 33) {
-                                                            notifPerm.launch("android.permission.POST_NOTIFICATIONS")
-                                                        }
-                                                        note = ""
-                                                        scr = Pg.LIVE
-                                                    }
-                                                }
+                                                1 -> { mode = 1; pickScripts = listOf(defaultName); pickInstall = installAfter; scr = Pg.PICK }
+                                                2 -> openLive()
                                                 3 -> scr = Pg.SCRIPTS
                                                 4 -> {
-                                                    if (!link.connected) {
-                                                        armNote = ""
-                                                        settings = true
-                                                    } else {
+                                                    if (root == Root.St.READY || link.connected) {
                                                         mode = 2
+                                                        pickScripts = listOf(defaultName)
+                                                        pickInstall = true
                                                         scr = Pg.PICK
+                                                    } else {
+                                                        say("live attach needs root, opening live", false)
+                                                        openLive()
                                                     }
                                                 }
                                                 5 -> scr = Pg.DEF
-                                                else -> scr = Pg.LOG
+                                                6 -> scr = Pg.LOG
+                                                else -> {
+                                                    // Inject opens without a link because its patched-copy
+                                                    // path needs neither wireless nor root.
+                                                    injectSeed = null
+                                                    scr = Pg.INJECT
+                                                }
                                             }
                                         },
                                         onHelp = { help = true }
@@ -261,35 +475,130 @@ fun App(ctx: Context) {
 
                                     Pg.PICK -> Picker(
                                         apps = apps,
+                                        error = scanError,
                                         title = if (mode == 1) "patch which game?" else "spawn into which game?",
+                                        scripts = pickScripts,
+                                        onScripts = { pickScripts = it },
+                                        install = pickInstall,
+                                        showInstall = mode == 1,
+                                        onInstall = { pickInstall = it },
                                         onBack = { scr = Pg.HOME },
                                         onRefresh = { apps = null; load() },
                                         onPick = { t ->
+                                            patchJob?.cancel()
                                             note = ""
                                             prog = null
+                                            resultOk = true
+                                            busy = true
                                             scr = Pg.WORK
-                                            scope.launch {
+                                            patchJob = scope.launch {
+                                                val self = coroutineContext[Job]
                                                 busy = true
-                                                val script = runCatching {
-                                                    File(presetDir(ctx), defaultName).readText()
-                                                }.getOrDefault("")
-                                                if (mode == 1) {
-                                                    runCatching {
-                                                        pipeline(ctx, Options(t, script, false, stealth > 0, armDelay))
-                                                            .collect { p -> prog = p; if (p.note.isNotBlank()) note = p.note }
-                                                    }.onFailure { note = it.message ?: "failed" }
-                                                } else {
-                                                    note = spawnAndHide(ctx, t, script)
+                                                try {
+                                                    if (pickScripts.isEmpty()) {
+                                                        note = "pick at least one script"
+                                                        resultOk = false
+                                                        return@launch
+                                                    }
+                                                    val parts = ArrayList<String>()
+                                                    for (n in pickScripts) {
+                                                        val scriptFile = File(presetDir(ctx), n)
+                                                        if (!scriptFile.isFile) {
+                                                            note = "the picked script $n is missing, pick one again"
+                                                            resultOk = false
+                                                            return@launch
+                                                        }
+                                                        val body = runCatching { scriptFile.readText() }.getOrElse {
+                                                            note = "could not read $n: ${it.message}"
+                                                            resultOk = false
+                                                            return@launch
+                                                        }
+                                                        if (body.isNotBlank()) parts += "// ---- $n ----\n" + body
+                                                    }
+                                                    if (parts.isEmpty()) {
+                                                        note = "the picked scripts have no code"
+                                                        resultOk = false
+                                                        return@launch
+                                                    }
+                                                    val script = parts.joinToString("\n\n")
+                                                    if (mode == 1) {
+                                                        try {
+                                                            pipeline(ctx, Options(t, script, stealth, armDelay, pickInstall))
+                                                                .collect { p ->
+                                                                    prog = p
+                                                                    if (p.note.isNotBlank()) note = p.note
+                                                                    if (p.stage == Stage.DONE) {
+                                                                        resultOk = p.note.startsWith("done")
+                                                                    }
+                                                                }
+                                                        } catch (e: CancellationException) {
+                                                            throw e
+                                                        } catch (e: Throwable) {
+                                                            note = e.message ?: "failed"
+                                                            resultOk = false
+                                                        }
+                                                    } else {
+                                                        val res = try {
+                                                            spawnAndHide(ctx, t, script, stealth, armDelay)
+                                                        } catch (e: CancellationException) {
+                                                            throw e
+                                                        } catch (e: Throwable) {
+                                                            "spawn failed: ${e.message ?: e.javaClass.simpleName}"
+                                                        }
+                                                        note = res
+                                                        resultOk = res.startsWith("attached")
+                                                        if (!resultOk) Log.d(res)
+                                                    }
+                                                } finally {
+                                                    if (patchJob === self) {
+                                                        busy = false
+                                                        patchJob = null
+                                                    }
                                                 }
-                                                busy = false
                                             }
                                         }
                                     )
 
                                     Pg.SCRIPTS -> Scripts(
+                                        defaultName = defaultName,
+                                        sheetOpen = sheetOpen,
+                                        active = scr == Pg.SCRIPTS,
+                                        rev = presetsRev,
                                         onBack = { scr = Pg.HOME },
                                         onPaste = ::paste,
-                                        onSay = ::say
+                                        onCopy = ::copy,
+                                        onSay = ::say,
+                                        onRenamed = { old, name ->
+                                            if (defaultName == old) {
+                                                defaultName = name
+                                                Prefs.setDefaultScript(ctx, name)
+                                            }
+                                        },
+                                        onUse = { name, dest ->
+                                            when (dest) {
+                                                "patch" -> {
+                                                    mode = 1
+                                                    pickScripts = listOf(name)
+                                                    pickInstall = installAfter
+                                                    scr = Pg.PICK
+                                                }
+                                                "spawn" -> {
+                                                    if (root == Root.St.READY || link.connected) {
+                                                        mode = 2
+                                                        pickScripts = listOf(name)
+                                                        pickInstall = true
+                                                        scr = Pg.PICK
+                                                    } else {
+                                                        say("live attach needs root, opening live", false)
+                                                        openLive()
+                                                    }
+                                                }
+                                                else -> {
+                                                    injectSeed = name
+                                                    scr = Pg.INJECT
+                                                }
+                                            }
+                                        }
                                     )
 
                                     Pg.DEF -> Defaults(
@@ -305,7 +614,7 @@ fun App(ctx: Context) {
                                     Pg.LOG -> Logs(
                                         logs = logs,
                                         onBack = { scr = Pg.HOME },
-                                        onCopy = { copy(logs.joinToString("\n")) },
+                                        onCopy = { text -> copy(text) },
                                         onClear = {
                                             Log.clear()
                                             say("log cleared")
@@ -315,17 +624,30 @@ fun App(ctx: Context) {
                                     Pg.WORK -> Work(
                                         mode = mode,
                                         busy = busy,
+                                        good = resultOk,
                                         note = note,
                                         prog = prog,
                                         logs = logs,
-                                        onBack = { scr = Pg.HOME; prog = null; note = "" },
+                                        onBack = {
+                                            patchJob?.cancel()
+                                            patchJob = null
+                                            busy = false
+                                            scr = Pg.HOME
+                                            prog = null
+                                            note = ""
+                                        },
                                         onCopy = { copy(logs.joinToString("\n")) }
                                     )
 
-                                    Pg.LIVE -> Stock(ctx, apps) {
+                                    Pg.LIVE -> Stock(ctx, apps, scanError) {
                                         leaveLive()
                                         scr = Pg.HOME
                                     }
+
+                                    Pg.INJECT -> QuickInject(ctx, apps, initialScript = injectSeed, onBack = {
+                                        injectSeed = null
+                                        scr = Pg.HOME
+                                    })
                                 }
                             }
                         }
@@ -334,30 +656,86 @@ fun App(ctx: Context) {
 
                 AnimatedVisibility(
                     visible = settings,
-                    enter = slideInVertically(tween(260)) { it } + fadeIn(tween(180)),
-                    exit = slideOutVertically(tween(220)) { it } + fadeOut(tween(160)),
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(150)),
                     modifier = Modifier.fillMaxSize()
                 ) {
                     Sheet({ settings = false }) {
                         Settings(
-                            ctx = ctx,
                             dark = dark,
                             sound = sound,
                             stealth = stealth,
                             armDelay = armDelay,
                             connected = link.connected,
+                            root = root,
                             phase = link.phase,
                             note = armNote,
-                            work = work,
+                            busy = linkBusy,
                             onDark = { dark = it; Prefs.setDark(ctx, it) },
                             onSound = { sound = it; Prefs.setSound(ctx, it) },
                             onStealth = { stealth = it; Prefs.setStealth(ctx, it) },
                             onDelay = { armDelay = it; Prefs.setDelay(ctx, it) },
+                            accent = accent,
+                            textSize = textSize,
+                            installAfter = installAfter,
+                            onAccent = { accent = it; Prefs.setAccent(ctx, it) },
+                            onTextSize = { textSize = it; Prefs.setTextSize(ctx, it) },
+                            onInstallAfter = { installAfter = it; Prefs.setInstallAfterBuild(ctx, it) },
+                            onRestorePresets = {
+                                work.launch {
+                                    val n = withContext(Dispatchers.IO) { restorePresets(ctx) }
+                                    if (n > 0) {
+                                        presetsRev++
+                                        say("restored $n shipped scripts")
+                                    } else {
+                                        say("could not restore the shipped scripts", false)
+                                    }
+                                }
+                            },
                             onNote = { armNote = it },
+                            onPair = { code, pPort, dPort ->
+                                if (linkBusy.isEmpty()) {
+                                    linkBusy = "pair"
+                                    armNote = "pairing, watch the headset"
+                                    work.launch {
+                                        try {
+                                            runCatching { Wireless.close() }
+                                            runCatching { Wireless.pair(ctx, code, pPort, dPort) }
+                                                .onFailure { armNote = it.message ?: "pair failed" }
+                                            armNote = Wireless.state.value.note
+                                        } finally {
+                                            linkBusy = ""
+                                        }
+                                    }
+                                }
+                            },
+                            onConnect = { dPort ->
+                                if (linkBusy.isEmpty()) {
+                                    linkBusy = "connect"
+                                    armNote = "connecting"
+                                    work.launch {
+                                        try {
+                                            runCatching { Wireless.connect(ctx, dPort) }
+                                                .onFailure { armNote = it.message ?: "connect failed" }
+                                            armNote = Wireless.state.value.note
+                                        } finally {
+                                            linkBusy = ""
+                                        }
+                                    }
+                                }
+                            },
                             onForget = {
                                 work.launch {
                                     runCatching { Wireless.forget(ctx) }
                                     armNote = "forgotten, pair again"
+                                }
+                            },
+                            onGrantRoot = {
+                                work.launch {
+                                    armNote = "asking the root manager"
+                                    val ok = runCatching { Root.probe(true) }.getOrDefault(false)
+                                    armNote = if (ok) "root ready, live attach works without wireless" else Root.label()
+                                    say(if (ok) "root ready" else Root.label(), ok)
                                 }
                             },
                             onClose = { settings = false }
@@ -367,17 +745,17 @@ fun App(ctx: Context) {
 
                 AnimatedVisibility(
                     visible = help,
-                    enter = slideInVertically(tween(260)) { it } + fadeIn(tween(180)),
-                    exit = slideOutVertically(tween(220)) { it } + fadeOut(tween(160)),
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(150)),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    Sheet({ help = false }) { Help() }
+                    Sheet({ help = false }) { Help { help = false } }
                 }
 
                 AnimatedVisibility(
                     visible = toastOn,
-                    enter = fadeIn(tween(120)),
-                    exit = fadeOut(tween(220)),
+                    enter = slideInVertically(tween(260)) { it } + fadeIn(tween(160)) + scaleIn(tween(260), initialScale = 0.92f),
+                    exit = slideOutVertically(tween(180)) { it / 2 } + fadeOut(tween(160)) + scaleOut(tween(180), targetScale = 0.96f),
                     modifier = Modifier.align(Alignment.BottomCenter).padding(18.dp)
                 ) {
                     val p2 = LocalPal.current
@@ -388,11 +766,17 @@ fun App(ctx: Context) {
                             .border(1.dp, if (toastGood) p2.line else p2.bad, RoundedCornerShape(14.dp))
                             .padding(horizontal = 16.dp, vertical = 11.dp)
                     ) {
-                        Text(
-                            toastText,
-                            color = if (toastGood) p2.ink else Color.White,
-                            fontSize = 13.sp
-                        )
+                        AnimatedContent(
+                            targetState = toastText,
+                            transitionSpec = { fadeIn(tween(140)) togetherWith fadeOut(tween(100)) },
+                            label = "toasttext"
+                        ) { t ->
+                            Text(
+                                t,
+                                color = if (toastGood) p2.ink else Color.White,
+                                fontSize = 13.sp
+                            )
+                        }
                     }
                 }
             }
@@ -403,8 +787,75 @@ fun App(ctx: Context) {
 // ------------------------------------------------------------------ bits
 
 @Composable
+fun PulseDot(on: Boolean, onColor: Color, offColor: Color, size: Dp = 7.dp) {
+    if (!on) {
+        Box(Modifier.size(size).clip(CircleShape).background(offColor))
+    } else {
+        val pulse = rememberInfiniteTransition(label = "dot")
+        val glow = pulse.animateFloat(
+            initialValue = 0.5f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+            label = "glow"
+        )
+        Box(
+            Modifier
+                .size(size)
+                .graphicsLayer {
+                    val g = glow.value
+                    alpha = 0.5f + 0.5f * g
+                    scaleX = 0.9f + 0.2f * g
+                    scaleY = 0.9f + 0.2f * g
+                }
+                .clip(CircleShape)
+                .background(onColor)
+        )
+    }
+}
+
+@Composable
 private fun Dot(on: Boolean, good: Color, off: Color) {
-    Box(Modifier.size(7.dp).clip(CircleShape).background(if (on) good else off))
+    PulseDot(on, good, off)
+}
+
+@Composable
+private fun SearchField(value: String, hint: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
+    val pal = LocalPal.current
+    Row(
+        modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(pal.panel)
+            .border(1.dp, pal.line, RoundedCornerShape(10.dp))
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        BasicTextField(
+            value = value,
+            onValueChange = onChange,
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+            textStyle = TextStyle(color = pal.ink, fontSize = 12.sp),
+            cursorBrush = SolidColor(pal.gold),
+            decorationBox = { inner ->
+                Box {
+                    if (value.isEmpty()) Text(hint, color = pal.muted, fontSize = 12.sp)
+                    inner()
+                }
+            }
+        )
+        if (value.isNotEmpty()) {
+            Spacer(Modifier.width(6.dp))
+            Text(
+                "clear",
+                color = pal.muted,
+                fontSize = 10.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .tap(SoundKind.TOGGLE) { onChange("") }
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+            )
+        }
+    }
 }
 
 @Composable
@@ -413,30 +864,43 @@ private fun TapIcon(kind: Ic, tint: Color, onClick: () -> Unit) {
     Box(
         Modifier
             .size(38.dp)
+            .tap(SoundKind.CLICK, onClick)
             .clip(RoundedCornerShape(11.dp))
             .background(pal.panel)
             .border(1.dp, pal.line, RoundedCornerShape(11.dp))
-            .tap(SoundKind.CLICK, onClick),
+            .semantics { contentDescription = kind.name.lowercase() },
         contentAlignment = Alignment.Center
     ) { Ic(kind, tint, 17.dp) }
 }
 
 @Composable
-private fun Pill(text: String, on: Boolean, onClick: () -> Unit) {
+fun Pill(
+    text: String,
+    on: Boolean,
+    modifier: Modifier = Modifier,
+    maxLines: Int = 1,
+    sound: SoundKind = SoundKind.TOGGLE,
+    onClick: () -> Unit
+) {
     val pal = LocalPal.current
+    val bg by animateColorAsState(if (on) pal.gold else pal.panel, tween(180), label = "pillbg")
+    val edge by animateColorAsState(if (on) pal.gold else pal.line, tween(180), label = "pillline")
+    val ink by animateColorAsState(if (on) pal.bg else pal.ink, tween(180), label = "pillink")
     Box(
-        Modifier
+        modifier
+            .tap(sound, onClick)
             .clip(RoundedCornerShape(9.dp))
-            .background(if (on) pal.gold else pal.panel)
-            .border(1.dp, if (on) pal.gold else pal.line, RoundedCornerShape(9.dp))
+            .background(bg)
+            .border(1.dp, edge, RoundedCornerShape(9.dp))
             .padding(horizontal = 12.dp, vertical = 7.dp)
-            .tap(SoundKind.TOGGLE, onClick)
     ) {
         Text(
             text,
-            color = if (on) pal.bg else pal.muted,
+            color = ink,
             fontSize = 11.sp,
-            fontWeight = if (on) FontWeight.Bold else FontWeight.Normal
+            fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -447,22 +911,42 @@ private fun Head(title: String, onBack: () -> Unit, onAction: (@Composable RowSc
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Box(
             Modifier
+                .tap(SoundKind.CLOSE, onBack)
                 .clip(RoundedCornerShape(9.dp))
                 .background(pal.panel)
                 .border(1.dp, pal.line, RoundedCornerShape(9.dp))
                 .padding(horizontal = 10.dp, vertical = 6.dp)
-                .tap(SoundKind.CLOSE, onBack)
         ) { Text("back", color = pal.muted, fontSize = 11.sp) }
         Spacer(Modifier.width(10.dp))
-        Text(title, color = pal.ink, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        Text(
+            title,
+            color = pal.ink,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
         onAction?.invoke(this)
     }
 }
 
 @Composable
-private fun Empty(text: String) {
+fun Empty(text: String, pulse: Boolean = false) {
     val pal = LocalPal.current
-    Box(Modifier.fillMaxWidth().padding(vertical = 30.dp), contentAlignment = Alignment.Center) {
+    val fade = if (pulse) {
+        val t = rememberInfiniteTransition(label = "empty")
+        t.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+            label = "emptyalpha"
+        )
+    } else null
+    Box(
+        Modifier.fillMaxWidth().padding(vertical = 30.dp).graphicsLayer { alpha = fade?.value ?: 1f },
+        contentAlignment = Alignment.Center
+    ) {
         Text(text, color = pal.muted, fontSize = 12.sp)
     }
 }
@@ -470,33 +954,99 @@ private fun Empty(text: String) {
 @Composable
 private fun Note(text: String, bad: Boolean = false) {
     val pal = LocalPal.current
+    val edge by animateColorAsState(if (bad) pal.bad else pal.line, tween(200), label = "noteedge")
+    val ink by animateColorAsState(if (bad) pal.bad else pal.ink, tween(200), label = "noteink")
     Box(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(11.dp))
             .background(pal.panel)
-            .border(1.dp, if (bad) pal.bad else pal.line, RoundedCornerShape(11.dp))
+            .border(1.dp, edge, RoundedCornerShape(11.dp))
             .padding(11.dp)
     ) {
-        Text(text, color = if (bad) pal.bad else pal.ink, fontSize = 12.sp)
+        Text(text, color = ink, fontSize = 12.sp)
+    }
+}
+
+/** Shows the superuser state on the live screens. */
+@Composable
+fun RootBanner(root: Root.St, onGrant: () -> Unit) {
+    val pal = LocalPal.current
+    val ready = root == Root.St.READY
+    val denied = root == Root.St.DENIED
+    val title = when (root) {
+        Root.St.READY -> "root ready"
+        Root.St.DENIED -> "root denied"
+        Root.St.ABSENT -> "no root"
+        Root.St.UNKNOWN -> "checking root"
+    }
+    val sub = when (root) {
+        Root.St.READY -> "live attach works on stock games without wireless debugging"
+        Root.St.DENIED -> "allow this app in your root manager, then check again"
+        Root.St.ABSENT -> "live attach needs root. patch a game works without root"
+        Root.St.UNKNOWN -> "asking the root manager"
+    }
+    val edge by animateColorAsState(
+        when {
+            ready -> pal.good
+            denied -> pal.bad
+            else -> pal.line
+        },
+        tween(220),
+        label = "rootedge"
+    )
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(pal.panel)
+            .border(1.dp, edge, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        PulseDot(ready, pal.good, if (denied) pal.bad else pal.muted)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                color = if (ready) pal.good else if (denied) pal.bad else pal.ink,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(sub, color = pal.muted, fontSize = 10.sp)
+        }
+        if (root == Root.St.DENIED || root == Root.St.ABSENT) {
+            Spacer(Modifier.width(8.dp))
+            Pill("check root", false, onClick = onGrant)
+        }
     }
 }
 
 // ------------------------------------------------------------------ chrome
 
 @Composable
-private fun TopBar(connected: Boolean, note: String, onSettings: () -> Unit, onLink: () -> Unit) {
+private fun TopBar(connected: Boolean, root: Root.St, note: String, onSettings: () -> Unit, onLink: () -> Unit, onHelp: () -> Unit) {
     val pal = LocalPal.current
+    val on = root == Root.St.READY || connected
+    val statusInk by animateColorAsState(if (on) pal.good else pal.muted, tween(240), label = "linkink")
+    val statusText = when {
+        root == Root.St.READY -> "root ready"
+        connected -> "linked"
+        root == Root.St.DENIED -> "root denied - open live to retry"
+        root == Root.St.ABSENT -> "no root - patch only"
+        else -> note.ifBlank { "checking root" }
+    }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Box(
             Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(pal.panel)
-                .border(1.dp, pal.line, RoundedCornerShape(10.dp)),
+                .size(36.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(pal.gold.copy(alpha = 0.12f))
+                .border(1.dp, pal.gold.copy(alpha = 0.35f), RoundedCornerShape(11.dp)),
             contentAlignment = Alignment.Center
-        ) { Ic(Ic.GHOST, pal.gold, 18.dp) }
-        Spacer(Modifier.width(10.dp))
+        ) { Ic(Ic.GHOST, pal.gold, 19.dp) }
+        Spacer(Modifier.width(11.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 "GOLDENEYE",
@@ -505,18 +1055,21 @@ private fun TopBar(connected: Boolean, note: String, onSettings: () -> Unit, onL
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 1.8.sp
             )
+            Spacer(Modifier.height(2.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Dot(connected, pal.good, pal.muted)
-                Spacer(Modifier.width(5.dp))
+                Dot(on, pal.good, pal.muted)
+                Spacer(Modifier.width(6.dp))
                 Text(
-                    if (connected) "linked" else note.ifBlank { "not linked" },
-                    color = if (connected) pal.good else pal.muted,
+                    statusText,
+                    color = statusInk,
                     fontSize = 10.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
         }
+        TapIcon(Ic.INFO, pal.muted, onHelp)
+        Spacer(Modifier.width(7.dp))
         TapIcon(Ic.LINK, if (connected) pal.gold else pal.muted, onLink)
         Spacer(Modifier.width(7.dp))
         TapIcon(Ic.GEAR, pal.muted, onSettings)
@@ -524,34 +1077,30 @@ private fun TopBar(connected: Boolean, note: String, onSettings: () -> Unit, onL
 }
 
 @Composable
-private fun Rise(content: @Composable () -> Unit) {
-    var on by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { on = true }
-    val a by animateFloatAsState(if (on) 1f else 0f, tween(240), label = "rise")
-    Box(
-        Modifier.fillMaxSize().graphicsLayer {
-            alpha = a
-            translationY = (1f - a) * 26f
-        }
-    ) { content() }
-}
-
-@Composable
-private fun Sheet(onClose: () -> Unit, content: @Composable () -> Unit) {
+private fun AnimatedVisibilityScope.Sheet(onClose: () -> Unit, content: @Composable () -> Unit) {
     val pal = LocalPal.current
+    val fire = LocalSound.current
     val scrim = remember { MutableInteractionSource() }
     val inner = remember { MutableInteractionSource() }
     Box(
         Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.55f))
-            .clickable(interactionSource = scrim, indication = null) { onClose() }
+            .clickable(interactionSource = scrim, indication = null) {
+                fire(SoundKind.CLOSE)
+                onClose()
+            }
     ) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.93f)
                 .align(Alignment.BottomCenter)
+                .animateEnterExit(
+                    enter = slideInVertically(tween(280)) { it },
+                    exit = slideOutVertically(tween(220)) { it },
+                    label = "sheet"
+                )
                 .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
                 .background(pal.bg)
                 .border(1.dp, pal.line, RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
@@ -565,29 +1114,38 @@ private fun Sheet(onClose: () -> Unit, content: @Composable () -> Unit) {
 // ------------------------------------------------------------------ home
 
 @Composable
-private fun Home(connected: Boolean, defaultName: String, onTile: (Int) -> Unit, onHelp: () -> Unit) {
+private fun Home(connected: Boolean, root: Root.St, defaultName: String, onTile: (Int) -> Unit, onHelp: () -> Unit) {
     val pal = LocalPal.current
+    var appear by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { appear = true }
+    val liveReady = root == Root.St.READY || connected
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Text("what are we doing", color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+        Text("what are we doing", color = pal.ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(4.dp))
         Text(
-            "patch a copy of a game, or attach to the one already running",
+            "inject scripts into your games. patch a copy with no root, or attach live with root.",
             color = pal.muted,
             fontSize = 12.sp
         )
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(18.dp))
+        SectionLabel("start")
+        Spacer(Modifier.height(8.dp))
+        Tile(1, Ic.SHIELD, "patch a game", "rebuild, sign and install a copy with one or more scripts inside. no root needed.", true, appear, 0, onTile)
+        Spacer(Modifier.height(9.dp))
+        Tile(2, Ic.LINK, "go live", "attach to a running stock game without changing it. needs root.", liveReady, appear, 40, onTile)
+        Spacer(Modifier.height(9.dp))
+        Tile(4, Ic.PLAY, "spawn and hide", "launch the game and attach before it loads. needs root.", liveReady, appear, 80, onTile)
+        Spacer(Modifier.height(9.dp))
+        Tile(7, Ic.TARGET, "inject", "attach to any running app, chain scripts, or build a patched copy.", true, appear, 120, onTile)
 
-        Tile(1, Ic.SHIELD, "patch a game", "rebuild, sign and install a copy with the gadget hidden inside", true, onTile)
+        Spacer(Modifier.height(18.dp))
+        SectionLabel("scripts")
+        Spacer(Modifier.height(8.dp))
+        Tile(3, Ic.CODE, "scripts", "write, paste, import and use your scripts.", true, appear, 160, onTile)
         Spacer(Modifier.height(9.dp))
-        Tile(2, Ic.LINK, "go live", "attach to a running stock game, no install", connected, onTile)
+        Tile(5, Ic.GHOST, "default script", "the one the patch and spawn start with.", true, appear, 200, onTile)
         Spacer(Modifier.height(9.dp))
-        Tile(3, Ic.CODE, "scripts", "write, paste and keep your scripts", true, onTile)
-        Spacer(Modifier.height(9.dp))
-        Tile(4, Ic.PLAY, "spawn and hide", "launch the game and attach before the first sweep", connected, onTile)
-        Spacer(Modifier.height(9.dp))
-        Tile(5, Ic.GHOST, "default script", "the one the patch and spawn use", true, onTile)
-        Spacer(Modifier.height(9.dp))
-        Tile(6, Ic.INFO, "log", "what the last run said", true, onTile)
+        Tile(6, Ic.INFO, "log", "what the last run said.", true, appear, 240, onTile)
 
         Spacer(Modifier.height(18.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -597,11 +1155,11 @@ private fun Home(connected: Boolean, defaultName: String, onTile: (Int) -> Unit,
             Spacer(Modifier.weight(1f))
             Box(
                 Modifier
+                    .tap(SoundKind.OPEN, onHelp)
                     .clip(RoundedCornerShape(9.dp))
                     .background(pal.panel)
                     .border(1.dp, pal.line, RoundedCornerShape(9.dp))
                     .padding(horizontal = 10.dp, vertical = 6.dp)
-                    .tap(SoundKind.OPEN, onHelp)
             ) { Text("how it works", color = pal.muted, fontSize = 11.sp) }
         }
         Spacer(Modifier.height(10.dp))
@@ -609,32 +1167,55 @@ private fun Home(connected: Boolean, defaultName: String, onTile: (Int) -> Unit,
 }
 
 @Composable
-private fun Tile(index: Int, icon: Ic, title: String, sub: String, enabled: Boolean, onTile: (Int) -> Unit) {
+private fun SectionLabel(text: String) {
     val pal = LocalPal.current
+    Text(
+        text.uppercase(),
+        color = pal.muted,
+        fontSize = 10.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 1.4.sp
+    )
+}
+
+@Composable
+private fun Tile(index: Int, icon: Ic, title: String, sub: String, enabled: Boolean, appear: Boolean, delayMs: Int, onTile: (Int) -> Unit) {
+    val pal = LocalPal.current
+    val a = animateFloatAsState(if (appear) 1f else 0f, tween(340, delayMillis = delayMs), label = "tile")
     Row(
         Modifier
             .fillMaxWidth()
+            .graphicsLayer {
+                val v = a.value
+                alpha = v
+                translationY = (1f - v) * 18f
+            }
+            .tap(SoundKind.CLICK) { onTile(index) }
             .clip(RoundedCornerShape(14.dp))
             .background(pal.panel)
             .border(1.dp, pal.line, RoundedCornerShape(14.dp))
-            .padding(13.dp)
-            .tap(SoundKind.CLICK) { onTile(index) },
+            .padding(13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(pal.bg),
+                .size(38.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(if (enabled) pal.gold.copy(alpha = 0.13f) else pal.bg),
             contentAlignment = Alignment.Center
         ) { Ic(icon, if (enabled) pal.gold else pal.muted, 18.dp) }
-        Spacer(Modifier.width(11.dp))
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(title, color = pal.ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(2.dp))
             Text(sub, color = pal.muted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        Spacer(Modifier.width(6.dp))
-        Text(">", color = pal.muted, fontSize = 15.sp)
+        Spacer(Modifier.width(8.dp))
+        if (enabled) {
+            Text(">", color = pal.gold, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        } else {
+            Text("needs root", color = pal.muted, fontSize = 9.sp)
+        }
     }
 }
 
@@ -643,7 +1224,13 @@ private fun Tile(index: Int, icon: Ic, title: String, sub: String, enabled: Bool
 @Composable
 private fun Picker(
     apps: List<Target>?,
+    error: String = "",
     title: String,
+    scripts: List<String>,
+    onScripts: (List<String>) -> Unit,
+    install: Boolean,
+    showInstall: Boolean,
+    onInstall: (Boolean) -> Unit,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onPick: (Target) -> Unit
@@ -651,16 +1238,28 @@ private fun Picker(
     val pal = LocalPal.current
     val ctx = LocalContext.current
     val icons = remember { mutableStateMapOf<String, ImageBitmap?>() }
+    val patched = remember { mutableStateMapOf<String, Boolean>() }
+    var query by remember { mutableStateOf("") }
 
     LaunchedEffect(apps) {
-        apps?.forEach { t ->
-            if (!icons.containsKey(t.pkg)) {
-                icons[t.pkg] = runCatching {
-                    ctx.packageManager.getApplicationIcon(t.pkg).toBitmap(72, 72).asImageBitmap()
-                }.getOrNull()
-            }
+        val list = apps ?: return@LaunchedEffect
+        val current = icons.toMap()
+        val loaded = withContext(Dispatchers.IO) {
+            list.associate { t -> t.pkg to (current[t.pkg] ?: Thumbs.of(ctx, t.pkg)) }
         }
+        val marks = withContext(Dispatchers.IO) {
+            list.associate { t -> t.pkg to patchedInstalled(ctx, t.pkg) }
+        }
+        icons.putAll(loaded)
+        patched.clear()
+        patched.putAll(marks)
     }
+
+    val trimmed = query.trim()
+    val shown = apps?.filter {
+        trimmed.isEmpty() || it.label.contains(trimmed, ignoreCase = true) || it.pkg.contains(trimmed, ignoreCase = true)
+    }
+    val patchedCount = patched.values.count { it }
 
     Column(Modifier.fillMaxSize()) {
         Head(title, onBack) {
@@ -673,12 +1272,86 @@ private fun Picker(
                     .tap(SoundKind.SLIDER, onRefresh)
             ) { Text("refresh", color = pal.muted, fontSize = 11.sp) }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
+        val names = presetDir(ctx).listFiles()?.filter { it.isFile && it.name.endsWith(".js") }
+            ?.sortedBy { it.name.lowercase() }?.map { it.name } ?: emptyList()
+        // A name can stay picked after its file is gone. Show it as its own
+        // chip so a tap can drop it, otherwise the pick cannot be fixed here.
+        val missing = scripts.filter { it !in names }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("scripts", color = pal.muted, fontSize = 11.sp)
+            Spacer(Modifier.width(8.dp))
+            if (missing.isNotEmpty()) {
+                Text(
+                    "tap a missing script to remove it",
+                    color = pal.bad,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+                Text("tap in order to chain", color = pal.muted, fontSize = 9.sp)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        if (names.isEmpty() && missing.isEmpty()) {
+            Text("no scripts yet, add one on the scripts screen", color = pal.muted, fontSize = 11.sp)
+        } else {
+            FlowRow(
+                Modifier.fillMaxWidth().heightIn(max = 140.dp).verticalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                names.forEach { n ->
+                    val idx = scripts.indexOf(n)
+                    Pill(if (idx >= 0) "${idx + 1}. $n" else n, idx >= 0) {
+                        onScripts(if (idx >= 0) scripts - n else scripts + n)
+                    }
+                }
+                missing.forEach { n ->
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(pal.bad.copy(alpha = 0.14f))
+                            .border(1.dp, pal.bad, RoundedCornerShape(9.dp))
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                            .tap(SoundKind.TOGGLE) { onScripts(scripts - n) }
+                    ) {
+                        Text(
+                            "$n - missing, tap to remove",
+                            color = pal.bad,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+        if (showInstall) {
+            Spacer(Modifier.height(8.dp))
+            Pill(if (install) "install after build" else "save the apk only", install) { onInstall(!install) }
+        }
+        Spacer(Modifier.height(10.dp))
+        if (apps != null && apps.isNotEmpty()) {
+            SearchField(query, "search games", { query = it }, Modifier.fillMaxWidth())
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "${shown?.size ?: 0} of ${apps.size} games" + if (patchedCount > 0) ", $patchedCount patched" else "",
+                color = pal.muted,
+                fontSize = 10.sp
+            )
+        }
+        Spacer(Modifier.height(10.dp))
         when {
-            apps == null -> Empty("scanning...")
-            apps.isEmpty() -> Empty("no unity game found on this device")
-            else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                apps.forEach { t ->
+            apps == null -> Empty("scanning...", pulse = true)
+            apps.isEmpty() -> Empty(
+                if (error.isNotBlank()) "could not scan games: $error" else "no unity game found on this device"
+            )
+            shown == null || shown.isEmpty() -> Empty("no game matches \"$trimmed\"")
+            else -> Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
+                shown.forEach { t ->
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -714,6 +1387,17 @@ private fun Picker(
                             )
                             Text(t.pkg, color = pal.muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                        if (patched[t.pkg] == true) {
+                            Spacer(Modifier.width(6.dp))
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(pal.gold.copy(alpha = 0.16f))
+                                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                            ) {
+                                Text("patched", color = pal.gold, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
                     Spacer(Modifier.height(8.dp))
                 }
@@ -725,61 +1409,231 @@ private fun Picker(
 // ------------------------------------------------------------------ scripts
 
 @Composable
-private fun Scripts(onBack: () -> Unit, onPaste: ((String) -> Unit) -> Unit, onSay: (String, Boolean) -> Unit) {
+private fun Scripts(
+    defaultName: String,
+    sheetOpen: Boolean,
+    active: Boolean,
+    rev: Int,
+    onBack: () -> Unit,
+    onPaste: ((String) -> Unit) -> Unit,
+    onCopy: (String) -> Unit,
+    onSay: (String, Boolean) -> Unit,
+    onRenamed: (String, String) -> Unit,
+    onUse: (String, String) -> Unit
+) {
     val pal = LocalPal.current
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val fire = LocalSound.current
+    val renameSrc = rememberFieldSound()
     var files by remember { mutableStateOf(listOf<File>()) }
     var opened by remember { mutableStateOf<String?>(null) }
     var text by remember { mutableStateOf("") }
-
+    var saved by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
+    var renaming by remember { mutableStateOf(false) }
+    var renameText by remember { mutableStateOf("") }
+    var deleteArmed by remember { mutableStateOf(false) }
+    LaunchedEffect(deleteArmed) {
+        if (deleteArmed) {
+            delay(3000)
+            deleteArmed = false
+        }
+    }
     fun refresh() {
         files = presetDir(ctx).listFiles()?.filter { it.isFile && it.name.endsWith(".js") }
             ?.sortedBy { it.name.lowercase() } ?: emptyList()
     }
+    LaunchedEffect(sheetOpen) { if (!sheetOpen) refresh() }
+    LaunchedEffect(rev) {
+        refresh()
+        val name = opened
+        if (name != null && text == saved) {
+            val loaded = runCatching { File(presetDir(ctx), name).readText() }.getOrNull()
+            if (loaded != null) {
+                text = loaded
+                saved = loaded
+            }
+        }
+    }
+
+    fun writeCurrent(): Boolean {
+        val name = opened ?: return false
+        val err = runCatching { File(presetDir(ctx), name).writeText(text) }.exceptionOrNull()
+        if (err != null) {
+            onSay("could not save $name: ${err.message}", false)
+            return false
+        }
+        saved = text
+        deleteArmed = false
+        return true
+    }
+
+    fun cleanName(raw: String): String {
+        val base = raw.trim().substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("[^A-Za-z0-9._-]"), "_").trim('.', '_')
+        if (base.isEmpty()) return ""
+        return if (base.endsWith(".js", ignoreCase = true)) base else "$base.js"
+    }
+
+    fun renameCurrent() {
+        val from = opened ?: return
+        val to = cleanName(renameText)
+        if (to.isEmpty()) {
+            onSay("type a file name", false)
+            return
+        }
+        if (to == from) {
+            renaming = false
+            return
+        }
+        if (File(presetDir(ctx), to).exists()) {
+            onSay("$to already exists", false)
+            return
+        }
+        if (text != saved && !writeCurrent()) return
+        val ok = runCatching { File(presetDir(ctx), from).renameTo(File(presetDir(ctx), to)) }.getOrDefault(false)
+        if (!ok) {
+            onSay("could not rename $from", false)
+            return
+        }
+        opened = to
+        renaming = false
+        onRenamed(from, to)
+        refresh()
+        onSay("renamed to $to", true)
+    }
+
+    fun shareScript(name: String, body: String) {
+        runCatching {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, name)
+                putExtra(Intent.EXTRA_TEXT, body)
+            }
+            val chooser = Intent.createChooser(send, "share $name")
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(chooser)
+        }.onFailure { onSay("could not share $name", false) }
+    }
+
+    fun closeEditor() {
+        val name = opened ?: return
+        if (text != saved) {
+            if (!writeCurrent()) return
+            onSay("saved $name", true)
+        }
+        opened = null
+        renaming = false
+        deleteArmed = false
+        refresh()
+    }
+
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                val res = withContext(Dispatchers.IO) { uris.map { importScript(ctx, it) } }
+                refresh()
+                var good = 0
+                var firstName: String? = null
+                var firstWhy: String? = null
+                for ((name, why) in res) {
+                    if (name != null) {
+                        good++
+                        if (firstName == null) firstName = name
+                    } else if (firstWhy == null && why != null) {
+                        firstWhy = why
+                    }
+                }
+                if (good > 0) {
+                    onSay(if (good == 1) "imported $firstName" else "imported $good scripts", true)
+                } else {
+                    onSay(firstWhy ?: "could not import the script", false)
+                }
+            }
+        }
+    }
 
     LaunchedEffect(Unit) { refresh() }
+    BackHandler(enabled = opened != null && !sheetOpen && active) {
+        fire(SoundKind.CLOSE)
+        if (renaming) renaming = false
+        else if (deleteArmed) deleteArmed = false
+        else closeEditor()
+    }
 
     Column(Modifier.fillMaxSize()) {
         if (opened == null) {
             Head("scripts", onBack) {
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(pal.panel)
-                        .border(1.dp, pal.line, RoundedCornerShape(9.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                        .tap(SoundKind.OPEN) {
-                            val name = "new-" + (System.currentTimeMillis() / 1000) + ".js"
-                            runCatching { File(presetDir(ctx), name).writeText("// " + name + "\n") }
-                            opened = name
-                            text = "// " + name + "\n"
-                            refresh()
+                Row {
+                    Pill("import", false) { importer.launch(arrayOf("*/*")) }
+                    Spacer(Modifier.width(7.dp))
+                    Pill("new", false) {
+                        var name = "new.js"
+                        var n = 2
+                        while (File(presetDir(ctx), name).exists()) {
+                            name = "new-$n.js"
+                            n++
                         }
-                ) { Text("new", color = pal.muted, fontSize = 11.sp) }
+                        val body = "// $name\n"
+                        val created = runCatching { File(presetDir(ctx), name).writeText(body) }.isSuccess
+                        if (created) {
+                            opened = name
+                            text = body
+                            saved = body
+                            renaming = false
+                            deleteArmed = false
+                            refresh()
+                            onSay("created $name", true)
+                        } else {
+                            onSay("could not create a script", false)
+                        }
+                    }
+                }
             }
             Spacer(Modifier.height(12.dp))
+            val trimmed = query.trim()
+            val shown = files.filter { trimmed.isEmpty() || it.name.contains(trimmed, ignoreCase = true) }
+            if (files.isNotEmpty()) {
+                SearchField(query, "search scripts", { query = it }, Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+            }
             if (files.isEmpty()) {
                 Empty("no scripts yet, tap new")
+            } else if (shown.isEmpty()) {
+                Empty("no script matches \"$trimmed\"")
             } else {
-                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                    files.forEach { f ->
+                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
+                    shown.forEach { f ->
+                        val isDef = f.name == defaultName
+                        val len = f.length()
+                        val size = if (len >= 1024L) "${len / 1024L} KB" else "$len bytes"
                         Row(
                             Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .border(1.dp, pal.line, RoundedCornerShape(12.dp))
+                                .background(if (isDef) pal.panel else Color.Transparent)
+                                .border(1.dp, if (isDef) pal.gold else pal.line, RoundedCornerShape(12.dp))
                                 .padding(11.dp)
                                 .tap(SoundKind.OPEN) {
+                                    val loaded = runCatching { f.readText() }.getOrDefault("")
                                     opened = f.name
-                                    text = runCatching { f.readText() }.getOrDefault("")
+                                    text = loaded
+                                    saved = loaded
+                                    renaming = false
+                                    deleteArmed = false
                                 },
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Ic(Ic.CODE, pal.gold, 16.dp)
+                            Ic(Ic.CODE, if (isDef) pal.gold else pal.muted, 16.dp)
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(f.name, color = pal.ink, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(f.length().toString() + " bytes", color = pal.muted, fontSize = 10.sp)
+                                Text(
+                                    size + if (isDef) " - default" else "",
+                                    color = if (isDef) pal.gold else pal.muted,
+                                    fontSize = 10.sp
+                                )
                             }
                         }
                         Spacer(Modifier.height(8.dp))
@@ -787,7 +1641,7 @@ private fun Scripts(onBack: () -> Unit, onPaste: ((String) -> Unit) -> Unit, onS
                 }
             }
         } else {
-            Head(opened ?: "", { opened = null; refresh() }) {
+            Head((opened ?: "") + if (text != saved) " *" else "", { closeEditor() }) {
                 Row {
                     Box(
                         Modifier
@@ -805,36 +1659,127 @@ private fun Scripts(onBack: () -> Unit, onPaste: ((String) -> Unit) -> Unit, onS
                             .padding(horizontal = 9.dp, vertical = 6.dp)
                             .tap(SoundKind.OK) {
                                 val name = opened
-                                if (name != null) {
-                                    runCatching { File(presetDir(ctx), name).writeText(text) }
-                                        .onSuccess { onSay("saved " + name, true) }
-                                        .onFailure { onSay("could not save: " + it.message, false) }
-                                }
+                                if (name != null && writeCurrent()) onSay("saved $name", true)
                             }
                     ) { Text("save", color = pal.bg, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
                     Spacer(Modifier.width(7.dp))
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(9.dp))
-                            .background(pal.panel)
-                            .border(1.dp, pal.bad, RoundedCornerShape(9.dp))
-                            .padding(horizontal = 9.dp, vertical = 6.dp)
-                            .tap(SoundKind.BAD) {
-                                val name = opened
-                                if (name != null) {
-                                    File(presetDir(ctx), name).delete()
-                                    onSay("deleted " + name, true)
-                                    opened = null
-                                    refresh()
-                                }
+                            .background(if (deleteArmed) pal.bad else pal.panel)
+                                    .border(1.dp, pal.bad, RoundedCornerShape(9.dp))
+                                    .padding(horizontal = 9.dp, vertical = 6.dp)
+                                    .tap(SoundKind.BAD) {
+                                        val name = opened
+                                        if (name != null) {
+                                            if (name == defaultName) {
+                                                onSay("$name is the default, pick another first", false)
+                                            } else if (!deleteArmed) {
+                                                deleteArmed = true
+                                            } else if (File(presetDir(ctx), name).delete()) {
+                                                onSay("deleted $name", true)
+                                                deleteArmed = false
+                                                opened = null
+                                                refresh()
+                                            } else {
+                                                onSay("could not delete $name", false)
+                                                deleteArmed = false
+                                            }
+                                        }
+                                    }
+                            ) {
+                                Text(
+                                    if (deleteArmed) "confirm" else "delete",
+                                    color = if (deleteArmed) Color.White else pal.bad,
+                                    fontSize = 11.sp
+                                )
                             }
-                    ) { Text("delete", color = pal.bad, fontSize = 11.sp) }
                 }
+            }
+            if (renaming) {
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = renameText,
+                        onValueChange = { v -> renameText = v.filter { c -> c.isLetterOrDigit() || c in "._-" }.take(64) },
+                        label = { Text("new name, .js is added", color = pal.muted, fontSize = 10.sp) },
+                        singleLine = true,
+                        interactionSource = renameSrc,
+                        modifier = Modifier.weight(1f),
+                        textStyle = TextStyle(color = pal.ink, fontSize = 12.sp),
+                        colors = fieldColors(pal)
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Pill("ok", true) { renameCurrent() }
+                    Spacer(Modifier.width(7.dp))
+                    Pill("cancel", false) { renaming = false }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Pill("use for patch", false) {
+                    val name = opened
+                    if (name != null && writeCurrent()) onUse(name, "patch")
+                }
+                Pill("use for spawn", false) {
+                    val name = opened
+                    if (name != null && writeCurrent()) onUse(name, "spawn")
+                }
+                Pill("use for inject", false) {
+                    val name = opened
+                    if (name != null && writeCurrent()) onUse(name, "inject")
+                }
+                Pill("rename", renaming) {
+                    renameText = opened ?: ""
+                    renaming = !renaming
+                }
+                Pill("duplicate", false) {
+                    val name = opened
+                    if (name != null && writeCurrent()) {
+                        val stem = name.removeSuffix(".js")
+                        var copy = "$stem-copy.js"
+                        var n = 2
+                        while (File(presetDir(ctx), copy).exists()) {
+                            copy = "$stem-copy-${n++}.js"
+                        }
+                        val ok = runCatching { File(presetDir(ctx), copy).writeText(text) }.isSuccess
+                        if (ok) {
+                            refresh()
+                            onSay("copied to $copy", true)
+                        } else {
+                            onSay("could not copy $name", false)
+                        }
+                    }
+                }
+                Pill("copy code", false) { onCopy(text) }
+                Pill("share", false) {
+                    val name = opened
+                    if (name != null && writeCurrent()) shareScript(name, text)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                val lines = text.count { it == '\n' } + 1
+                Text("$lines lines, ${text.length} chars", color = pal.muted, fontSize = 10.sp)
+                Spacer(Modifier.weight(1f))
+                val dirty = text != saved
+                val mark by animateColorAsState(if (dirty) pal.gold else pal.good, tween(200), label = "saved")
+                Text(
+                    if (dirty) "unsaved" else "saved",
+                    color = mark,
+                    fontSize = 10.sp,
+                    fontWeight = if (dirty) FontWeight.Bold else FontWeight.Normal
+                )
             }
             Spacer(Modifier.height(10.dp))
             Box(
                 Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
+                    .weight(1f)
                     .clip(RoundedCornerShape(12.dp))
                     .background(pal.panel)
                     .border(1.dp, pal.line, RoundedCornerShape(12.dp))
@@ -873,7 +1818,7 @@ private fun Defaults(current: String, onBack: () -> Unit, onPick: (String) -> Un
         if (files.isEmpty()) {
             Empty("no scripts yet, add one on the scripts screen")
         } else {
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
                 files.forEach { f ->
                     val on = f.name == current
                     Row(
@@ -901,29 +1846,47 @@ private fun Defaults(current: String, onBack: () -> Unit, onPick: (String) -> Un
 // ------------------------------------------------------------------ log
 
 @Composable
-private fun Logs(logs: List<String>, onBack: () -> Unit, onCopy: () -> Unit, onClear: () -> Unit) {
+private fun Logs(logs: List<String>, onBack: () -> Unit, onCopy: (String) -> Unit, onClear: () -> Unit) {
     val pal = LocalPal.current
+    var query by remember { mutableStateOf("") }
+    val trimmed = query.trim()
+    val shown = if (trimmed.isEmpty()) logs else logs.filter { it.contains(trimmed, ignoreCase = true) }
+    val scroll = rememberScrollState()
+    LaunchedEffect(shown, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
     Column(Modifier.fillMaxSize()) {
         Head("log", onBack) {
             Row {
-                Pill("copy", false, onCopy)
+                Pill("copy", false) { onCopy(shown.joinToString("\n")) }
                 Spacer(Modifier.width(7.dp))
-                Pill("clear", false, onClear)
+                Pill("clear", false, onClick = onClear)
             }
         }
         Spacer(Modifier.height(10.dp))
+        if (logs.isNotEmpty()) {
+            SearchField(query, "search the log", { query = it }, Modifier.fillMaxWidth())
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (trimmed.isEmpty()) "${logs.size} lines" else "${shown.size} of ${logs.size} lines",
+                color = pal.muted,
+                fontSize = 10.sp
+            )
+            Spacer(Modifier.height(6.dp))
+        }
         Box(
             Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
+                .weight(1f)
                 .clip(RoundedCornerShape(12.dp))
                 .background(pal.panel)
                 .border(1.dp, pal.line, RoundedCornerShape(12.dp))
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .padding(11.dp)
         ) {
             Text(
-                logs.joinToString("\n").ifBlank { "nothing logged yet" },
-                color = if (logs.isEmpty()) pal.muted else pal.ink,
+                shown.joinToString("\n").ifBlank {
+                    if (logs.isEmpty()) "nothing logged yet" else "no line matches \"$trimmed\""
+                },
+                color = if (shown.isEmpty()) pal.muted else pal.ink,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace
             )
@@ -937,6 +1900,7 @@ private fun Logs(logs: List<String>, onBack: () -> Unit, onCopy: () -> Unit, onC
 private fun Work(
     mode: Int,
     busy: Boolean,
+    good: Boolean,
     note: String,
     prog: Progress?,
     logs: List<String>,
@@ -944,38 +1908,74 @@ private fun Work(
     onCopy: () -> Unit
 ) {
     val pal = LocalPal.current
+    val scroll = rememberScrollState()
+    LaunchedEffect(logs, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
+    var elapsed by remember { mutableStateOf(0) }
+    LaunchedEffect(busy) {
+        if (!busy) return@LaunchedEffect
+        elapsed = 0
+        while (busy) {
+            delay(1000)
+            elapsed++
+        }
+    }
     Column(Modifier.fillMaxSize()) {
-        Head(if (mode == 1) "patching" else "spawning", onBack) { Pill("copy log", false, onCopy) }
+        Head(if (mode == 1) "patching" else "spawning", onBack) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (elapsed > 0) {
+                    Text(
+                        if (busy) "${elapsed}s" else "took ${elapsed}s",
+                        color = pal.muted,
+                        fontSize = 10.sp
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                Pill("copy log", false, onClick = onCopy)
+            }
+        }
         Spacer(Modifier.height(14.dp))
         if (prog != null) {
-            Text(prog.stage.label, color = pal.ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            val frac by animateFloatAsState(prog.fraction.coerceIn(0f, 1f), tween(420), label = "fraction")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    prog.stage.label,
+                    color = pal.ink,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                Text("${(frac * 100).toInt()}%", color = pal.gold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
             Spacer(Modifier.height(8.dp))
             LinearProgressIndicator(
-                progress = { prog.fraction },
+                progress = { frac },
                 modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
                 color = pal.gold,
-                trackColor = pal.panel
+                trackColor = pal.line
             )
+            Spacer(Modifier.height(10.dp))
+            StageStrip(prog.stage)
             Spacer(Modifier.height(12.dp))
         } else if (busy) {
             LinearProgressIndicator(
                 modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
                 color = pal.gold,
-                trackColor = pal.panel
+                trackColor = pal.line
             )
             Spacer(Modifier.height(12.dp))
         }
         if (note.isNotBlank()) {
-            Note(note, bad = !busy && prog == null)
+            Note(note, bad = !busy && !good)
             Spacer(Modifier.height(12.dp))
         }
         Box(
             Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
+                .weight(1f)
                 .clip(RoundedCornerShape(12.dp))
                 .background(pal.panel)
                 .border(1.dp, pal.line, RoundedCornerShape(12.dp))
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .padding(11.dp)
         ) {
             Text(
@@ -988,49 +1988,154 @@ private fun Work(
     }
 }
 
-// ------------------------------------------------------------------ help
-
 @Composable
-private fun Help() {
+private fun StageStrip(current: Stage) {
+    val pal = LocalPal.current
+    val stages = Stage.values().toList()
+    val pulse = rememberInfiniteTransition(label = "stage")
+    val glow = pulse.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
+        label = "stageglow"
+    )
+    val cur = stages.indexOf(current)
+    // Wrap, not sideways scroll, so every step stays visible while the run
+    // moves through them.
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        stages.forEachIndexed { i, st ->
+            val done = cur >= 0 && i < cur
+            val now = st == current
+            val bg by animateColorAsState(
+                when {
+                    now -> pal.gold
+                    done -> pal.gold.copy(alpha = 0.22f)
+                    else -> pal.panel
+                },
+                tween(220),
+                label = "stagebg"
+            )
+            val fg by animateColorAsState(
+                when {
+                    now -> pal.bg
+                    done -> pal.gold
+                    else -> pal.muted
+                },
+                tween(220),
+                label = "stagefg"
+            )
+            Box(
+                Modifier
+                    .graphicsLayer {
+                        if (now) {
+                            val g = glow.value
+                            alpha = 0.65f + 0.35f * g
+                            scaleX = 0.97f + 0.04f * g
+                            scaleY = 0.97f + 0.04f * g
+                        }
+                    }
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(bg)
+                    .border(1.dp, if (now) pal.gold else pal.line, RoundedCornerShape(7.dp))
+                    .padding(horizontal = 7.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    st.label,
+                    color = fg,
+                    fontSize = 8.sp,
+                    fontWeight = if (now) FontWeight.Bold else FontWeight.Normal,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ help
+@Composable
+private fun Help(onClose: () -> Unit) {
     val pal = LocalPal.current
     Column(Modifier.fillMaxWidth()) {
-        Text("how this works", color = pal.ink, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "how this works",
+                color = pal.ink,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            Pill("close", false, onClick = onClose)
+        }
         Spacer(Modifier.height(12.dp))
         Note("this is short on purpose. it is the whole thing.")
         Spacer(Modifier.height(14.dp))
         Text("patch a game", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Text(
-            "a copy of the game is rebuilt with a hidden loader and a renamed gadget inside. it is signed " +
-                "with a key that copies the store certificate's name, then handed to the installer. uninstall " +
-                "the store copy first, the signatures cannot match.",
+            "a copy of the game is rebuilt with a hidden loader and a renamed gadget inside. pick one or more " +
+                "scripts to put in it, or turn install off to keep the apk in Downloads only. search the game list, " +
+                "and look for the patched mark on copies made here. this path needs no root and no " +
+                "wireless link. it is signed with a key that copies the store certificate's name, then handed to the " +
+                "installer. uninstall the store copy first, the signatures cannot match.",
             color = pal.muted,
             fontSize = 12.sp
         )
         Spacer(Modifier.height(14.dp))
         Text("go live", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Text(
-            "the game is left alone. a small server is pushed to the device, the game is launched, and the " +
-                "injector attaches to the running process. scripts can be sent, swapped and stopped while it plays.",
+            "the game is left alone. the script is attached to the running process. the first time, allow the " +
+                "superuser prompt on screen. after that the app runs the helper straight from root, so no wireless " +
+                "debugging link is needed. scripts can be sent, swapped and stopped while it plays. without root, " +
+                "use patch a game instead.",
+            color = pal.muted,
+            fontSize = 12.sp
+        )
+        Spacer(Modifier.height(14.dp))
+        Text("inject", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Text(
+            "pick an installed game, or type a package, process name or pid. tap scripts to chain them in tap " +
+                "order, and they are sent as one payload with one guard. auto watches the process and attaches " +
+                "again when the game restarts or the injector stops. it uses the same root access as live mode; " +
+                "allow the prompt once. build patched copy is the no-root path for an installed package.",
+            color = pal.muted,
+            fontSize = 12.sp
+        )
+        Spacer(Modifier.height(14.dp))
+        Text("scripts", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Text(
+            "scripts live in one folder. import one or several at once, or write and paste code. search the list, " +
+                "rename a script, duplicate it, or share it with another app. from a script page use for patch, spawn, " +
+                "or inject jumps straight to that flow with the script picked. the patch and spawn picker lets you " +
+                "tap scripts in order to chain them into one payload, and inject chains scripts the same way. copy " +
+                "code puts the text on the clipboard. restore shipped scripts in settings puts the stock copies back.",
             color = pal.muted,
             fontSize = 12.sp
         )
         Spacer(Modifier.height(14.dp))
         Text("pairing", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Text(
-            "wireless debugging has to be on. open pair with code on the headset, type the six digits in " +
-                "settings, then connect. once paired it reconnects on its own.",
+            "wireless debugging is optional when the app has root. it lets the app reach the headset through " +
+                "its adb shell instead. to pair, turn wireless debugging on, open pair with code on the headset " +
+                "and leave the dialog up. type the six digits and the pair port in settings, then connect with " +
+                "the debug port shown on the wireless debugging screen. once paired it reconnects on its own.",
             color = pal.muted,
             fontSize = 12.sp
         )
         Spacer(Modifier.height(14.dp))
         Text("guard and stealth", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Text(
-            "the guard scrubs thread names and the memory map, and checks the installer certificate. stealth " +
-                "picks how much of that runs. the delay is how long after launch the guard arms.",
+            "the hiding guard always runs. it scrubs thread names and the memory map, redirects proc reads, " +
+                "hides root traces and strips helper lines from process and file probes. stealth picks extra " +
+                "hiding depth. the delay is how long after launch the certificate check waits.",
             color = pal.muted,
             fontSize = 12.sp
         )
         Spacer(Modifier.height(20.dp))
+        Pill("close", false, onClick = onClose)
+        Spacer(Modifier.height(24.dp))
     }
 }
 
@@ -1038,36 +2143,70 @@ private fun Help() {
 
 @Composable
 private fun Settings(
-    ctx: Context,
     dark: Boolean,
     sound: Boolean,
     stealth: Int,
     armDelay: Int,
+    accent: Int,
+    textSize: Int,
+    installAfter: Boolean,
     connected: Boolean,
+    root: Root.St,
     phase: String,
     note: String,
-    work: CoroutineScope,
+    busy: String,
     onDark: (Boolean) -> Unit,
     onSound: (Boolean) -> Unit,
     onStealth: (Int) -> Unit,
     onDelay: (Int) -> Unit,
+    onAccent: (Int) -> Unit,
+    onTextSize: (Int) -> Unit,
+    onInstallAfter: (Boolean) -> Unit,
+    onRestorePresets: () -> Unit,
     onNote: (String) -> Unit,
+    onPair: (String, Int, Int) -> Unit,
+    onConnect: (Int) -> Unit,
     onForget: () -> Unit,
+    onGrantRoot: () -> Unit,
     onClose: () -> Unit
 ) {
     val pal = LocalPal.current
+    val fire = LocalSound.current
+    val codeSrc = rememberFieldSound()
+    val pairSrc = rememberFieldSound()
+    val debugSrc = rememberFieldSound()
+    var lastTick by remember { mutableStateOf(-1) }
     var code by remember { mutableStateOf("") }
-    var pairing by remember { mutableStateOf(false) }
+    var pairPort by remember { mutableStateOf("") }
+    var debugPort by remember { mutableStateOf("") }
+    val locked = busy.isNotEmpty()
+    var restoreArmed by remember { mutableStateOf(false) }
+    LaunchedEffect(restoreArmed) {
+        if (restoreArmed) {
+            delay(3000)
+            restoreArmed = false
+        }
+    }
+    LaunchedEffect(connected) {
+        if (connected) {
+            code = ""
+            pairPort = ""
+        }
+    }
 
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text("settings", color = pal.ink, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-        Pill("close", false, onClose)
+        Pill("close", false, onClick = onClose)
     }
     Spacer(Modifier.height(14.dp))
 
+    RootBanner(root, onGrantRoot)
+    Spacer(Modifier.height(8.dp))
     Note(
-        if (connected) "linked" else if (phase.isBlank() || phase == "idle") "not linked" else phase,
-        bad = !connected
+        if (connected) "wireless debugging linked"
+        else if (phase.isBlank() || phase == "idle") "wireless debugging not linked, and not needed when root is ready"
+        else phase,
+        bad = false
     )
     if (note.isNotBlank()) {
         Spacer(Modifier.height(8.dp))
@@ -1075,68 +2214,102 @@ private fun Settings(
     }
 
     Spacer(Modifier.height(16.dp))
-    Text("pair this headset", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    Text("wireless debugging (optional with root)", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(5.dp))
     Text(
-        "1. turn wireless debugging on\n2. tap pair with code on the headset and leave the dialog up\n3. type the six digits here",
+        "1. turn wireless debugging on\n2. tap pair with code on the headset and leave the dialog up\n3. type the six digits and the pair port shown with them\n4. type the debug port from the wireless debugging screen",
         color = pal.muted,
         fontSize = 11.sp
     )
     Spacer(Modifier.height(9.dp))
     OutlinedTextField(
         value = code,
-        onValueChange = { v -> code = v.filter { it.isDigit() }.take(6) },
+        onValueChange = { v -> code = v.filter { it in '0'..'9' }.take(6) },
         label = { Text("six digit code", color = pal.muted, fontSize = 11.sp) },
         singleLine = true,
-        enabled = !pairing,
+        enabled = !locked,
+        interactionSource = codeSrc,
         modifier = Modifier.fillMaxWidth(),
         textStyle = TextStyle(color = pal.ink, fontSize = 14.sp),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = pal.gold,
-            unfocusedBorderColor = pal.line,
-            cursorColor = pal.gold
+        colors = fieldColors(pal)
+    )
+    Spacer(Modifier.height(9.dp))
+    Row(Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = pairPort,
+            onValueChange = { v -> pairPort = v.filter { it in '0'..'9' }.take(5) },
+            label = { Text("pair port", color = pal.muted, fontSize = 11.sp) },
+            singleLine = true,
+            enabled = !locked,
+            interactionSource = pairSrc,
+            modifier = Modifier.weight(1f),
+            textStyle = TextStyle(color = pal.ink, fontSize = 14.sp),
+            colors = fieldColors(pal)
         )
+        Spacer(Modifier.width(8.dp))
+        OutlinedTextField(
+            value = debugPort,
+            onValueChange = { v -> debugPort = v.filter { it in '0'..'9' }.take(5) },
+            label = { Text("debug port", color = pal.muted, fontSize = 11.sp) },
+            singleLine = true,
+            enabled = !locked,
+            interactionSource = debugSrc,
+            modifier = Modifier.weight(1f),
+            textStyle = TextStyle(color = pal.ink, fontSize = 14.sp),
+            colors = fieldColors(pal)
+        )
+    }
+    Spacer(Modifier.height(5.dp))
+    Text(
+        "pair port is shown with the code. debug port is on the wireless debugging screen. leave a port blank to search for it.",
+        color = pal.muted,
+        fontSize = 10.sp
     )
     Spacer(Modifier.height(9.dp))
     Row {
-        Pill(if (pairing) "pairing..." else "pair", true) {
-            if (pairing) return@Pill
+        Pill(if (busy == "pair") "pairing..." else "pair", busy == "pair") {
+            if (locked) return@Pill
             if (code.length != 6) {
                 onNote("the code is six digits")
                 return@Pill
             }
-            pairing = true
-            onNote("pairing, watch the headset")
-            // runs on the app scope, so closing this sheet does not abort it
-            work.launch {
-                runCatching { Wireless.close() }
-                runCatching { Wireless.pair(ctx, code) }
-                    .onFailure { onNote(it.message ?: "pair failed") }
-                onNote("connecting")
-                runCatching { Wireless.connect(ctx) }
-                    .onFailure { onNote(it.message ?: "connect failed") }
-                onNote(Wireless.state.value.note)
-                pairing = false
+            val pPort = pairPort.toIntOrNull() ?: 0
+            if (pairPort.isNotEmpty() && pPort !in 1..65535) {
+                onNote("pair port must be 1 to 65535")
+                return@Pill
             }
+            val dPort = debugPort.toIntOrNull() ?: 0
+            if (debugPort.isNotEmpty() && dPort !in 1..65535) {
+                onNote("debug port must be 1 to 65535")
+                return@Pill
+            }
+            onPair(code, pPort, dPort)
         }
         Spacer(Modifier.width(8.dp))
-        Pill("connect", false) {
-            work.launch {
-                onNote("connecting")
-                runCatching { Wireless.connect(ctx) }
-                    .onFailure { onNote(it.message ?: "connect failed") }
-                onNote(Wireless.state.value.note)
+        Pill(if (busy == "connect") "connecting..." else "connect", false) {
+            if (locked) return@Pill
+            val dPort = debugPort.toIntOrNull() ?: 0
+            if (debugPort.isNotEmpty() && dPort !in 1..65535) {
+                onNote("debug port must be 1 to 65535")
+                return@Pill
             }
+            onConnect(dPort)
         }
         Spacer(Modifier.width(8.dp))
-        Pill("forget", false) { onForget() }
+        Pill("forget", false) {
+            if (locked) return@Pill
+            code = ""
+            pairPort = ""
+            debugPort = ""
+            onForget()
+        }
     }
 
     Spacer(Modifier.height(20.dp))
-    Text("stealth", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    Text("stealth (hiding is always on)", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(6.dp))
     Row {
-        Pill("off", stealth == 0) { onStealth(0) }
+        Pill("basic", stealth == 0) { onStealth(0) }
         Spacer(Modifier.width(8.dp))
         Pill("balanced", stealth == 1) { onStealth(1) }
         Spacer(Modifier.width(8.dp))
@@ -1146,26 +2319,98 @@ private fun Settings(
     Text("guard delay: " + armDelay + " ms", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
     Slider(
         value = armDelay.toFloat(),
-        onValueChange = { onDelay(it.toInt()) },
+        onValueChange = {
+            val v = it.toInt()
+            val step = v / 1000
+            if (step != lastTick) {
+                lastTick = step
+                fire(SoundKind.SLIDER)
+            }
+            onDelay(v)
+        },
         valueRange = 0f..20000f,
         steps = 19,
         colors = SliderDefaults.colors(
             thumbColor = pal.gold,
             activeTrackColor = pal.gold,
-            inactiveTrackColor = pal.panel
+            inactiveTrackColor = pal.line,
+            activeTickColor = pal.bg,
+            inactiveTickColor = pal.muted.copy(alpha = 0.5f)
         )
     )
 
     Spacer(Modifier.height(12.dp))
     Text("look", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(6.dp))
-    Row {
-        Pill(if (dark) "dark" else "light", true) { onDark(!dark) }
-        Spacer(Modifier.width(8.dp))
-        Pill(if (sound) "sound on" else "sound off", sound) { onSound(!sound) }
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Pill("dark", dark) { onDark(true) }
+        Pill("light", !dark) { onDark(false) }
+        Pill("sound on", sound) { onSound(true) }
+        Pill("sound off", !sound) { onSound(false) }
     }
 
+    Spacer(Modifier.height(12.dp))
+    Text("accent", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    Spacer(Modifier.height(6.dp))
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        ACCENTS.forEachIndexed { i, a -> Pill(a.name, accent == i) { onAccent(i) } }
+    }
+
+    Spacer(Modifier.height(12.dp))
+    Text("text size", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    Spacer(Modifier.height(6.dp))
+    Row {
+        Pill("normal", textSize == 0) { onTextSize(0) }
+        Spacer(Modifier.width(8.dp))
+        Pill("large", textSize == 1) { onTextSize(1) }
+        Spacer(Modifier.width(8.dp))
+        Pill("huge", textSize == 2) { onTextSize(2) }
+    }
+
+    Spacer(Modifier.height(12.dp))
+    Text("after patch build", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    Spacer(Modifier.height(6.dp))
+    Row {
+        Pill("install", installAfter) { onInstallAfter(true) }
+        Spacer(Modifier.width(8.dp))
+        Pill("save only", !installAfter) { onInstallAfter(false) }
+    }
+    Spacer(Modifier.height(5.dp))
+    Text(
+        "install hands the rebuilt apk to the system installer. save only keeps it in Downloads and the cache. you can still change this in the picker for one build.",
+        color = pal.muted,
+        fontSize = 10.sp
+    )
+
+    Spacer(Modifier.height(12.dp))
+    Text("shipped scripts", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    Spacer(Modifier.height(6.dp))
+    Pill(if (restoreArmed) "tap again to overwrite" else "restore shipped scripts", restoreArmed) {
+        if (restoreArmed) {
+            restoreArmed = false
+            onRestorePresets()
+        } else {
+            restoreArmed = true
+        }
+    }
+    Spacer(Modifier.height(5.dp))
+    Text(
+        "puts the shipped copies back and overwrites edits to them. your own scripts stay.",
+        color = pal.muted,
+        fontSize = 10.sp
+    )
+
     Spacer(Modifier.height(20.dp))
-    Note("the guard only matters when the game checks who signed it. leave stealth on balanced unless something fights back.")
+    Note("the hiding guard is always on. leave stealth on balanced unless the game checks hard.")
+    Spacer(Modifier.height(16.dp))
+    Pill("close", false, onClick = onClose)
     Spacer(Modifier.height(24.dp))
 }

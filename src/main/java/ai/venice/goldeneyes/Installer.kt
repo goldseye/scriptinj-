@@ -6,7 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageInstaller
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import java.io.File
 
 /** Installs a built apk through the real installer, so a failure comes back with a reason. */
@@ -24,7 +26,32 @@ object Installer {
         else -> "installer failure $code"
     }
 
+    /** True when this app is not yet allowed to install an apk on this headset. */
+    fun needsPermission(ctx: Context): Boolean = !ctx.packageManager.canRequestPackageInstalls()
+
+    /** Opens the system screen where this app can be allowed to install apks. */
+    fun openPermissionSettings(ctx: Context) {
+        val pkgUri = Uri.parse("package:" + ctx.packageName)
+        try {
+            ctx.startActivity(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, pkgUri)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } catch (t: Throwable) {
+            runCatching {
+                ctx.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+    }
+
     fun install(ctx: Context, apk: File, pkg: String): String {
+        if (needsPermission(ctx)) {
+            openPermissionSettings(ctx)
+            return "allow installs from this app in settings, then try again"
+        }
         val installer = ctx.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(pkg)
@@ -33,9 +60,27 @@ object Installer {
 
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, i: Intent?) {
-                val status = i?.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
-                    ?: PackageInstaller.STATUS_FAILURE
-                val msg = i?.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                if (i == null) return
+                val status = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+                if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                    val prompt = if (Build.VERSION.SDK_INT >= 33) {
+                        i.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        i.getParcelableExtra(Intent.EXTRA_INTENT) as? Intent
+                    }
+                    if (prompt != null) {
+                        prompt.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        val started = runCatching { (c ?: ctx).startActivity(prompt) }
+                        if (started.isSuccess) return
+                        Log.d("install prompt failed: ${started.exceptionOrNull()?.message}")
+                    } else {
+                        Log.d("install prompt was missing")
+                    }
+                    runCatching { ctx.unregisterReceiver(this) }
+                    return
+                }
+                val msg = i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
                 if (status == PackageInstaller.STATUS_SUCCESS) {
                     Log.d("installed $pkg")
                 } else {

@@ -1,0 +1,17 @@
+# Gradle and Android build output
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+
+# Local signing material and keys
+*.jks
+*.keystore
+*.pk8
+*.p12
+
+# Binaries fetched by the CI workflow (not source)
+src/main/assets/unityext.so
+src/main/assets/frida-server
+src/main/assets/frida-inject

@@ -1,0 +1,271 @@
+package ai.venice.goldeneyes
+
+import android.content.ContentValues
+import android.content.Context
+import android.os.Environment
+import android.provider.MediaStore
+import com.android.apksig.ApkSigner
+import com.android.apksig.ApkVerifier
+import com.android.apksig.KeyConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import java.io.File
+import java.util.zip.ZipFile
+
+private const val GADGET = "unityext"
+private const val GADGET_FILE = "lib/arm64-v8a/lib$GADGET.so"
+private const val CFG_FILE = "lib/arm64-v8a/lib$GADGET.config.so"
+private const val SCRIPT_FILE = "lib/arm64-v8a/libhook.so"
+private const val MAX_APK = 2147483647L
+private const val MIN_SDK = 29
+private val DEX_NAME = Regex("classes\\d*\\.dex")
+
+// ------------------------------------------------------------------ save
+// Writes into the public Download folder. The bytes have to go into the stream
+// the resolver hands back; the row is dropped again if the write fails so no
+// empty apk is left behind.
+private fun saveToDownloads(ctx: Context, name: String, from: File) {
+    val values = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+        put(MediaStore.MediaColumns.MIME_TYPE, "application/vnd.android.package-archive")
+        put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+        put(MediaStore.MediaColumns.IS_PENDING, 1)
+    }
+    val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+        ?: error("could not reach the download folder")
+    try {
+        val sink = ctx.contentResolver.openOutputStream(uri)
+            ?: error("could not open the download folder")
+        sink.use { o -> from.inputStream().use { i -> i.copyTo(o) } }
+        val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+        if (ctx.contentResolver.update(uri, done, null, null) <= 0) {
+            error("could not finish saving the apk")
+        }
+    } catch (t: Throwable) {
+        runCatching { ctx.contentResolver.delete(uri, null, null) }
+        throw t
+    }
+}
+
+
+// ------------------------------------------------------------------ pipeline
+fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
+    val pkg = o.target.pkg
+    if (!Wireless.validPackageName(pkg)) throw IllegalStateException("invalid package name")
+    val src = File(o.target.apk)
+    val work = File(ctx.cacheDir, "ge-run-${System.nanoTime()}")
+    work.mkdirs()
+    try {
+        emit(Progress(Stage.PREPARE, 0.02f, "reading ${o.target.label}"))
+        if (!src.canRead()) throw IllegalStateException("the apk cannot be read, is the game still installed?")
+        if (src.length() > MAX_APK) throw IllegalStateException("the apk is too large to patch")
+
+        // an earlier run leaves its copy behind, and the cache is not cleaned for us.
+        // Each run works in its own directory, so only old leftovers are removed.
+        runCatching {
+            File(ctx.cacheDir, "ge").deleteRecursively()
+            val cutoff = System.currentTimeMillis() - 60 * 60 * 1000L
+            ctx.cacheDir.listFiles { f ->
+                f.isDirectory && f.name.startsWith("ge-run-") && f.lastModified() < cutoff
+            }?.forEach { it.deleteRecursively() }
+            ctx.cacheDir.listFiles { f -> f.name.startsWith("ge-") && f.name.endsWith(".apk") }
+                ?.forEach { it.delete() }
+        }
+
+        val srcPatched = runCatching {
+            ZipFile(src).use { z -> z.getEntry(GADGET_FILE) != null || z.getEntry(SCRIPT_FILE) != null }
+        }.getOrDefault(false)
+        val cachedCert = runCatching { certFile(ctx, pkg).readText() }.getOrNull()?.let { hexToBytes(it) }
+        val orig = if (srcPatched) cachedCert else originalCert(src)
+        if (orig == null) {
+            emit(Progress(Stage.PREPARE, 0.04f, "no store signature found, the guard will have nothing to match"))
+        } else {
+            if (!srcPatched) certFile(ctx, pkg).writeText(orig.joinToString("") { "%02x".format(it) })
+            emit(Progress(Stage.PREPARE, 0.05f, "kept the store certificate"))
+        }
+        if (patchedInstalled(ctx, pkg)) {
+            emit(Progress(Stage.PREPARE, 0.06f, "the installed copy is already patched, rebuilding anyway"))
+        }
+
+        val manifest = File(work, "AndroidManifest.in.xml")
+        val dexIn = ArrayList<Pair<String, File>>()
+        val dump = File(work, "in")
+        dump.mkdirs()
+        ZipFile(src).use { z ->
+            val entries = z.entries()
+            while (entries.hasMoreElements()) {
+                val e = entries.nextElement()
+                val n = e.name
+                if (n == "AndroidManifest.xml") {
+                    z.getInputStream(e).use { i -> manifest.outputStream().use { w -> i.copyTo(w) } }
+                } else if (!e.isDirectory && DEX_NAME.matches(n)) {
+                    val f = File(dump, n)
+                    z.getInputStream(e).use { i -> f.outputStream().use { w -> i.copyTo(w) } }
+                    dexIn += n to f
+                }
+            }
+        }
+        if (!manifest.exists()) throw IllegalStateException("the apk has no manifest")
+
+        emit(Progress(Stage.MANIFEST, 0.10f, "patching the manifest"))
+        val patched = Axml.patch(manifest.readBytes())
+        patched.notes.forEach { Log.d(it) }
+        if (!patched.ok) {
+            throw IllegalStateException("the manifest could not be patched: ${patched.notes.lastOrNull() ?: "unknown reason"}")
+        }
+        val manifestOut = File(work, "AndroidManifest.out.xml")
+        manifestOut.writeBytes(patched.bytes)
+
+        emit(Progress(Stage.DEX, 0.14f, "injecting the loader"))
+        val dexOut = HashMap<String, File>()
+        val allSupers = Dex.superMap(dexIn.map { it.second })
+        var hits = 0
+        dexIn.forEachIndexed { idx, pair ->
+            val name = pair.first
+            val f = pair.second
+            val outF = File(work, "dex-$idx.bin")
+            val h = Dex.injectLoad(f, outF, GADGET, allSupers)
+            if (h > 0) {
+                dexOut[name] = outF
+                hits += h
+            }
+            val step = 0.14f + 0.10f * (idx + 1).toFloat() / dexIn.size.coerceAtLeast(1).toFloat()
+            emit(Progress(Stage.DEX, step, "$name: $h"))
+        }
+        if (hits == 0) throw IllegalStateException("no activity or application class was found to load the gadget")
+
+        emit(Progress(Stage.LIB, 0.28f, "embedding the gadget"))
+        val libDir = File(work, "lib")
+        libDir.mkdirs()
+        val gadget = File(libDir, "lib$GADGET.so")
+        val asset = runCatching { ctx.assets.open("unityext.so") }.getOrElse {
+            throw IllegalStateException("this build has no unityext.so gadget")
+        }
+        asset.use { i -> gadget.outputStream().use { w -> i.copyTo(w) } }
+        val cfg = File(libDir, "lib$GADGET.config.so")
+        cfg.writeText(
+            "{\"interaction\":{\"type\":\"script\",\"path\":\"libhook.so\",\"on_change\":\"reload\"}," +
+                "\"runtime\":{\"type\":\"qjs\"}}"
+        )
+        // Generate the signing identity before writing the guard so the
+        // signature probe in the guard knows the certificate the patched copy
+        // will actually be signed with.
+        val signer = Signer(ctx)
+        val triple = signer.identity(orig?.let { certSubject(it) })
+        val priv = triple.first
+        val certBytes = triple.second
+        val pub = triple.third
+        val body = guardScript(pkg, certBytes, o.delay, o.stealth) + "\n" + o.script
+        val script = File(libDir, "libhook.so")
+        script.writeText(withJavaBridge(ctx, body))
+
+        emit(Progress(Stage.BUILD, 0.40f, "rebuilding the apk"))
+        val built = File(work, "built.apk")
+        val zw = ZipWriter(built)
+        var hadGadget = false
+        var hadCfg = false
+        var hadScript = false
+        try {
+            ZipFile(src).use { z ->
+                val entries = z.entries()
+                while (entries.hasMoreElements()) {
+                    val e = entries.nextElement()
+                    val name = e.name
+                    when {
+                        name == "AndroidManifest.xml" -> zw.addFile(name, manifestOut, false)
+                        dexOut.containsKey(name) -> zw.addFile(name, dexOut.getValue(name), false)
+                        name == GADGET_FILE -> { hadGadget = true; zw.addFile(name, gadget, true, 4096) }
+                        name == CFG_FILE -> { hadCfg = true; zw.addFile(name, cfg, true, 4096) }
+                        name == SCRIPT_FILE -> { hadScript = true; zw.addFile(name, script, true, 4096) }
+                        isSignatureFile(name) -> {}
+                        e.isDirectory -> zw.add(name, ByteArray(0), true)
+                        else -> {
+                            val tmp = File(work, "entry.bin")
+                            z.getInputStream(e).use { i -> tmp.outputStream().use { w -> i.copyTo(w) } }
+                            val stored = e.method == java.util.zip.ZipEntry.STORED
+                            val align = when {
+                                stored && name == "resources.arsc" -> 4
+                                stored && name.startsWith("lib/") && name.endsWith(".so") -> 4096
+                                else -> 0
+                            }
+                            zw.addFile(name, tmp, stored, align)
+                            tmp.delete()
+                        }
+                    }
+                }
+            }
+            // The game normally has none of these entries. Add the missing
+            // ones, otherwise the rebuilt apk calls a library it does not hold.
+            if (!hadGadget) zw.addFile(GADGET_FILE, gadget, true, 4096)
+            if (!hadCfg) zw.addFile(CFG_FILE, cfg, true, 4096)
+            if (!hadScript) zw.addFile(SCRIPT_FILE, script, true, 4096)
+            zw.finish()
+        } finally {
+            zw.close()
+        }
+
+        emit(Progress(Stage.SIGN, 0.62f, "signing"))
+        val cert = signer.certOf(certBytes)
+        val signed = File(work, "signed.apk")
+        val okSign = runCatching {
+            val sc = ApkSigner.SignerConfig.Builder("CERT", KeyConfig.Jca(priv), listOf(cert)).build()
+            ApkSigner.Builder(listOf(sc))
+                .setInputApk(built)
+                .setOutputApk(signed)
+                .setV1SigningEnabled(true)
+                .setV2SigningEnabled(true)
+                .setV3SigningEnabled(false)
+                .setMinSdkVersion(MIN_SDK)
+                .setCreatedBy("1.0 (Android)")
+                .build()
+                .sign()
+        }.isSuccess
+        if (!okSign) {
+            emit(Progress(Stage.SIGN, 0.66f, "the full signer refused it, using the fallback"))
+            built.copyTo(signed, overwrite = true)
+            V2.sign(signed, priv, certBytes, pub)
+        }
+
+        emit(Progress(Stage.VERIFY, 0.72f, "checking the signature"))
+        val check = ApkVerifier.Builder(signed).setMinCheckedPlatformVersion(MIN_SDK).build().verify()
+        if (!check.isVerified) {
+            throw IllegalStateException("the rebuilt apk did not verify: ${check.errors.firstOrNull() ?: "unknown reason"}")
+        }
+
+        emit(Progress(Stage.SAVE, 0.80f, "saving"))
+        val name = "ge-$pkg-${System.currentTimeMillis() / 1000}.apk"
+        val kept = File(ctx.cacheDir, name)
+        signed.copyTo(kept, overwrite = true)
+        var downloadFail: String? = null
+        runCatching { saveToDownloads(ctx, name, kept) }
+            .onSuccess { emit(Progress(Stage.SAVE, 0.86f, "saved to Downloads")) }
+            .onFailure {
+                downloadFail = it.message ?: "unknown reason"
+                Log.d("download copy failed: $downloadFail")
+                emit(Progress(Stage.SAVE, 0.86f, "download save failed: $downloadFail"))
+            }
+
+        val fail = downloadFail
+        if (!o.install) {
+            val doneNote = if (fail == null) "done, saved to Downloads"
+            else "built, but the Downloads copy failed: $fail"
+            emit(Progress(Stage.DONE, 1f, doneNote))
+        } else {
+            emit(Progress(Stage.SAVE, 0.90f, "handing it to the installer"))
+            val res = Installer.install(ctx, kept, pkg)
+            Log.d(res)
+            val saved = if (fail == null) "" else " (the Downloads copy failed: $fail)"
+            val doneNote = if (res == "installer started") {
+                "done, the installer should be up$saved"
+            } else {
+                "built, but the installer did not start: $res$saved"
+            }
+            emit(Progress(Stage.DONE, 1f, doneNote))
+        }
+    } finally {
+        work.deleteRecursively()
+    }
+}.flowOn(Dispatchers.IO)
+

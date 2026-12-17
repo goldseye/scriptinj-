@@ -18,8 +18,11 @@ const timer = setInterval(() => {
 
 function boot() {
   try {
-    const dom = new NativeFunction(exp('il2cpp_domain_get'), 'pointer', []);
-    const attach = new NativeFunction(exp('il2cpp_thread_attach'), 'void', ['pointer']);
+    const domFn = exp('il2cpp_domain_get');
+    const attachFn = exp('il2cpp_thread_attach');
+    if (!domFn || !attachFn) return;
+    const dom = new NativeFunction(domFn, 'pointer', []);
+    const attach = new NativeFunction(attachFn, 'void', ['pointer']);
     const d = dom();
     if (d.isNull()) return;
     attach(d);
@@ -46,11 +49,11 @@ function boot() {
     });
 
     if (imgName) {
-      const fnImg = new NativeFunction(imgName, 'pointer', ['pointer']);
       Interceptor.attach(imgName, {
         onLeave(r) {
           try {
-            const s = fnImg(r).readUtf8String();
+            if (!r || r.isNull()) return;
+            const s = r.readUtf8String();
             if (s) send('[asm] ' + s);
           } catch (e) {}
         }

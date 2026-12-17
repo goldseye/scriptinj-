@@ -1,0 +1,137 @@
+package ai.venice.goldeneyes
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+/**
+ * The app's own superuser grant.
+ *
+ * A rooted headset lets the helper run straight from the app, so live attach
+ * to a stock game needs no wireless debugging link. The root manager shows
+ * one prompt the first time. Without root the state is ABSENT at once and
+ * the patch path stays available.
+ */
+object Root {
+    enum class St { UNKNOWN, READY, DENIED, ABSENT }
+
+    val status = MutableStateFlow(St.UNKNOWN)
+
+    @Volatile private var suPath: String? = null
+    @Volatile private var legacy = false
+    private val gate = Mutex()
+
+    private val paths = listOf(
+        "/system/bin/su",
+        "/system/xbin/su",
+        "/sbin/su",
+        "/debug_ramdisk/su",
+        "/su/bin/su"
+    )
+
+    data class Res(val code: Int, val out: String)
+
+    private fun run(cmd: List<String>, timeoutMs: Long): Res {
+        var p: Process? = null
+        return try {
+            p = ProcessBuilder(cmd).redirectErrorStream(true).start()
+            val out = StringBuilder()
+            val reader = Thread {
+                runCatching {
+                    p.inputStream.bufferedReader().use { r ->
+                        val buf = CharArray(1024)
+                        while (true) {
+                            val n = r.read(buf)
+                            if (n < 0) break
+                            out.append(buf, 0, n)
+                        }
+                    }
+                }
+            }
+            reader.isDaemon = true
+            reader.start()
+            val done = p.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+            if (!done) {
+                p.destroyForcibly()
+                Res(124, "timed out")
+            } else {
+                reader.join(500)
+                Res(p.exitValue(), out.toString())
+            }
+        } catch (e: Exception) {
+            Res(127, e.message ?: e.javaClass.simpleName)
+        } finally {
+            runCatching { p?.destroy() }
+        }
+    }
+
+    /**
+     * Asks the root manager for access. A granted app returns at once with no
+     * prompt. Call with ask=false to skip the prompt when the answer is not
+     * needed yet.
+     */
+    suspend fun probe(ask: Boolean = true): Boolean = withContext(Dispatchers.IO) {
+        gate.withLock {
+            if (status.value == St.READY && suPath != null) return@withLock true
+            if (!ask && status.value != St.UNKNOWN) return@withLock false
+            status.value = St.UNKNOWN
+            val found = ArrayList<String>()
+            for (p in paths) if (File(p).exists()) found += p
+            if (found.isEmpty()) found += "su"
+            var denied = false
+            for (c in found) {
+                var r = run(listOf(c, "-c", "id"), 60_000)
+                if (r.code == 0 && r.out.contains("uid=0")) {
+                    suPath = c
+                    legacy = false
+                    status.value = St.READY
+                    return@withLock true
+                }
+                // Old AOSP su has no -c flag and takes a uid first.
+                if (r.code != 127 && r.code != 126 &&
+                    (r.out.contains("invalid uid/gid") || r.out.contains("unknown option", ignoreCase = true))
+                ) {
+                    val old = run(listOf(c, "0", "id"), 20_000)
+                    if (old.code == 0 && old.out.contains("uid=0")) {
+                        suPath = c
+                        legacy = true
+                        status.value = St.READY
+                        return@withLock true
+                    }
+                    r = old
+                }
+                if (r.code != 127 && r.code != 126) denied = true
+                if (r.code != 127 &&
+                    (r.out.contains("denied", ignoreCase = true) || r.out.contains("not allowed", ignoreCase = true))
+                ) {
+                    denied = true
+                }
+            }
+            suPath = null
+            legacy = false
+            status.value = if (denied) St.DENIED else St.ABSENT
+            false
+        }
+    }
+
+    /** Runs one command as root. Only call after [probe] returned true. */
+    suspend fun exec(cmd: String, timeoutMs: Long = 30_000): Res = withContext(Dispatchers.IO) {
+        val su = suPath ?: return@withContext Res(127, "no superuser")
+        val argv = if (legacy) listOf(su, "0", "sh", "-c", cmd) else listOf(su, "-c", cmd)
+        run(argv, timeoutMs)
+    }
+
+    /** True when the app can run commands as root right now. */
+    fun ready(): Boolean = status.value == St.READY && suPath != null
+
+    fun label(): String = when (status.value) {
+        St.READY -> "root ready"
+        St.DENIED -> "root denied"
+        St.ABSENT -> "no root"
+        St.UNKNOWN -> "checking root"
+    }
+}

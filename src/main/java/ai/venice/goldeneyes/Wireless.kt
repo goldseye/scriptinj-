@@ -3,6 +3,7 @@ package ai.venice.goldeneyes
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.os.Build
 import dadb.AdbKeyPair
 import dadb.Dadb
 import kotlinx.coroutines.CancellationException
@@ -24,6 +25,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
+import java.net.InetAddress
+import java.net.NetworkInterface
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.interfaces.RSAPrivateKey
@@ -63,20 +66,22 @@ object Wireless {
     }
 
     fun forget(ctx: Context) {
-        prefs(ctx).edit().clear().apply()
         close()
+        prefs(ctx).edit().clear().apply()
+        privFile(ctx).delete()
+        pubFile(ctx).delete()
         state.value = St("idle", "forgotten, pair again")
     }
 
     fun close() {
-        var old: Dadb? = null
-        synchronized(connectionLock) {
+        val old: Dadb? = synchronized(connectionLock) {
             gen++
             keep?.cancel()
             keep = null
-            old = adb
+            val previous = adb
             adb = null
             lastPort = 0
+            previous
         }
         runCatching { old?.close() }
         state.value = St("idle", "disconnected")
@@ -84,15 +89,39 @@ object Wireless {
 
     fun live(): Boolean = adb != null
 
+    private fun alive(d: Dadb): Boolean = runCatching {
+        val r = d.shell("echo ok")
+        r.exitCode == 0 && r.output.trim() == "ok"
+    }.getOrDefault(false)
+
     /** Retries quietly while the link is down and the device is known. */
     private fun watch(ctx: Context) {
         if (keep?.isActive == true) return
         keep = scope.launch {
+            val myGen = gen
             while (true) {
                 delay(RETRY_MS)
+                if (gen != myGen) return@launch
+                val current = adb
+                if (current != null) {
+                    if (alive(current)) continue
+                    val dropped = synchronized(connectionLock) {
+                        if (gen != myGen) return@launch
+                        if (adb === current) {
+                            adb = null
+                            lastPort = 0
+                            true
+                        } else false
+                    }
+                    runCatching { current.close() }
+                    if (!dropped) continue
+                    state.value = St("connecting", "link dropped, retrying")
+                } else {
+                    if (!paired(ctx)) continue
+                    state.value = St("connecting", "link dropped, retrying")
+                }
+                if (gen != myGen) return@launch
                 if (adb != null) continue
-                if (!paired(ctx)) continue
-                state.value = St("connecting", "link dropped, retrying")
                 connect(ctx, 0)
             }
         }
@@ -148,7 +177,7 @@ object Wireless {
         }.getOrNull()
     }
 
-    /** The raw 524 byte rsa public key struct, which is what the pairing handshake carries. */
+    /** The raw 524 byte rsa public key struct. Pairing base64-encodes it into the public key line. */
     private fun pubStruct(ctx: Context): ByteArray? = runCatching {
         val f = pubFile(ctx)
         if (!f.exists()) return null
@@ -174,15 +203,36 @@ object Wireless {
             Dadb.create("127.0.0.1", port, key, 350, 700)
         }.getOrNull() ?: return false
         return try {
-            val response = candidate.shell("echo ok")
-            response.exitCode == 0 && response.output.trim() == "ok"
-        } catch (_: Exception) {
-            false
+            alive(candidate)
         } finally {
             runCatching { candidate.close() }
         }
     }
 
+    private fun isLocalAddress(addr: InetAddress?): Boolean {
+        if (addr == null) return false
+        if (addr.isLoopbackAddress || addr.isAnyLocalAddress) return true
+        val raw = runCatching { addr.address }.getOrNull() ?: return false
+        val direct = runCatching {
+            val all = NetworkInterface.getNetworkInterfaces()
+            while (all.hasMoreElements()) {
+                val ni = all.nextElement()
+                if (!ni.isUp) continue
+                val addrs = ni.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val a = addrs.nextElement()
+                    if (a.address.contentEquals(raw)) return@runCatching true
+                }
+            }
+            false
+        }.getOrDefault(false)
+        if (direct) return true
+        return runCatching { NetworkInterface.getByInetAddress(addr) != null }.getOrDefault(false)
+    }
+
+    // NsdManager.resolveService is deprecated on 34+, but the replacement needs 34+.
+    // Keeping the older call is what lets this work down to minSdk 29.
+    @Suppress("DEPRECATION")
     private suspend fun portOf(ctx: Context, type: String, ms: Long): Int? =
         withContext(Dispatchers.IO) {
             if (ms <= 0L) return@withContext null
@@ -203,7 +253,13 @@ object Wireless {
 
                             override fun onServiceResolved(i: NsdServiceInfo) {
                                 resolving.set(false)
-                                if (i.port in 1..65535 && !done.isCompleted) {
+                                val hosts = ArrayList<InetAddress>()
+                                if (Build.VERSION.SDK_INT >= 34) {
+                                    runCatching { hosts.addAll(i.hostAddresses) }
+                                }
+                                runCatching { i.host?.let { hosts.add(it) } }
+                                val local = hosts.any { isLocalAddress(it) }
+                                if (local && i.port in 1..65535 && !done.isCompleted) {
                                     done.complete(i.port)
                                 }
                             }
@@ -260,22 +316,20 @@ object Wireless {
     private fun tryPort(ctx: Context, port: Int, expectedGeneration: Int): Boolean {
         if (port !in 1..65535) return false
         val fresh = newAdb(ctx, port) ?: return false
-        val check = runCatching { fresh.shell("echo ok") }.getOrNull()
-        if (check == null || check.exitCode != 0 || check.output.trim() != "ok") {
+        if (!alive(fresh)) {
             runCatching { fresh.close() }
             return false
         }
-        var old: Dadb? = null
-        synchronized(connectionLock) {
+        val prev: Dadb? = synchronized(connectionLock) {
             if (expectedGeneration != gen) {
                 runCatching { fresh.close() }
                 return false
             }
-            old = adb
+            val old = adb
             adb = fresh
             lastPort = port
+            old
         }
-        val prev = old
         if (prev != null && prev !== fresh) runCatching { prev.close() }
         return true
     }
@@ -290,11 +344,17 @@ object Wireless {
         connect(ctx, 0)
     }
 
-    suspend fun pair(ctx: Context, code: String, manualPort: Int = 0) {
+    suspend fun pair(ctx: Context, code: String, manualPort: Int = 0, connectPort: Int = 0) {
+        val mine = gen
         withContext(Dispatchers.IO) {
+            if (mine != gen) return@withContext
             state.value = St("pairing", "looking for the pairing port")
             if (manualPort != 0 && manualPort !in 1..65535) {
                 state.value = St("idle", "invalid pairing port")
+                return@withContext
+            }
+            if (connectPort != 0 && connectPort !in 1..65535) {
+                state.value = St("idle", "invalid debug port")
                 return@withContext
             }
             if (!code.trim().matches(Regex("[0-9]{6}"))) {
@@ -307,18 +367,19 @@ object Wireless {
                 state.value = St("idle", keyErr)
                 return@withContext
             }
+            if (mine != gen) return@withContext
             val pub = pubStruct(ctx)
             val priv = privateKey(ctx)
             if (pub == null || priv == null) {
                 state.value = St("idle", "the key file could not be read back")
                 return@withContext
             }
-            Pairing.remember(priv)
             val port = if (manualPort > 0) manualPort else portOf(ctx, PAIR_TYPE, 15_000)
             if (port == null) {
-                state.value = St("idle", "no pairing port, open the pair-with-code dialog and leave it up")
+                state.value = St("idle", "no pairing port found, type the port shown in the pair dialog")
                 return@withContext
             }
+            if (mine != gen) return@withContext
             // No liveness probe here. adbd takes one handshake at a time, and a
             // socket that connects and drops leaves the server waiting, so the
             // real attempt gets turned away.
@@ -330,18 +391,21 @@ object Wireless {
             } catch (e: Exception) {
                 "${e.javaClass.simpleName}: ${e.message}"
             }
+            if (mine != gen) return@withContext
             if (err != null) {
                 Log.d("pairing failed: $err")
                 state.value = St("idle", "pairing failed: $err")
                 return@withContext
             }
             prefs(ctx).edit().putBoolean("paired", true).apply()
-            // the connect port is a different number from the pairing port, so
-            // ask the headset for it while the dialog is still open
-            state.value = St("paired", "paired, finding the connect port")
-            val next = portOf(ctx, CONNECT_TYPE, 10_000)
+            // the connect port is a different number from the pairing port. use the
+            // one the user typed when there is one, or ask the headset for it.
+            state.value = St("paired", if (connectPort > 0) "paired, connecting on port $connectPort" else "paired, finding the connect port")
+            val next = if (connectPort > 0) connectPort else portOf(ctx, CONNECT_TYPE, 10_000)
+            if (mine != gen) return@withContext
             if (next != null) markPaired(ctx, next)
             delay(600)
+            if (mine != gen) return@withContext
             connect(ctx, next ?: 0)
         }
     }
@@ -359,10 +423,21 @@ object Wireless {
                     state.value = St("idle", keyErr)
                     return@withContext
                 }
-                privateKey(ctx)?.let { Pairing.remember(it) }
                 val adbKey = runCatching { AdbKeyPair.read(privFile(ctx), pubFile(ctx)) }.getOrNull()
                 if (adbKey == null) {
                     state.value = St("idle", "the saved ADB key could not be loaded")
+                    return@withContext
+                }
+                val current = adb
+                if (current != null && alive(current)) {
+                    if (mine != gen) return@withContext
+                    val p = lastPort
+                    synchronized(connectionLock) {
+                        if (mine != gen || adb !== current) return@withContext
+                        if (p > 0) markPaired(ctx, p)
+                        watch(ctx)
+                        state.value = St("connected", "connected on port $p", connected = true)
+                    }
                     return@withContext
                 }
                 state.value = St("connecting", "looking for the debug port")
@@ -403,9 +478,18 @@ object Wireless {
                     }
                 }
                 if (mine != gen) return@withContext
+                val hadPort = lastPort
+                val stale: Dadb? = synchronized(connectionLock) {
+                    if (mine != gen) return@withContext
+                    val old = adb
+                    adb = null
+                    lastPort = 0
+                    old
+                }
+                if (stale != null) runCatching { stale.close() }
                 if (!paired(ctx)) {
                     state.value = St("idle", "no debug port answered, pair first or turn wireless debugging on")
-                } else if (saved > 0 || lastPort > 0) {
+                } else if (saved > 0 || hadPort > 0) {
                     state.value = St("idle", "no debug port answered, turn wireless debugging back on")
                 } else {
                     state.value = St("idle", "no debug port answered, is wireless debugging on?")
@@ -414,12 +498,12 @@ object Wireless {
         }
     }
 
-    private fun validPackageName(pkg: String): Boolean =
+    fun validPackageName(pkg: String): Boolean =
         pkg.length in 1..255 && pkg.matches(
             Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)*")
         )
 
-    private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+    fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 
     private fun validRemotePath(path: String): Boolean {
         if (path.length !in 2..3500 || !path.startsWith('/') || path.endsWith('/')) return false
@@ -458,15 +542,6 @@ object Wireless {
             throw IOException("remote SHA-256 output was invalid")
         }
         return hash
-    }
-
-    suspend fun running(pkg: String): Boolean = withContext(Dispatchers.IO) {
-        if (!validPackageName(pkg)) return@withContext false
-        val d = adb ?: return@withContext false
-        runCatching {
-            val result = d.shell("pidof ${shellQuote(pkg)}")
-            result.exitCode == 0 && result.output.trim().isNotEmpty()
-        }.getOrDefault(false)
     }
 
     suspend fun exec(cmd: String): String = withContext(Dispatchers.IO) {
@@ -595,19 +670,5 @@ object Wireless {
         } finally {
             runCatching { tmp.delete() }
         }
-    }
-
-    suspend fun push(pkg: String, text: String): String = withContext(Dispatchers.IO) {
-        if (!validPackageName(pkg)) return@withContext "invalid Android package name"
-        val d = adb ?: return@withContext "not connected"
-        val dir = "/sdcard/Android/data/$pkg/files"
-        try {
-            shellChecked(d, "mkdir -p ${shellQuote(dir)}")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            return@withContext "could not create app files directory: ${e.message ?: "unknown error"}"
-        }
-        pushText("$dir/ge.js", text)
     }
 }

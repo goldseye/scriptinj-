@@ -14,7 +14,8 @@ object V2 {
     private const val MAGIC = "APK Sig Block 42"
     private const val BLOCK_ID = 0x7109871a
     private const val PAD_ID = 0x42726577
-    private const val DIGEST_ALG = 1
+    // APK Signature Scheme v2 ID for RSASSA-PKCS1-v1_5 with SHA-256.
+    private const val SIG_ALG = 0x0103
     private const val CHUNK = 1 shl 20
 
     private fun le32(v: Int): ByteArray =
@@ -28,21 +29,14 @@ object V2 {
     private fun read32(b: ByteArray, o: Int): Int =
         ByteBuffer.wrap(b, o, 4).order(ByteOrder.LITTLE_ENDIAN).int
 
-    private fun eocdOf(tail: ByteArray): Int? {
-        if (tail.size < 22) return null
-        for (i in tail.size - 22 downTo 0) {
-            if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4B.toByte() &&
-                tail[i + 2] == 0x05.toByte() && tail[i + 3] == 0x06.toByte()
-            ) {
-                val c = ByteBuffer.wrap(tail, i + 20, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
-                if (i + 22 + c == tail.size) return i
-            }
-        }
-        return null
+    /** Prefixes the concatenation of parts with its uint32 little-endian length. */
+    private fun lp(vararg parts: ByteArray): ByteArray {
+        val body = ByteArrayOutputStream().apply { parts.forEach { write(it) } }.toByteArray()
+        return ByteArrayOutputStream().apply { write(le32(body.size)); write(body) }.toByteArray()
     }
 
-    /** Feeds one buffer into the chunked digest the v2 scheme expects. */
-    private fun chunkInto(md: MessageDigest, buf: ByteArray) {
+    /** Adds the chunk digests for one section. Sections never share a chunk. */
+    private fun chunkInto(buf: ByteArray, out: MutableList<ByteArray>) {
         var p = 0
         while (p < buf.size) {
             val n = minOf(CHUNK, buf.size - p)
@@ -50,7 +44,7 @@ object V2 {
             h.update(0xa5.toByte())
             h.update(le32(n))
             h.update(buf, p, n)
-            md.update(h.digest())
+            out += h.digest()
             p += n
         }
     }
@@ -68,10 +62,6 @@ object V2 {
             val cdOff = read32(tail, eocd + 16)
             require(cdOff > 0 && cdSize > 0) { "central directory out of range" }
 
-            val sigLen = (key.modulus.bitLength() + 7) / 8
-            val digestsLen = 12 + 32
-            val certsLen = 4 + cert.size
-
             val head = ByteArray(cdOff)
             raf.seek(0)
             raf.readFully(head)
@@ -79,57 +69,68 @@ object V2 {
             raf.seek(cdOff.toLong())
             raf.readFully(cd)
 
-            fun build(pad: Int, digest: ByteArray): ByteArray {
-                val attrs = ByteArrayOutputStream().apply {
-                    write(le64((12 + pad - 8).toLong())); write(le32(PAD_ID)); write(ByteArray(pad))
-                }.toByteArray()
-                val digests = ByteArrayOutputStream().apply {
-                    write(le32(DIGEST_ALG)); write(le32(digest.size)); write(digest)
-                }.toByteArray()
+            fun build(digest: ByteArray): ByteArray {
+                val digestEntry = lp(le32(SIG_ALG), le32(digest.size), digest)
+                val digests = lp(digestEntry)
+                val certs = lp(lp(cert))
+                val attrs = lp()
                 val signed = ByteArrayOutputStream().apply {
-                    write(le32(digests.size)); write(digests)
-                    write(le32(certsLen)); write(le32(cert.size)); write(cert)
-                    write(le32(attrs.size)); write(attrs)
+                    write(digests)
+                    write(certs)
+                    write(attrs)
                 }.toByteArray()
-                val toSign = ByteArrayOutputStream().apply { write(le32(signed.size)); write(signed) }.toByteArray()
-                val sig = Signature.getInstance("SHA256withRSA").apply { initSign(key); update(toSign) }.sign()
+                val sig = Signature.getInstance("SHA256withRSA").apply { initSign(key); update(signed) }.sign()
+                val signature = lp(le32(SIG_ALG), le32(sig.size), sig)
+                val signatures = lp(signature)
                 val signer = ByteArrayOutputStream().apply {
-                    write(le32(signed.size)); write(signed)
-                    write(le32(sig.size)); write(sig)
-                    write(le32(pub.size)); write(pub)
+                    write(lp(signed))
+                    write(signatures)
+                    write(lp(pub))
                 }.toByteArray()
-                val value = ByteArrayOutputStream().apply { write(le32(signer.size)); write(signer) }.toByteArray()
+                val value = lp(lp(signer))
                 return ByteArrayOutputStream().apply {
                     write(le64((4 + value.size).toLong())); write(le32(BLOCK_ID)); write(value)
                 }.toByteArray()
             }
 
-            // pass one: settle the size so the padding to a 4 KiB boundary is known
-            val skeleton = build(0, ByteArray(32))
-            val fixed = 8 + skeleton.size + 8 + 16
-            val pad = (4096 - (fixed % 4096)) % 4096
-            val blockLen = 8 + skeleton.size + pad + 8 + 16
+            // Settle the padding pair so the whole signing block is a multiple of 4 KiB.
+            val skeleton = build(ByteArray(32))
+            val baseLen = 8 + skeleton.size + 12 + 8 + 16
+            val padBytes = (4096 - (baseLen % 4096)) % 4096
+            val totalLen = baseLen + padBytes
+            val outerLen = totalLen - 8
 
-            // the EOCD is part of the digest, with the cd offset moved past the block
-            val patchedEocd = tail.copyOfRange(eocd, tailLen)
-            ByteBuffer.wrap(patchedEocd, 16, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(cdOff + blockLen)
+            // The digest uses the original EOCD offset, which points at the head end.
+            val digestEocd = tail.copyOfRange(eocd, tailLen)
+            val patchedEocd = digestEocd.copyOf()
+            ByteBuffer.wrap(patchedEocd, 16, 4).order(ByteOrder.LITTLE_ENDIAN).putInt(cdOff + totalLen)
 
-            val outer = MessageDigest.getInstance("SHA-256")
-            chunkInto(outer, head)
-            chunkInto(outer, cd)
-            chunkInto(outer, patchedEocd)
-            val digest = outer.digest()
+            val chunkDigests = ArrayList<ByteArray>()
+            chunkInto(head, chunkDigests)
+            chunkInto(cd, chunkDigests)
+            chunkInto(digestEocd, chunkDigests)
+            val digest = MessageDigest.getInstance("SHA-256").apply {
+                update(0x5a.toByte())
+                update(le32(chunkDigests.size))
+                chunkDigests.forEach { update(it) }
+            }.digest()
 
-            val pair = build(pad, digest)
-            check(8 + pair.size + 8 + 16 == blockLen) { "block length drifted" }
+            val pair = build(digest)
+            val padPair = ByteArrayOutputStream().apply {
+                write(le64((4 + padBytes).toLong()))
+                write(le32(PAD_ID))
+                write(ByteArray(padBytes))
+            }.toByteArray()
+            check(8 + pair.size + padPair.size + 8 + 16 == totalLen) { "block length drifted" }
 
             val block = ByteArrayOutputStream().apply {
-                write(le64((pair.size + 8 + 16).toLong()))
+                write(le64(outerLen.toLong()))
                 write(pair)
-                write(le64((pair.size + 8 + 16).toLong()))
+                write(padPair)
+                write(le64(outerLen.toLong()))
                 write(MAGIC.toByteArray(Charsets.US_ASCII))
             }.toByteArray()
-            check(block.size == blockLen) { "block length drifted" }
+            check(block.size == totalLen) { "block length drifted" }
 
             raf.seek(cdOff.toLong())
             raf.write(block)

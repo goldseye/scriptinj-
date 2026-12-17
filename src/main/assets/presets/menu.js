@@ -15,6 +15,8 @@ const timer = setInterval(() => {
 }, 500);
 
 const GE = {};
+let clickSeq = 0;
+let runSeq = 0;
 
 function boot() {
   try {
@@ -81,9 +83,13 @@ function boot() {
       for (let i = 0; i < args.length; i++) {
         const a = args[i];
         const slot = Memory.alloc(8);
+        slot.writeU64(0);
         if (typeof a === 'number') {
           if (Number.isInteger(a)) slot.writeInt(a);
           else slot.writeFloat(a);
+        } else if (a && typeof a === 'object' && typeof a.f === 'number') {
+          // Float argument, even when the value is a whole number such as 1.0.
+          slot.writeFloat(a.f);
         } else {
           slot.writePointer(GE.newStr(Memory.allocUtf8String(String(a))));
         }
@@ -93,7 +99,7 @@ function boot() {
 
       GE.attach(GE.dom());
       const exc = Memory.alloc(ps);
-      GE.invoke(m, GE.instanceOf(k), params, exc);
+      GE.invoke(m, GE.instanceOf(k), args.length ? params : NULL, exc);
       const e = exc.readPointer();
       if (!e.isNull()) return 'threw';
       return 'ok';
@@ -146,12 +152,113 @@ function ui(act) {
   const G = Java.use('android.graphics.Color');
   const CL = Java.use('android.view.View$OnClickListener');
 
+  function clickListener(fn) {
+    const C = Java.registerClass({
+      name: 'ai.venice.goldeneyes.GeClick' + (++clickSeq) + '_' + Date.now().toString(36),
+      implements: [CL],
+      methods: {
+        onClick() {
+          try { fn(); } catch (e) { send('[menu] click ' + e); }
+        }
+      }
+    });
+    return C.$new();
+  }
+
+  function runnable(fn) {
+    const R = Java.use('java.lang.Runnable');
+    const C = Java.registerClass({
+      name: 'ai.venice.goldeneyes.GeRun' + (++runSeq) + '_' + Date.now().toString(36),
+      implements: [R],
+      methods: {
+        run() {
+          try { fn(); } catch (e) { send('[menu] run ' + e); }
+        }
+      }
+    });
+    return C.$new();
+  }
+
   const box = V.$new(act);
   box.setOrientation(1);
   box.setBackgroundColor(G.parseColor('#E6141414'));
   box.setPadding(24, 24, 24, 24);
   box.setX(60);
   box.setY(160);
+
+  const tab = T.$new(act);
+  tab.setText('GE');
+  tab.setTextColor(G.parseColor('#FFD4AF37'));
+  tab.setBackgroundColor(G.parseColor('#E6141414'));
+  tab.setPadding(22, 12, 22, 12);
+  tab.setTextSize(13);
+  tab.setX(60);
+  tab.setY(160);
+  tab.setVisibility(4);
+
+  let open = false;
+
+  function fadeIn(view, dur) {
+    try {
+      view.animate().cancel();
+      view.setAlpha(0);
+      view.setTranslationY(26);
+      const a = view.animate().alpha(1).translationY(0);
+      a.setDuration(dur);
+      a.start();
+    } catch (e) {
+      try { view.setAlpha(1); } catch (e2) {}
+      try { view.setTranslationY(0); } catch (e2) {}
+    }
+  }
+
+  function showTab() {
+    try { tab.setVisibility(0); } catch (e) {}
+    fadeIn(tab, 160);
+  }
+
+  function showBox() {
+    if (open) return;
+    open = true;
+    try { tab.setVisibility(4); } catch (e) {}
+    try { box.setVisibility(0); } catch (e) {}
+    fadeIn(box, 190);
+  }
+
+  function hideBox() {
+    if (!open) return;
+    open = false;
+    let started = false;
+    try {
+      box.animate().cancel();
+      const a = box.animate().alpha(0).translationY(26);
+      a.setDuration(150);
+      a.start();
+      started = true;
+    } catch (e) {
+      started = false;
+    }
+    const finish = () => {
+      try {
+        if (open) return;
+        box.setVisibility(4);
+        showTab();
+      } catch (e) {
+        send('[menu] hide ' + e);
+      }
+    };
+    if (!started) {
+      finish();
+      return;
+    }
+    try {
+      box.postDelayed(runnable(finish), 170);
+    } catch (e) {
+      finish();
+    }
+  }
+
+  tab.setOnClickListener(clickListener(() => showBox()));
 
   const title = T.$new(act);
   title.setText('GOLDENEYE');
@@ -164,21 +271,19 @@ function ui(act) {
     b.setText(label);
     b.setTextColor(G.parseColor('#FFD4AF37'));
     b.setBackgroundColor(G.parseColor('#FF242424'));
-    b.setOnClickListener(CL.$new({
-      onClick: () => {
-        try {
-          const r = fn();
-          if (r) send('[menu] ' + label + ': ' + r);
-        } catch (e) { send('[menu] ' + label + ' ' + e); }
-      }
+    b.setOnClickListener(clickListener(() => {
+      try {
+        const r = fn();
+        if (r) send('[menu] ' + label + ': ' + r);
+      } catch (e) { send('[menu] ' + label + ' ' + e); }
     }));
     box.addView(b);
   }
 
   btn('dump hooks', () => { GE.dump(); return 'armed'; });
-  btn('2x speed', () => GE.call('UnityEngine', 'Time', 'set_timeScale', [2.0]));
-  btn('normal speed', () => GE.call('UnityEngine', 'Time', 'set_timeScale', [1.0]));
-  btn('long arms', () => GE.call('', 'PlayerArms', 'set_armLength', [1.8]));
+  btn('2x speed', () => GE.call('UnityEngine', 'Time', 'set_timeScale', [{ f: 2 }]));
+  btn('normal speed', () => GE.call('UnityEngine', 'Time', 'set_timeScale', [{ f: 1 }]));
+  btn('long arms', () => GE.call('', 'PlayerArms', 'set_armLength', [{ f: 1.8 }]));
   btn('own cosmetics', () => GE.call('', 'Cosmetics', 'UnlockAll', []));
   btn('own items', () => GE.call('', 'Inventory', 'UnlockAll', []));
   btn('own blocks', () => GE.call('', 'Blocks', 'UnlockAll', []));
@@ -189,9 +294,11 @@ function ui(act) {
   const close = B.$new(act);
   close.setText('hide');
   close.setTextColor(G.parseColor('#FF8A8A8A'));
-  close.setOnClickListener(CL.$new({ onClick: () => box.setVisibility(8) }));
+  close.setOnClickListener(clickListener(() => hideBox()));
   box.addView(close);
 
+  act.addContentView(tab, LP.$new(-2, -2));
   act.addContentView(box, LP.$new(-2, -2));
+  showBox();
   send('[menu] ready');
 }

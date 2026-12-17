@@ -6,13 +6,14 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.drawable.toBitmap
 
 /**
- * Launcher icons, decoded once off the main thread and kept. Misses are remembered
- * too, so a package with no icon is not retried on every redraw.
+ * Launcher icons, decoded once and kept. Call from a background thread.
+ * Misses are remembered too, so a package with no icon is not retried on every redraw.
  */
 object Thumbs {
     private val cache = HashMap<String, ImageBitmap>()
     private val missed = HashSet<String>()
 
+    @Synchronized
     fun of(ctx: Context, pkg: String): ImageBitmap? {
         cache[pkg]?.let { return it }
         if (pkg in missed) return null
@@ -22,9 +23,5 @@ object Thumbs {
         }.getOrNull()
         if (bmp == null) missed += pkg else cache[pkg] = bmp
         return bmp
-    }
-
-    fun preload(ctx: Context, pkgs: List<String>) {
-        pkgs.forEach { of(ctx, it) }
     }
 }

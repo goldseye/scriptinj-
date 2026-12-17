@@ -208,7 +208,13 @@ object Sounds {
             return t
         }
 
+        /** Builds the first track ahead of the first click so it plays at once. */
+        fun prime() {
+            if (slots[0] == null) slots[0] = runCatching { build() }.getOrNull()
+        }
+
         fun fire() {
+            if (slots[0] == null) prime()
             val slot = slots[next] ?: runCatching { build() }.getOrNull()?.also { slots[next] = it } ?: return
             next = (next + 1) % slots.size
             runCatching {
@@ -224,13 +230,19 @@ object Sounds {
         }
     }
 
+    @Synchronized
     fun play(ctx: Context, kind: SoundKind) {
         runCatching { cache.getOrPut(kind) { Voice(render(kind)) }.fire() }
         if (kind == SoundKind.CLICK || kind == SoundKind.TOGGLE || kind == SoundKind.SLIDER) buzz(ctx, kind)
     }
 
-    /** Kept so older call sites still resolve. */
-    fun click(ctx: Context) = play(ctx, SoundKind.CLICK)
+    /** Renders and prepares every sound on a background thread at app start. */
+    @Synchronized
+    fun warm() {
+        for (k in SoundKind.values()) {
+            runCatching { cache.getOrPut(k) { Voice(render(k)) }.prime() }
+        }
+    }
 
     private fun buzz(ctx: Context, kind: SoundKind) {
         runCatching {

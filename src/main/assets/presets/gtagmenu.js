@@ -1,398 +1,1552 @@
-// goldeneyes preset: floating menu
-// Yeeps / Gorilla Tag / Animal Company / any il2cpp unity vr game.
-// aim with your head, hold the dot on a button for 0.6s to press it.
+// ============================================================================
+//  GORILLA TAG MENU v2.0  —  gtagmenu.js
+//  Yeeps-style world panel layout: 6 category tiles and a SETTINGS bar,
+//  hand/head pointer, RT/A click, X/Start open, scroll rows, sliders, panic,
+//  unload. Classes and hooks are resolved at runtime.
+// ============================================================================
 
-const G = (() => {
-  const m = Process.findModuleByName('libil2cpp.so');
-  if (!m) return null;
-  const f = (n, r, a) => {
-    const p = m.findExportByName(n);
-    return p ? new NativeFunction(p, r, a) : null;
+(function () {
+  'use strict';
+  if (globalThis.__GORILLAMENU) { try { globalThis.__GORILLAMENU.dispose(); } catch (e) {} }
+
+  const PW = 0.40, PH = 0.30, ROW_H = 0.026, ROW_GAP = 0.002;
+  const ROWS = 5, VIEW_H = ROWS * ROW_H + (ROWS - 1) * ROW_GAP;
+  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v2.0';
+  const TOUCH_R = 0.85, TOUCH_CD = 450, AIM_DEG = 13, AIM_MAX = 30, AIM_CD = 350;
+  const CHAR_SIZE = 0.0028, LIST_W = PW - 0.06;
+  const PTR64 = Process.pointerSize === 8;
+  const BOX = PTR64 ? 0x10 : 0x8;
+  const STRLEN = PTR64 ? 0x10 : 8, STRCH = STRLEN + 4;
+  const ARRLEN = PTR64 ? 0x18 : 0xc, ARR0 = PTR64 ? 0x20 : 0x10;
+  const LEGACY = { menu: 357, a: 350, b: 351, lg: 354, rg: 355, lstick: 358, rstick: 359 };
+
+  const THEMES = {
+    dark:  { bg: '#141414', card: '#242424', hot: '#333333', line: '#3A3A3A',
+             ink: '#F2F2F2', dim: '#8A8A8A', accent: '#D4AF37', danger: '#8E2B2B' },
+    light: { bg: '#EDEAE3', card: '#DCD7CC', hot: '#CFC8B9', line: '#BDB6A6',
+             ink: '#16130E', dim: '#6B6357', accent: '#8A6D1F', danger: '#A33B3B' }
   };
-  const P = 'pointer', V = 'void', I = 'int', U = 'uint', Z = 'uint8';
-  const a = {
-    dg: f('il2cpp_domain_get', P, []),
-    da: f('il2cpp_domain_get_assemblies', P, [P, P]),
-    ai: f('il2cpp_assembly_get_image', P, [P]),
-    cn: f('il2cpp_class_from_name', P, [P, P, P]),
-    cm: f('il2cpp_class_get_methods', P, [P, P]),
-    ct: f('il2cpp_class_get_type', P, [P]),
-    to: f('il2cpp_type_get_object', P, [P]),
-    mn: f('il2cpp_method_get_name', P, [P]),
-    mp: f('il2cpp_method_get_param_count', U, [P]),
-    ri: f('il2cpp_runtime_invoke', P, [P, P, P, P]),
-    ta: f('il2cpp_thread_attach', P, [P]),
-    sn: f('il2cpp_string_new', P, [P])
+
+  // ------------------------------------------------------------------- il2cpp
+  function gexp(n) { try { return Module.getGlobalExportByName(n); } catch (e) { try { return Module.getExportByName(null, n); } catch (e2) { return null; } } }
+  function nf(n, r, a) { const p = gexp(n); return p ? new NativeFunction(p, r, a) : null; }
+
+  function resolveF() {
+  const F = {
+    domGet: nf('il2cpp_domain_get', 'pointer', []),
+    domAsm: nf('il2cpp_domain_get_assemblies', 'pointer', ['pointer', 'pointer']),
+    asmImg: nf('il2cpp_assembly_get_image', 'pointer', ['pointer']),
+    clsName: nf('il2cpp_class_from_name', 'pointer', ['pointer', 'pointer', 'pointer']),
+    mFrom: nf('il2cpp_class_get_method_from_name', 'pointer', ['pointer', 'pointer', 'int']),
+    meths: nf('il2cpp_class_get_methods', 'pointer', ['pointer', 'pointer']),
+    mName: nf('il2cpp_method_get_name', 'pointer', ['pointer']),
+    mPar: nf('il2cpp_method_get_param_count', 'uint32', ['pointer']),
+    fFrom: nf('il2cpp_class_get_field_from_name', 'pointer', ['pointer', 'pointer']),
+    fOff: nf('il2cpp_field_get_offset', 'int32', ['pointer']),
+    fStatic: nf('il2cpp_field_static_get_value', 'void', ['pointer', 'pointer']),
+    invoke: nf('il2cpp_runtime_invoke', 'pointer', ['pointer', 'pointer', 'pointer', 'pointer']),
+    clsType: nf('il2cpp_class_get_type', 'pointer', ['pointer']),
+    typeObj: nf('il2cpp_type_get_object', 'pointer', ['pointer']),
+    strNew: nf('il2cpp_string_new', 'pointer', ['pointer']),
+    threadAttach: nf('il2cpp_thread_attach', 'pointer', ['pointer']),
+    objNew: nf('il2cpp_object_new', 'pointer', ['pointer']),
+    objInit: nf('il2cpp_runtime_object_init', 'void', ['pointer']),
+    mRet: nf('il2cpp_method_get_return_type', 'pointer', ['pointer']),
+    mParam: nf('il2cpp_method_get_param', 'pointer', ['pointer', 'uint32']),
+    tType: nf('il2cpp_type_get_type', 'int32', ['pointer']),
+    tClass: nf('il2cpp_class_from_il2cpp_type', 'pointer', ['pointer']),
+    kName: nf('il2cpp_class_get_name', 'pointer', ['pointer']),
+    isAssign: nf('il2cpp_class_is_assignable_from', 'bool', ['pointer', 'pointer'])
   };
-  for (const k in a) if (!a[k]) return null;
-  const dom = a.dg();
-  a.ta(dom);
-  const cnt = Memory.alloc(8);
-  const list = a.da(dom, cnt);
-  const n = cnt.readU32();
-  const imgs = [];
-  for (let i = 0; i < n; i++) imgs.push(list.add(i * 8).readPointer());
+  if (!F.clsName || !F.invoke || !F.strNew || !F.clsType || !F.typeObj || !F.threadAttach || !F.objNew) return null;
+  return F;
+  }
 
-  function cls(ns, name) {
-    const n1 = Memory.allocUtf8String(ns);
-    const n2 = Memory.allocUtf8String(name);
-    for (let i = 0; i < imgs.length; i++) {
-      const k = a.cn(imgs[i], n1, n2);
-      if (k && !k.isNull()) return k;
+  // On a patched copy the gadget starts before Unity loads libil2cpp.
+  let bootTries = 0;
+  function boot() {
+    const F = resolveF();
+    let ready = false;
+    if (F) {
+      try {
+        const dom = F.domGet ? F.domGet() : null;
+        if (dom && !dom.isNull() && F.domAsm) {
+          const n = Memory.alloc(8);
+          F.domAsm(dom, n);
+          ready = n.readU32() > 0;
+        }
+      } catch (e) { ready = false; }
     }
-    return null;
-  }
-
-  function meth(k, name, argc) {
-    const it = Memory.alloc(8);
-    it.writePointer(ptr(0));
-    for (let guard = 0; guard < 4096; guard++) {
-      const mm = a.cm(k, it);
-      if (!mm || mm.isNull()) return null;
-      if (a.mn(mm).readUtf8String() === name && a.mp(mm) === argc) return mm;
+    if (!ready) {
+      bootTries++;
+      if (bootTries > 240) throw new Error('il2cpp missing');
+      setTimeout(boot, 500);
+      return;
     }
-    return null;
+    init(F);
   }
 
-  function type(k) {
-    return a.to(a.ct(k));
-  }
+  function init(F) {
+  const DOM = (() => { try { return F.domGet ? F.domGet() : null; } catch (e) { return null; } })();
+  if (DOM && F.threadAttach) { try { F.threadAttach(DOM); } catch (e) {} }
 
-  function call(mm, obj, vals) {
-    let arr = ptr(0);
-    if (vals && vals.length) {
-      arr = Memory.alloc(vals.length * 8);
-      for (let i = 0; i < vals.length; i++) arr.add(i * 8).writePointer(vals[i]);
+  const SSTR = new Map();
+  function cstr(s) {
+    let p = SSTR.get(s);
+    if (!p) {
+      if (SSTR.size > 4096) SSTR.clear();
+      p = Memory.allocUtf8String(String(s));
+      SSTR.set(s, p);
     }
-    return a.ri(mm, obj, arr, ptr(0));
+    return p;
+  }
+  function jstr(s) { try { const p = F.strNew(cstr(s)); return p && !p.isNull() ? p : null; } catch (e) { return null; } }
+  function il2Str(p, max) {
+    try {
+      if (!p || p.isNull()) return '';
+      const len = p.add(STRLEN).readS32();
+      const lim = max || 256;
+      if (len <= 0 || len > lim) return '';
+      return p.add(STRCH).readUtf16String(len) || '';
+    } catch (e) { return ''; }
   }
 
-  function find(k) {
-    const o = cls('UnityEngine', 'Object');
-    const mm = o && meth(o, 'FindObjectsOfType', 1);
-    if (!mm) return [];
-    const t = Memory.alloc(8);
-    t.writePointer(type(k));
-    const arr = call(mm, ptr(0), [t]);
-    if (!arr || arr.isNull()) return [];
-    const len = arr.add(0x18).readS32();
+  const IMGS = (() => {
     const out = [];
-    for (let i = 0; i < len && i < 4096; i++) {
-      const p = arr.add(0x20 + i * 8).readPointer();
-      if (p && !p.isNull()) out.push(p);
+    try {
+      const dom = DOM || F.domGet(); const n = Memory.alloc(8);
+      const arr = F.domAsm(dom, n); const len = n.readU32();
+      for (let i = 0; i < len && i < 512; i++) {
+        const a = arr.add(i * Process.pointerSize).readPointer();
+        if (a.isNull()) continue;
+        const im = F.asmImg(a); if (im && !im.isNull()) out.push(im);
+      }
+    } catch (e) {}
+    return out;
+  })();
+
+  const CC = new Map();
+  function cls(ns, name) {
+    const k = ns + '|' + name;
+    if (CC.has(k)) return CC.get(k);
+    let r = null;
+    for (const im of IMGS) { const c = F.clsName(im, cstr(ns), cstr(name)); if (c && !c.isNull()) { r = c; break; } }
+    if (r) CC.set(k, r); // missing classes are retried after a rescan
+    return r;
+  }
+  function clsIn(pairs) {
+    for (const p of pairs) { const k = cls(p[0], p[1]); if (k) return k; }
+    return null;
+  }
+  function clsLabel(k) {
+    try { const n = k && F.kName ? F.kName(k) : null; return n && !n.isNull() ? n.readUtf8String() : '?'; } catch (e) { return '?'; }
+  }
+
+  const G = {};
+  const SCR = Memory.alloc(1024);
+  const EXC = Memory.alloc(Process.pointerSize);
+  let LAST_THREW = false;
+  let ring = 0;
+  const MC = new Map(), TYPES = new Map(), RTC = new Map();
+  function slot() { return SCR.add(256 + (ring++ % 48) * 16); }
+  G.b8 = (v) => { const p = slot(); p.writeS64(0); p.writeU8(v ? 1 : 0); return p; };
+  G.f32 = (v) => { const p = slot(); p.writeS64(0); p.writeFloat(v); return p; };
+  G.f64 = (v) => { const p = slot(); p.writeS64(0); p.writeDouble(v); return p; };
+  G.i32 = (v) => { const p = slot(); p.writeS64(0); p.writeS32(v); return p; };
+  G.i64 = (v) => { const p = slot(); p.writeS64(Math.trunc(v)); return p; };
+  G.num = (tc, v) => {
+    const p = slot(); const n = Math.trunc(v);
+    p.writeS64(0);
+    if (tc === 0x03) p.writeU16(n & 0xffff);
+    else if (tc === 0x04) p.writeS8(n);
+    else if (tc === 0x05) p.writeU8(n & 0xff);
+    else if (tc === 0x06) p.writeS16(n);
+    else if (tc === 0x07) p.writeU16(n & 0xffff);
+    else if (tc === 0x09) p.writeU32(n >>> 0);
+    else if (tc === 0x0a || tc === 0x0b || tc === 0x18 || tc === 0x19) p.writeS64(n);
+    else p.writeS32(n | 0);
+    return p;
+  };
+  const ZERO64 = Memory.alloc(64);
+  ZERO64.writeByteArray(new Array(64).fill(0));
+  G.zero64 = () => ZERO64;
+  G.vec = (x, y, z) => { const p = slot(); p.writeFloat(x); p.add(4).writeFloat(y); p.add(8).writeFloat(z); return p; };
+  G.meth = (k, n, argc) => {
+    if (!k || !F.mFrom) return null;
+    const key = k.toString() + '|' + n + '|' + argc;
+    if (MC.has(key)) return MC.get(key);
+    let mm = null;
+    try { mm = F.mFrom(k, cstr(n), argc); } catch (e) { mm = null; }
+    MC.set(key, mm);
+    return mm;
+  };
+  G.fld = (k, n) => {
+    if (!k || !F.fFrom) return null;
+    try { return F.fFrom(k, cstr(n)); } catch (e) { return null; }
+  };
+  G.off = (f) => {
+    if (!f || !F.fOff) return -1;
+    try { return F.fOff(f); } catch (e) { return -1; }
+  };
+  G.type = (k) => {
+    if (!k) return ptr(0);
+    const key = k.toString();
+    if (TYPES.has(key)) return TYPES.get(key);
+    let t = null;
+    try {
+      const ct = F.clsType(k);
+      if (ct && !ct.isNull()) t = F.typeObj(ct);
+    } catch (e) { t = null; }
+    if (!t || t.isNull()) t = ptr(0);
+    TYPES.set(key, t);
+    return t;
+  };
+  function lastReturnType(mm) {
+    const key = mm.toString();
+    if (RTC.has(key)) return RTC.get(key);
+    let tc = 0;
+    try {
+      const t = F.mRet ? F.mRet(mm) : null;
+      if (t && !t.isNull() && F.tType) tc = F.tType(t);
+    } catch (e) { tc = 0; }
+    RTC.set(key, tc);
+    return tc;
+  }
+  function paramType(mm, i) {
+    try {
+      const p = F.mParam ? F.mParam(mm, i) : null;
+      return p && !p.isNull() && F.tType ? F.tType(p) : 0;
+    } catch (e) { return 0; }
+  }
+  function paramClass(mm, i) {
+    try {
+      const p = F.mParam ? F.mParam(mm, i) : null;
+      const k = p && !p.isNull() && F.tClass ? F.tClass(p) : null;
+      return k && !k.isNull() ? k : null;
+    } catch (e) { return null; }
+  }
+  function isIntType(tc) {
+    return tc === 0x03 || (tc >= 0x04 && tc <= 0x0b) || tc === 0x18 || tc === 0x19 || tc === 0x55;
+  }
+  function methodsMatching(k, re, maxArgc) {
+    const out = [];
+    if (!k || !F.meths || !F.mName || !F.mPar) return out;
+    const it = Memory.alloc(Process.pointerSize);
+    it.writePointer(ptr(0));
+    for (let i = 0; i < 512; i++) {
+      let mm; try { mm = F.meths(k, it); } catch (e) { break; }
+      if (!mm || mm.isNull()) break;
+      const np = F.mName(mm); if (!np || np.isNull()) continue;
+      const s = np.readUtf8String();
+      if (!s || !re.test(s)) continue;
+      const argc = F.mPar(mm);
+      if (maxArgc !== undefined && argc > maxArgc) continue;
+      out.push({ mm: mm, name: s, argc: argc });
     }
     return out;
   }
-
-  function comp(obj, k) {
-    const c = cls('UnityEngine', 'Component');
-    const mm = c && meth(c, 'GetComponent', 1);
+  function canPassClass(mm, i, clsK) {
+    const pk = paramClass(mm, i);
+    if (!pk || !clsK) return false;
+    if (pk.equals(clsK)) return true;
+    try { if (F.isAssign && F.isAssign(pk, clsK)) return true; } catch (e) {}
+    try {
+      const n = F.kName ? F.kName(pk) : null;
+      const s = n && !n.isNull() ? n.readUtf8String() : '';
+      return s === 'Object' || s === 'Component' || s === 'MonoBehaviour';
+    } catch (e) { return false; }
+  }
+  G.call = (mm, obj, args) => {
     if (!mm) return null;
-    const t = Memory.alloc(8);
-    t.writePointer(type(k));
-    const r = call(mm, obj, [t]);
-    return r && !r.isNull() ? r : null;
-  }
-
-  function on(o, v) {
-    const b = cls('UnityEngine', 'Behaviour');
-    const mm = b && meth(b, 'set_enabled', 1);
-    if (!mm) return;
-    const p = Memory.alloc(1);
-    p.writeU8(v ? 1 : 0);
-    call(mm, o, [p]);
-  }
-
-  function vec(x, y, z) {
-    const p = Memory.alloc(12);
-    p.writeFloat(x);
-    p.add(4).writeFloat(y);
-    p.add(8).writeFloat(z);
-    return p;
-  }
-
-  function pos(t) {
-    const tr = cls('UnityEngine', 'Transform');
-    const mm = tr && meth(tr, 'get_position', 0);
-    const r = mm ? call(mm, t, []) : null;
-    if (!r || r.isNull()) return { x: 0, y: 0, z: 0 };
-    return { x: r.readFloat(), y: r.add(4).readFloat(), z: r.add(8).readFloat() };
-  }
-
-  function setPos(t, x, y, z) {
-    const tr = cls('UnityEngine', 'Transform');
-    const mm = tr && meth(tr, 'set_position', 1);
-    if (mm) call(mm, t, [vec(x, y, z)]);
-  }
-
-  function fwd(t) {
-    const tr = cls('UnityEngine', 'Transform');
-    const mm = tr && meth(tr, 'get_forward', 0);
-    const r = mm ? call(mm, t, []) : null;
-    if (!r || r.isNull()) return { x: 0, y: 0, z: 1 };
-    return { x: r.readFloat(), y: r.add(4).readFloat(), z: r.add(8).readFloat() };
-  }
-
-  function parent(t) {
-    const tr = cls('UnityEngine', 'Transform');
-    const mm = tr && meth(tr, 'get_parent', 0);
-    const r = mm ? call(mm, t, []) : null;
-    return r && !r.isNull() ? r : null;
-  }
-
-  function transform(o) {
-    const c = cls('UnityEngine', 'Component');
-    const mm = c && meth(c, 'get_transform', 0);
-    const r = mm ? call(mm, o, []) : null;
-    return r && !r.isNull() ? r : null;
-  }
-
-  function cam() {
-    const c = cls('UnityEngine', 'Camera');
-    const mm = c && meth(c, 'get_main', 0);
-    const r = mm ? call(mm, ptr(0), []) : null;
-    return r && !r.isNull() ? r : null;
-  }
-
-  function scale() {
-    const t = cls('UnityEngine', 'Time');
-    const mm = t && meth(t, 'set_timeScale', 1);
-    if (!mm) return;
-    const p = Memory.alloc(4);
-    p.writeFloat(SPEED);
-    call(mm, ptr(0), [p]);
-  }
-
-  function make(name, x, y, w, h, col) {
-    const g = cls('UnityEngine', 'GameObject');
-    const mm = g && meth(g, 'CreatePrimitive', 1);
-    if (!mm) return null;
-    const t = Memory.alloc(4);
-    t.writeS32(3);
-    const o = call(mm, ptr(0), [t]);
-    if (!o || o.isNull()) return null;
-    const tr = transform(o);
-    if (!tr) return null;
-    const tp = cls('UnityEngine', 'Transform');
-    const sp = tp && meth(tp, 'set_localScale', 1);
-    if (sp) call(sp, tr, [vec(w, h, 0.02)]);
-    setPos(tr, x, y, 0);
-    const nm = g && meth(g, 'set_name', 1);
-    if (nm) call(nm, o, [a.sn(Memory.allocUtf8String('ge_' + name))]);
-    const r = cls('UnityEngine', 'Renderer');
-    const rm = r && meth(r, 'get_material', 0);
-    const mat = rm ? call(rm, o, []) : null;
-    if (mat && !mat.isNull()) {
-      const mc = cls('UnityEngine', 'Material');
-      const cm = mc && meth(mc, 'set_color', 1);
-      if (cm) call(cm, mat, [col]);
+    let ap = ptr(0);
+    if (args && args.length) {
+      ap = SCR;
+      args.forEach((v, i) => { if (i < 17) ap.add(i * Process.pointerSize).writePointer(v || ptr(0)); });
     }
-    return { obj: o, tr: tr };
-  }
-  return { cls, meth, type, call, find, comp, on, vec, pos, setPos, fwd, parent, transform, cam, scale, make, sn: a.sn };
-})();
+    try {
+      EXC.writePointer(ptr(0));
+      const r = F.invoke(mm, obj || ptr(0), ap, EXC);
+      if (!EXC.readPointer().isNull()) { LAST_THREW = true; return null; }
+      return r;
+    } catch (e) { LAST_THREW = true; return null; }
+  };
+  G.callSafe = (mm, obj, args) => {
+    if (!mm) return null;
+    LAST_THREW = false;
+    try { return G.call(mm, obj, args); } catch (e) { LAST_THREW = true; return null; }
+  };
+  G.bool = (r) => (r && !r.isNull()) ? r.add(BOX).readU8() !== 0 : false;
+  G.int = (r) => (r && !r.isNull()) ? r.add(BOX).readS32() : 0;
+  G.v3 = (r) => {
+    if (!r || r.isNull()) return { x: 0, y: 0, z: 0 };
+    return { x: r.add(BOX).readFloat(), y: r.add(BOX + 4).readFloat(), z: r.add(BOX + 8).readFloat() };
+  };
+  G.did = (mm, obj, args) => {
+    if (!mm) return false;
+    const r = G.callSafe(mm, obj, args);
+    if (LAST_THREW) return false;
+    const tc = lastReturnType(mm);
+    if (tc === 0x01) return true;
+    if (!r || r.isNull()) return false;
+    if (tc === 0x02) return G.bool(r);
+    return true;
+  };
+  G.flex = function (mm, obj, spec) {
+    if (!mm || !F.mPar) return false;
+    const n = F.mPar(mm) >>> 0;
+    const args = [];
+    let used = false;
+    const num = spec.num !== undefined ? spec.num : 1;
+    const clsK = spec.clsK || null;
+    for (let i = 0; i < n && i < 8; i++) {
+      const tc = paramType(mm, i);
+      if (tc === 0x02) args.push(G.b8(spec.bool !== undefined ? spec.bool : (spec.num !== undefined ? spec.num !== 0 : true)));
+      else if (tc === 0x0c) args.push(G.f32(num));
+      else if (tc === 0x0d) args.push(G.f64(num));
+      else if (isIntType(tc)) args.push(G.num(tc, spec.num !== undefined ? spec.num : 1));
+      else if (tc === 0x0e) args.push(ptr(0));
+      else if (tc === 0x11) args.push(G.zero64());
+      else if (spec.player && !used && clsK && canPassClass(mm, i, clsK)) { args.push(spec.player); used = true; }
+      else args.push(ptr(0));
+    }
+    return G.did(mm, obj, args);
+  };
+  G.staticObj = function (k, fields, methods) {
+    if (!k) return null;
+    for (const n of fields || []) {
+      const f = G.fld(k, n); if (!f) continue;
+      try {
+        const buf = Memory.alloc(Process.pointerSize);
+        F.fStatic(f, buf);
+        const p = buf.readPointer();
+        if (p && !p.isNull()) return p;
+      } catch (e) {}
+    }
+    for (const n of methods || []) {
+      const mm = G.meth(k, n, 0); if (!mm) continue;
+      const r = G.callSafe(mm, null, []);
+      if (r && !r.isNull()) return r;
+    }
+    return null;
+  };
+  // --------------------------------------------------------------- engine API
+  const TR = cls('UnityEngine', 'Transform'), GO = cls('UnityEngine', 'GameObject'),
+        UO = cls('UnityEngine', 'Object'), CP = cls('UnityEngine', 'Component'),
+        BE = cls('UnityEngine', 'Behaviour'), RN = cls('UnityEngine', 'Renderer'),
+        CO = cls('UnityEngine', 'Collider'), RB = cls('UnityEngine', 'Rigidbody'),
+        MT = cls('UnityEngine', 'Material'), CM = cls('UnityEngine', 'Camera'),
+        FT = cls('UnityEngine', 'Font'), TM = cls('UnityEngine', 'TextMesh'),
+        TI = cls('UnityEngine', 'Time'), IN = cls('UnityEngine', 'Input'),
+        OVR = cls('', 'OVRInput'), OVRH = cls('', 'OVRHand') || cls('OVR', 'OVRHand');
+  if (!TR || !GO || !UO) throw new Error('unity missing');
 
-if (!G) {
-  send('[ge] menu: libil2cpp not found');
-} else {
-  const RED = G.vec(0.85, 0.2, 0.2, 0);
-  const BLU = G.vec(0.2, 0.3, 0.9, 0);
-  const GRN = G.vec(0.2, 0.8, 0.3, 0);
-  const GRY = G.vec(0.35, 0.35, 0.35, 0);
-
-  let SPEED = 1;
-  let ARMS = 1;
-  let hidden = false;
-  let panel = null;
-  let camT = null;
-  let rig = null;
-  let hands = [];
-  let hoverName = '';
-  let hoverMs = 0;
-  let last = Date.now();
-
-  function findRig() {
-    const c = G.cam();
-    if (!c) return null;
-    let t = G.transform(c);
-    for (let i = 0; i < 6 && t; i++) {
-      const sm = G.cls('UnityEngine', 'SkinnedMeshRenderer');
-      const kids = G.cls('UnityEngine', 'Component');
-      const m = kids && G.meth(kids, 'GetComponentInChildren', 1);
-      if (sm && m) {
-        const ty = Memory.alloc(8);
-        ty.writePointer(G.type(sm));
-        const r = G.call(m, t, [ty]);
-        if (r && !r.isNull()) return t;
-      }
-      t = G.parent(t);
+  const M = {
+    find: G.meth(UO, 'FindObjectsOfType', 1), name: G.meth(UO, 'get_name', 0),
+    setName: G.meth(UO, 'set_name', 1), destroy: G.meth(UO, 'Destroy', 1),
+    go: G.meth(CP, 'get_gameObject', 0), tr: G.meth(CP, 'get_transform', 0),
+    goTr: G.meth(GO, 'get_transform', 0),
+    childCount: G.meth(TR, 'get_childCount', 0), child: G.meth(TR, 'GetChild', 1),
+    comp: G.meth(GO, 'GetComponent', 1), compC: G.meth(CP, 'GetComponent', 1),
+    pos: G.meth(TR, 'get_position', 0), setPos: G.meth(TR, 'set_position', 1),
+    lpos: G.meth(TR, 'get_localPosition', 0), setLpos: G.meth(TR, 'set_localPosition', 1),
+    fwd: G.meth(TR, 'get_forward', 0), setFwd: G.meth(TR, 'set_forward', 1),
+    up: G.meth(TR, 'get_up', 0), right: G.meth(TR, 'get_right', 0),
+    parent: G.meth(TR, 'get_parent', 0), setParent: G.meth(TR, 'SetParent', 2),
+    scale: G.meth(TR, 'set_localScale', 1), getScale: G.meth(TR, 'get_localScale', 0),
+    prim: G.meth(GO, 'CreatePrimitive', 1), active: G.meth(GO, 'SetActive', 1),
+    addComp: G.meth(GO, 'AddComponent', 1),
+    mat: G.meth(RN, 'get_material', 0), col: G.meth(MT, 'set_color', 1),
+    rnOn: G.meth(RN, 'set_enabled', 1) || G.meth(BE, 'set_enabled', 1),
+    main: G.meth(CM, 'get_main', 0), trig: G.meth(CO, 'set_isTrigger', 1),
+    vel: G.meth(RB, 'set_velocity', 1), getVel: G.meth(RB, 'get_velocity', 0),
+    kin: G.meth(RB, 'set_isKinematic', 1), grav: G.meth(RB, 'set_useGravity', 1),
+    font: G.meth(FT, 'CreateDynamicFontFromOSFont', 2),
+    tText: G.meth(TM, 'set_text', 1), tFont: G.meth(TM, 'set_font', 1),
+    tSize: G.meth(TM, 'set_fontSize', 1), tChar: G.meth(TM, 'set_characterSize', 1),
+    tAnchor: G.meth(TM, 'set_anchor', 1), tAlign: G.meth(TM, 'set_alignment', 1),
+    tCol: G.meth(TM, 'set_color', 1), ts: G.meth(TI, 'set_timeScale', 1),
+    key: G.meth(IN, 'GetKey', 1), oGet: null
+  };
+  const m = M;
+  function scanMethod(k, name, argc, check) {
+    if (!k || !F.meths || !F.mName || !F.mPar) return null;
+    const it = Memory.alloc(Process.pointerSize);
+    it.writePointer(ptr(0));
+    for (let i = 0; i < 512; i++) {
+      let mm; try { mm = F.meths(k, it); } catch (e) { break; }
+      if (!mm || mm.isNull()) break;
+      const np = F.mName(mm); if (!np || np.isNull()) continue;
+      if (np.readUtf8String() !== name) continue;
+      if (F.mPar(mm) !== argc) continue;
+      if (check && !check(mm)) continue;
+      return mm;
     }
     return null;
   }
-
-  function findHands() {
-    hands = [];
-    if (!rig) return;
-    const tr = G.cls('UnityEngine', 'Transform');
-    if (!tr) return;
-    const all = G.find(tr);
-    for (const o of all) {
-      const nm = G.cls('UnityEngine', 'Object');
-      const m = nm && G.meth(nm, 'get_name', 0);
-      if (!m) continue;
-      const s = G.call(m, o, []);
-      if (!s || s.isNull()) continue;
-      const txt = G.sn(s).readUtf8String();
-      if (!/hand/i.test(txt)) continue;
-      hands.push({ t: o, base: G.pos(o), on: false });
-    }
+  function ovrRawGet() {
+    if (!OVR || !F.mParam || !F.tClass || !F.kName) return null;
+    return scanMethod(OVR, 'Get', 2, (mm) => {
+      if (lastReturnType(mm) !== 0x02) return false;
+      const pk = paramClass(mm, 0);
+      return !!pk && /RawButton$/.test(clsLabel(pk));
+    });
+  }
+  if (F.mParam) {
+    m.oGet = ovrRawGet();
+    m.font = scanMethod(FT, 'CreateDynamicFontFromOSFont', 2, (mm) => paramType(mm, 0) === 0x0e) ||
+             G.meth(FT, 'CreateDynamicFontFromOSFont', 2);
+    m.key = scanMethod(IN, 'GetKey', 1, (mm) => paramType(mm, 0) !== 0x0e) ||
+            G.meth(IN, 'GetKey', 1);
   }
 
-  const buttons = [
-    { n: 'speed', col: BLU, act: () => {
-        SPEED = SPEED >= 3 ? 1 : SPEED + 1;
-        G.scale();
-        send('[ge] speed ' + SPEED + 'x');
-      } },
-    { n: 'arms', col: BLU, act: () => {
-        ARMS = ARMS >= 3 ? 1 : ARMS + 1;
-        send('[ge] arms ' + ARMS + 'x');
-      } },
-    { n: 'hide', col: GRN, act: () => {
-        hidden = !hidden;
-        if (!rig) return;
-        const r = G.cls('UnityEngine', 'Renderer');
-        if (!r) return;
-        for (const o of G.find(r)) {
-          const t = G.transform(o);
-          let p = t;
-          let inRig = false;
-          for (let i = 0; i < 8 && p; i++) {
-            if (p.equals(rig)) { inRig = true; break; }
-            p = G.parent(p);
-          }
-          if (inRig) G.on(o, !hidden);
+  // -------------------------------------------------------------------- input
+  const B = { menu: 0x00100100, a: 0x00000001, rt: 0x04000000, lt: 0x10000000,
+              lg: 0x20000000, rg: 0x08000000, lstick: 0x00000400, rstick: 0x00000004 };
+  let BSRC = 'fallback';
+  function bindKeys() {
+    const raw = m.oGet ? paramClass(m.oGet, 0) : null;
+    const read = (name, fallback) => {
+      if (!raw) return fallback;
+      const f = G.fld(raw, name);
+      if (!f) return fallback;
+      const buf = Memory.alloc(4);
+      try {
+        F.fStatic(f, buf);
+        const v = buf.readS32();
+        if (v) return v;
+      } catch (e) {}
+      return fallback;
+    };
+    B.menu = (read('Start', 0x00100000) | read('X', 0x00000100)) >>> 0;
+    B.a = read('A', 0x00000001);
+    B.rt = read('RIndexTrigger', 0x04000000);
+    B.lt = read('LIndexTrigger', 0x10000000);
+    B.lg = read('LHandTrigger', 0x20000000);
+    B.rg = read('RHandTrigger', 0x08000000);
+    B.lstick = read('LThumbstick', 0x00000400);
+    B.rstick = read('RThumbstick', 0x00000004);
+    if (OVR && m.oGet) BSRC = 'ovr';
+    else if (IN && m.key) BSRC = 'legacy';
+    else BSRC = 'fallback';
+  }
+  const OVR_MASKS = [-2147483648, -1, 3];
+  function held(k) {
+    const bit = B[k];
+    if (!bit) return false;
+    if (m.oGet) {
+      for (let i = 0; i < OVR_MASKS.length; i++) {
+        const mask = OVR_MASKS[i];
+        const r = G.callSafe(m.oGet, null, [G.i32(bit), G.i32(mask)]);
+        if (r && !r.isNull() && !LAST_THREW && G.bool(r)) {
+          if (i > 0) { OVR_MASKS.splice(i, 1); OVR_MASKS.unshift(mask); }
+          return true;
         }
-        send('[ge] hidden ' + hidden);
-      } },
-    { n: 'ball', col: GRY, act: () => {
-        const c = G.cam();
-        if (!c) return;
-        const t = G.transform(c);
-        const p = G.pos(t);
-        const f = G.fwd(t);
-        const b = G.make('ball', p.x + f.x, p.y + f.y, 0.1, 0.1, GRY);
-        if (!b) return;
-        const rb = G.cls('UnityEngine', 'Rigidbody');
-        const go = G.cls('UnityEngine', 'GameObject');
-        const m = go && G.meth(go, 'AddComponent', 1);
-        if (rb && m) {
-          const ty = Memory.alloc(8);
-          ty.writePointer(G.type(rb));
-          G.call(m, b.obj, [ty]);
-        }
-      } },
-    { n: 'reset', col: RED, act: () => {
-        SPEED = 1;
-        G.scale();
-        ARMS = 1;
-        hidden = false;
-        send('[ge] reset');
-      } }
-  ];
+      }
+    }
+    if (IN && m.key && LEGACY[k] !== undefined) {
+      const r = G.callSafe(m.key, null, [G.i32(LEGACY[k])]);
+      if (r && !r.isNull() && !LAST_THREW && G.bool(r)) return true;
+    }
+    return false;
+  }
 
-  function build() {
-    const c = G.cam();
-    if (!c) return false;
-    camT = G.transform(c);
-    if (!camT) return false;
-    const root = G.make('panel', 0, 0, 0.7, 0.7, GRY);
-    if (!root) return false;
-    panel = root.tr;
-    buttons.forEach((b, i) => {
-      const x = -0.24 + (i % 3) * 0.24;
-      const y = 0.2 - Math.floor(i / 3) * 0.16;
-      const q = G.make(b.n, x, y, 0.2, 0.12, b.col);
-      if (!q) return;
-      const tp = G.cls('UnityEngine', 'Transform');
-      const m = tp && G.meth(tp, 'set_parent', 1);
-      if (m) G.call(m, q.tr, [panel]);
-      b.tr = q.tr;
-    });
+  // -------------------------------------------------------------- game classes
+  const GC = { Player: null, Tagger: null, Rig: null, NetPlayer: null, NetSystem: null, Room: null };
+  function resolveAll() {
+    GC.Player = clsIn([['GorillaLocomotion', 'Player'], ['GorillaLocomotion', 'GTPlayer'],
+      ['', 'GorillaPlayer'], ['GorillaGame', 'GorillaPlayer']]) || cls('', 'Player');
+    GC.Tagger = clsIn([['', 'GorillaTagger'], ['GorillaGame', 'GorillaTagger']]);
+    GC.Rig = clsIn([['', 'VRRig'], ['GorillaGame', 'VRRig']]);
+    GC.NetPlayer = clsIn([['', 'NetPlayer'], ['Photon.Realtime', 'Player'], ['Photon.Pun', 'PhotonPlayer']]);
+    GC.NetSystem = clsIn([['', 'NetworkSystem'], ['GorillaGame', 'NetworkSystem']]);
+    GC.Room = clsIn([['', 'RoomManager'], ['GorillaGame', 'RoomManager']]);
+  }
+  resolveAll();
+  // -------------------------------------------------------------------- state
+  const S = {
+    open: false, page: 'home', cursor: 'hand', theme: 'dark', dead: false,
+    scroll: 0, maxScroll: 0, viewTop: 0, viewBot: 0, rows: [], tracked: [],
+    content: null, panel: null, bg: null, hover: -1, clickAt: 0, hold: false, dragKey: null,
+    toggles: {}, status: '', statusAt: 0, speed: 1, lastSpeed: 1, speedKey: '',
+    rigScale: 1, lastRigScale: -1, rigScaleKey: '', rigBase: null,
+    localPtr: null, target: null, pCache: [], pAt: 0, grav: {}, memo: {},
+    tick: null, keys: {}, rigNodes: [], rigRends: [], ghostOwner: '', ghostAt: 0,
+    platAt: 0, teleAt: 0, cd: {}, cAt: 0, aimAt: 0, aimLatch: false,
+    panelScale: 1, footTx: null, footDefault: '', footShown: ''
+  };
+  const T = () => THEMES[S.theme];
+  const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+
+  function say(msg) {
+    S.status = String(msg).slice(0, 56);
+    S.statusAt = Date.now();
+    if (S.open) footText(S.status);
+    send('[gt] ' + msg);
+  }
+  function bad(msg) { say('n/a ' + msg); }
+  function footText(txt) {
+    if (!S.footTx || !S.footTx.tm) return;
+    const t = String(txt);
+    if (S.footShown === t) return;
+    S.footShown = t;
+    G.callSafe(m.tText, S.footTx.tm, [jstr(t)]);
+  }
+
+  // ------------------------------------------------------------------ objects
+  function hex(c, a) {
+    const h = (c || '#FFFFFF').replace('#', '');
+    const r = parseInt(h.slice(0, 2), 16) / 255, g = parseInt(h.slice(2, 4), 16) / 255, b = parseInt(h.slice(4, 6), 16) / 255;
+    return { r, g, b, a: a === undefined ? 1 : a };
+  }
+  function tint(h, c, a) {
+    if (!h || !h.r) return;
+    const col = hex(c, a);
+    const mm = G.callSafe(m.mat, h.r, []);
+    if (!mm || mm.isNull()) return;
+    const cp = SCR.add(240);
+    cp.writeFloat(col.r); cp.add(4).writeFloat(col.g); cp.add(8).writeFloat(col.b); cp.add(12).writeFloat(col.a);
+    G.callSafe(m.col, mm, [cp]);
+  }
+  function setActive(h, on) {
+    if (!h || !h.o) return;
+    G.callSafe(m.active, h.o, [G.b8(on)]);
+  }
+  function empty(nm) {
+    try {
+      if (!F.objNew) return null;
+      const go = F.objNew(GO);
+      if (!go || go.isNull()) return null;
+      const ctor = G.meth(GO, '.ctor', 0);
+      if (ctor) {
+        G.callSafe(ctor, go, []);
+        if (LAST_THREW) { G.callSafe(m.destroy, null, [go]); return null; }
+      } else if (F.objInit) {
+        try { F.objInit(go); } catch (e) { G.callSafe(m.destroy, null, [go]); return null; }
+      } else { G.callSafe(m.destroy, null, [go]); return null; }
+      if (nm) { const js = jstr(nm); if (js) G.callSafe(m.setName, go, [js]); }
+      const t = G.callSafe(m.goTr, go, []);
+      if (!t || t.isNull()) { G.callSafe(m.destroy, null, [go]); return null; }
+      return { o: go, t: t, r: null };
+    } catch (e) { return null; }
+  }
+  function prim(type, w, h, c, a, nm, solid) {
+    const go = G.callSafe(m.prim, null, [G.i32(type)]);
+    if (!go || go.isNull()) return null;
+    if (nm) { const js = jstr(nm); if (js) G.callSafe(m.setName, go, [js]); }
+    const t = G.callSafe(m.goTr, go, []);
+    if (!t || t.isNull()) { G.callSafe(m.destroy, null, [go]); return null; }
+    G.callSafe(m.scale, t, [G.vec(w, h, 1)]);
+    const co = G.callSafe(m.comp, go, [G.type(CO)]);
+    if (co && !co.isNull()) G.callSafe(m.trig, co, [G.b8(!solid)]);
+    const r = G.callSafe(m.comp, go, [G.type(RN)]);
+    const h1 = { o: go, t: t, r: r && !r.isNull() ? r : null };
+    tint(h1, c, a);
+    return h1;
+  }
+  const FONTS = new Map();
+  function fontFor(size) {
+    if (!m.font) return null;
+    if (FONTS.has(size)) return FONTS.get(size);
+    let f = null;
+    for (const n of ['Arial', 'Roboto', 'Noto Sans', 'Droid Sans', 'sans-serif']) {
+      const js = jstr(n);
+      if (!js) continue;
+      f = G.callSafe(m.font, null, [js, G.i32(size)]);
+      if (f && !f.isNull()) break;
+    }
+    if (!f || f.isNull()) f = null;
+    FONTS.set(size, f);
+    return f;
+  }
+  function tcol(h, c) {
+    if (!h || !h.tm) return;
+    const col = hex(c);
+    const cp = SCR.add(240);
+    cp.writeFloat(col.r); cp.add(4).writeFloat(col.g); cp.add(8).writeFloat(col.b); cp.add(12).writeFloat(1);
+    G.callSafe(m.tCol, h.tm, [cp]);
+  }
+  function text(str, size, c, anchor, align) {
+    const go = empty(null);
+    if (!go) return null;
+    const tm = G.callSafe(m.addComp, go.o, [G.type(TM)]);
+    if (!tm || tm.isNull()) { kill1(go); return null; }
+    const f = fontFor(size);
+    if (f) G.callSafe(m.tFont, tm, [f]);
+    G.callSafe(m.tSize, tm, [G.i32(size)]);
+    G.callSafe(m.tChar, tm, [G.f32(CHAR_SIZE)]);
+    G.callSafe(m.tAnchor, tm, [G.i32(anchor === undefined ? 3 : anchor)]);
+    G.callSafe(m.tAlign, tm, [G.i32(align === undefined ? 0 : align)]);
+    const js = jstr(String(str));
+    if (js) G.callSafe(m.tText, tm, [js]);
+    const h = { o: go.o, t: go.t, tm: tm };
+    tcol(h, c);
+    return h;
+  }
+  function addText(str, size, c, x, y, z, anchor, align) {
+    const h = text(str, size, c, anchor, align);
+    if (h) place(h, x, y, z === undefined ? 0.004 : z);
+    return h;
+  }
+  function kill1(h) { if (h && h.o) { try { G.callSafe(m.destroy, null, [h.o]); } catch (e) {} } }
+  function clearTracked() {
+    for (const h of S.tracked) kill1(h);
+    S.tracked = []; S.rows = []; S.hover = -1;
+    S.footTx = null; S.footShown = '';
+  }
+  function place(h, x, y, z) {
+    if (!h || !S.content) return;
+    const zz = -(z === undefined ? 0.001 : z);
+    G.callSafe(m.setParent, h.t, [S.content, G.b8(false)]);
+    G.callSafe(m.setLpos, h.t, [G.vec(x, y, zz)]);
+    h.x = x; h.y = y; h.w = h.w || 0; h.h = h.h || 0;
+    S.tracked.push(h);
+  }
+
+  // ------------------------------------------------------------ object helpers
+  function instances(k) {
+    if (!k || !m.find) return [];
+    const r = G.callSafe(m.find, null, [G.type(k)]);
+    if (!r || r.isNull()) return [];
+    const n = r.add(ARRLEN).readU32();
+    const out = [];
+    for (let i = 0; i < n && i < 128; i++) {
+      const o = r.add(ARR0 + i * Process.pointerSize).readPointer();
+      if (o && !o.isNull()) out.push(o);
+    }
+    return out;
+  }
+  function tfAny(o) {
+    if (!o) return null;
+    if (o.t) return o.t;
+    let t = G.callSafe(m.tr, o, []);
+    if (t && !t.isNull()) return t;
+    const go = G.callSafe(m.go, o, []);
+    if (go && !go.isNull()) { t = G.callSafe(m.goTr, go, []); if (t && !t.isNull()) return t; }
+    return null;
+  }
+  function posOf(o) { const t = tfAny(o); return t ? G.v3(G.callSafe(m.pos, t, [])) : { x: 0, y: 0, z: 0 }; }
+  function fwdOf(o) { const t = tfAny(o); return t ? G.v3(G.callSafe(m.fwd, t, [])) : { x: 0, y: 0, z: 1 }; }
+  function camT() {
+    if (!m.main) return null;
+    const c = G.callSafe(m.main, null, []);
+    if (!c || c.isNull()) return null;
+    const t = G.callSafe(m.tr, c, []);
+    return t && !t.isNull() ? t : null;
+  }
+  function handTs() {
+    const out = [];
+    if (!OVRH) return out;
+    const hs = instances(OVRH);
+    if (!hs.length) return out;
+    const pose = G.meth(OVRH, 'get_PointerPose', 0);
+    for (let i = 0; i < hs.length && i < 4; i++) {
+      const h = hs[i];
+      let t = null;
+      if (pose) { const r = G.callSafe(pose, h, []); if (r && !r.isNull()) t = r; }
+      if (!t) { const r = G.callSafe(m.tr, h, []); if (r && !r.isNull()) t = r; }
+      if (t) out.push(t);
+    }
+    return out;
+  }
+  function readPtrAt(p, off) {
+    if (!p || off <= 0) return null;
+    try { const q = p.add(off).readPointer(); return q && !q.isNull() ? q : null; } catch (e) { return null; }
+  }
+  function readPtrField(k, obj, names) {
+    if (!k || !obj) return null;
+    for (const n of names) { const f = G.fld(k, n); if (!f) continue; const q = readPtrAt(obj, G.off(f)); if (q) return q; }
+    return null;
+  }
+  function readStrField(k, obj, names) {
+    const q = readPtrField(k, obj, names);
+    return q ? il2Str(q, 48) : '';
+  }
+  function readBoolField(k, obj, names) {
+    if (!k || !obj) return false;
+    for (const n of names) {
+      const f = G.fld(k, n); if (!f) continue;
+      const off = G.off(f); if (off <= 0) continue;
+      try { if (obj.add(off).readU8()) return true; } catch (e) {}
+    }
+    return false;
+  }
+  function readIntField(k, obj, names, dflt) {
+    if (!k || !obj) return dflt || 0;
+    for (const n of names) {
+      const f = G.fld(k, n); if (!f) continue;
+      const off = G.off(f); if (off <= 0) continue;
+      try { const v = obj.add(off).readS32(); if (v) return v; } catch (e) {}
+    }
+    return dflt || 0;
+  }
+  function staticOf(k) {
+    return k ? G.staticObj(k, ['Instance', 'instance'], ['get_Instance', 'get_instance']) : null;
+  }
+  function gtPlayer() {
+    const k = GC.Player;
+    if (!k) return null;
+    let p = staticOf(k);
+    if (p && !p.isNull()) return p;
+    const all = instances(k);
+    return all.length ? all[0] : null;
+  }
+  function rbOfObj(o) {
+    if (!o) return null;
+    let rb = G.callSafe(m.compC, o, [G.type(RB)]);
+    if (rb && !rb.isNull()) return rb;
+    let cur = tfAny(o);
+    for (let i = 0; i < 5 && cur && !cur.isNull(); i++) {
+      rb = G.callSafe(m.compC, cur, [G.type(RB)]);
+      if (rb && !rb.isNull()) return rb;
+      const p = G.callSafe(m.parent, cur, []);
+      cur = p && !p.isNull() ? p : null;
+    }
+    return null;
+  }
+  function body() {
+    const p = S.localPtr || (S.localPtr = gtPlayer());
+    if (!p) return null;
+    let rb = readPtrField(GC.Player, p, ['rb', 'Rigidbody', 'bodyRb']);
+    if (!rb || rb.isNull()) rb = rbOfObj(p);
+    return { p: p, rb: rb && !rb.isNull() ? rb : null, t: tfAny(p) };
+  }
+  function localRigObj() {
+    const k = GC.Tagger;
+    if (!k) return null;
+    const tg = staticOf(k) || (instances(k)[0] || null);
+    if (!tg) return null;
+    return readPtrField(k, tg, ['offlineVRRig', 'myRig', 'rig', 'VRRig', 'myPlayer']);
+  }
+  function nameOfTarget(o, K) {
+    let s = readStrField(K, o, ['NickName', 'nickName', 'playerName', 'PlayerName', 'displayName', 'DisplayName']);
+    if (s) return s;
+    const list = methodsMatching(K, /^(get_)?(NickName|PlayerName|DisplayName)$/i, 0);
+    for (const c of list) { const r = G.callSafe(c.mm, o, []); s = il2Str(r, 48); if (s) return s; }
+    const np = readPtrField(K, o, ['player', 'Player', 'creator', 'Creator', 'owner', 'Owner', 'netPlayer', 'NetPlayer']);
+    if (np && GC.NetPlayer) {
+      s = readStrField(GC.NetPlayer, np, ['NickName', 'nickName', 'UserName', 'userName', 'playerName', 'PlayerName']);
+      if (s) return s;
+      const ml = methodsMatching(GC.NetPlayer, /^(get_)?(NickName|UserName|PlayerName)$/i, 0);
+      for (const c of ml) { const r = G.callSafe(c.mm, np, []); s = il2Str(r, 48); if (s) return s; }
+    }
+    return 'player';
+  }
+  function targetKind() { return GC.Rig || GC.NetPlayer || null; }
+  function targets(force) {
+    const now = Date.now();
+    if (!force && S.pAt && now - S.pAt < 400) return S.pCache;
+    S.pAt = now;
+    const K = targetKind();
+    if (!K) return (S.pCache = []);
+    const lp = S.localPtr || gtPlayer();
+    const lr = localRigObj();
+    if (!lr) return (S.pCache = []);
+    const lt = tfAny(lr), lpT = lp ? tfAny(lp) : null;
+    const out = [];
+    for (const o of instances(K)) {
+      if (lr && o.equals(lr)) continue;
+      if (readBoolField(K, o, ['isLocal', 'IsLocal', 'isMine', 'IsMine'])) continue;
+      const ot = tfAny(o);
+      if (lt && ot && ot.equals(lt)) continue;
+      if (lpT && ot && ot.equals(lpT)) continue;
+      out.push({ p: o, name: nameOfTarget(o, K), clsK: K });
+      if (out.length >= 24) break;
+    }
+    S.pCache = out;
+    return out;
+  }
+  function target() {
+    if (S.target && S.pCache.some((x) => x.p.equals(S.target.p))) return S.target;
+    S.target = null;
+    return null;
+  }
+  // ------------------------------------------------------------- ghost + mods
+  function camChainSet() {
+    const set = new Set();
+    let c = camT();
+    for (let i = 0; i < 12 && c && !c.isNull(); i++) {
+      set.add(c.toString());
+      const p = G.callSafe(m.parent, c, []);
+      c = p && !p.isNull() ? p : null;
+    }
+    return set;
+  }
+  function ghostRoot() {
+    const lr = localRigObj();
+    const rt = lr ? tfAny(lr) : null;
+    if (rt) return rt;
+    const b = body();
+    return (b && b.t) ? b.t : null;
+  }
+  function rigTargetsFor(root) {
+    const blocked = camChainSet();
+    const gos = [], rends = [];
+    let level = [root];
+    for (let d = 0; d < 4 && level.length && gos.length < 8; d++) {
+      const next = [];
+      for (const tr of level) {
+        const cnt = G.int(G.callSafe(m.childCount, tr, []));
+        for (let i = 0; i < cnt && i < 24 && gos.length < 8; i++) {
+          const ch = G.callSafe(m.child, tr, [G.i32(i)]);
+          if (!ch || ch.isNull()) continue;
+          const s = il2Str(G.callSafe(m.name, ch, []), 64);
+          if (/visual|rig|body|avatar|model|skin/i.test(s) && !blocked.has(ch.toString())) {
+            const go = G.callSafe(m.go, ch, []);
+            if (go && !go.isNull()) gos.push(go);
+            next.push(ch);
+          } else next.push(ch);
+        }
+      }
+      level = next;
+    }
+    if (!gos.length) {
+      // Fallback: renderers under the local player, never on the camera chain.
+      for (const r of instances(RN)) {
+        const t = tfAny(r);
+        if (!t || blocked.has(t.toString())) continue;
+        let cur = t, inRoot = false;
+        for (let d = 0; d < 12 && cur && !cur.isNull(); d++) {
+          if (cur.equals(root)) { inRoot = true; break; }
+          const p = G.callSafe(m.parent, cur, []);
+          cur = p && !p.isNull() ? p : null;
+        }
+        if (inRoot) { rends.push(r); if (rends.length >= 24) break; }
+      }
+    }
+    return { gos: gos, rends: rends };
+  }
+  function applyGhost(tg, hide) {
+    for (const go of tg.gos) G.callSafe(m.active, go, [G.b8(!hide)]);
+    for (const r of tg.rends) G.callSafe(m.rnOn, r, [G.b8(!hide)]);
+  }
+  function restoreGhostTracked(keepGos, keepRends) {
+    const kg = keepGos ? new Set(keepGos.map((o) => o.toString())) : null;
+    const kr = keepRends ? new Set(keepRends.map((o) => o.toString())) : null;
+    for (const go of S.rigNodes) {
+      if (!kg || !kg.has(go.toString())) G.callSafe(m.active, go, [G.b8(true)]);
+    }
+    for (const r of S.rigRends) {
+      if (!kr || !kr.has(r.toString())) G.callSafe(m.rnOn, r, [G.b8(true)]);
+    }
+    S.rigNodes = keepGos || [];
+    S.rigRends = keepRends || [];
+  }
+  function ghostApply(announce) {
+    const root = ghostRoot();
+    if (!root) {
+      restoreGhostTracked([], []);
+      S.ghostOwner = '';
+      if (announce) bad('rig');
+      return false;
+    }
+    const tg = rigTargetsFor(root);
+    const n = tg.gos.length + tg.rends.length;
+    restoreGhostTracked(tg.gos, tg.rends);
+    applyGhost(tg, true);
+    S.rigNodes = tg.gos; S.rigRends = tg.rends;
+    S.ghostOwner = n ? root.toString() : '';
+    S.ghostAt = Date.now();
+    if (announce) say(n ? 'ghost on' : 'no rig found');
+    return n > 0;
+  }
+  function showGhost(announce) {
+    restoreGhostTracked([], []);
+    const root = ghostRoot();
+    if (root) applyGhost(rigTargetsFor(root), false);
+    S.ghostOwner = ''; S.ghostAt = 0;
+    if (announce) say('ghost off');
+  }
+  function hideRig(on) {
+    if (on) {
+      const root = ghostRoot();
+      if (S.toggles.ghost && S.ghostOwner && root && S.ghostOwner === root.toString() &&
+          (S.rigNodes.length || S.rigRends.length)) return true;
+      S.ghostOwner = '';
+      return ghostApply(true);
+    }
+    showGhost(true);
     return true;
   }
-
-  function ray() {
-    if (!camT) return null;
-    const o = G.pos(camT);
-    const f = G.fwd(camT);
-    const org = G.vec(o.x + f.z * 0.12, o.y - 0.08, o.z - f.x * 0.12);
-    const dir = G.vec(f.x, f.y, f.z);
-    const rayObj = Memory.alloc(24);
-    org.copy(rayObj);
-    dir.copy(rayObj.add(12));
-    const ph = G.cls('UnityEngine', 'Physics');
-    const m = ph && G.meth(ph, 'Raycast', 4);
-    if (!m) return null;
-    const hit = Memory.alloc(128);
-    const d = Memory.alloc(4);
-    d.writeFloat(4);
-    const lm = Memory.alloc(4);
-    lm.writeS32(-1);
-    const ok = G.call(m, ptr(0), [rayObj, hit, d, lm]);
-    if (!ok || ok.isNull()) return null;
-    const col = hit.readPointer();
-    if (!col || col.isNull()) return null;
-    const c = G.cls('UnityEngine', 'Collider');
-    const gm = c && G.meth(c, 'get_gameObject', 0);
-    const go = gm ? G.call(gm, col, []) : null;
-    if (!go || go.isNull()) return null;
-    const ob = G.cls('UnityEngine', 'Object');
-    const nm = ob && G.meth(ob, 'get_name', 0);
-    const s = nm ? G.call(nm, go, []) : null;
-    if (!s || s.isNull()) return null;
-    return G.sn(s).readUtf8String();
+  function ghostSync(now) {
+    if (!S.toggles.ghost) return;
+    if (now - (S.ghostAt || 0) < 500) return;
+    S.ghostAt = now;
+    const root = ghostRoot();
+    if (!root) { restoreGhostTracked([], []); S.ghostOwner = ''; return; }
+    const tg = rigTargetsFor(root);
+    if (!tg.gos.length && !tg.rends.length) { restoreGhostTracked([], []); S.ghostOwner = ''; return; }
+    restoreGhostTracked(tg.gos, tg.rends);
+    applyGhost(tg, true);
+    S.rigNodes = tg.gos; S.rigRends = tg.rends; S.ghostOwner = root.toString();
+  }
+  const PLAT = [];
+  function platform() {
+    const b = body(); if (!b || !b.p) return;
+    const p = posOf(b.p);
+    const h = prim(3, 1.2, 0.06, T().line, 1, 'gt_plat', true);
+    if (!h) return;
+    G.callSafe(m.setPos, h.t, [G.vec(p.x, p.y - 0.55, p.z)]);
+    PLAT.push(h);
+    if (PLAT.length > 3) kill1(PLAT.shift());
+  }
+  function dropPlatforms() { while (PLAT.length) kill1(PLAT.pop()); }
+  function megaJump() {
+    const b = body();
+    if (!b || !b.rb) { bad('jump'); return false; }
+    G.callSafe(m.vel, b.rb, [G.vec(0, 11, 0)]);
+    say('jump');
+    return true;
+  }
+  function speed() {
+    const b = body(); if (!b || !b.rb) return;
+    const key = b.rb.toString();
+    if (S.speedKey !== key) {
+      // New or respawned body: apply the chosen speed ratio once to its velocity.
+      S.speedKey = key;
+      S.lastSpeed = 1;
+    }
+    if (S.speed === S.lastSpeed) return;
+    const rv = G.callSafe(m.getVel, b.rb, []);
+    if (!rv || rv.isNull()) return;
+    const v = G.v3(rv);
+    const ratio = S.speed / (S.lastSpeed || 1);
+    S.lastSpeed = S.speed;
+    G.callSafe(m.vel, b.rb, [G.vec(v.x * ratio, v.y, v.z * ratio)]);
+  }
+  function rigScaleTick(force) {
+    const lr = localRigObj(); if (!lr) return false;
+    const t = tfAny(lr); if (!t) return false;
+    if (!m.scale) return false;
+    const key = t.toString();
+    if (S.rigScaleKey !== key || !S.rigBase) {
+      S.rigScaleKey = key;
+      S.lastRigScale = -1;
+      let base = null;
+      if (m.getScale) {
+        const rv = G.callSafe(m.getScale, t, []);
+        if (rv && !rv.isNull() && !LAST_THREW) {
+          const v = G.v3(rv);
+          if (v && isFinite(v.x) && isFinite(v.y) && isFinite(v.z) && v.x !== 0 && v.y !== 0 && v.z !== 0) {
+            base = { x: v.x, y: v.y, z: v.z };
+          }
+        }
+      }
+      S.rigBase = base || { x: 1, y: 1, z: 1 };
+    }
+    if (!force && S.rigScale === S.lastRigScale) return true;
+    const s = S.rigScale;
+    const b = S.rigBase || { x: 1, y: 1, z: 1 };
+    G.callSafe(m.scale, t, [G.vec(b.x * s, b.y * s, b.z * s)]);
+    if (LAST_THREW) return false;
+    S.lastRigScale = s;
+    return true;
+  }
+  function noclip(on) {
+    const b = body(); if (!b || !b.rb) return false;
+    G.callSafe(m.kin, b.rb, [G.b8(on)]);
+    return true;
+  }
+  function mods(now) {
+    const b = body();
+    if (b && b.rb) {
+      if (S.toggles.noclip) G.callSafe(m.kin, b.rb, [G.b8(true)]);
+      if (S.toggles.fly) {
+        const c = camT();
+        const f = c ? fwdOf(c) : { x: 0, y: 0, z: 1 };
+        G.callSafe(m.vel, b.rb, [G.vec(f.x * 3, f.y * 3 + 1.2, f.z * 3)]);
+      }
+    }
+    if (S.toggles.plat && now - (S.platAt || 0) > 120) { S.platAt = now; platform(); }
+    if (S.toggles.tele && !S.open && now - (S.teleAt || 0) > 420) { S.teleAt = now; teleToAim(); }
+    ghostSync(now);
+    speed();
+    rigScaleTick(false);
   }
 
-  const tick = setInterval(() => {
-    if (!panel) {
-      if (!build()) return;
-      rig = findRig();
-      findHands();
+  // ------------------------------------------------------------- aim + target
+  function aimTarget() {
+    const c = camT(); if (!c) return null;
+    const o = posOf(c), f = fwdOf(c);
+    const cos = Math.cos(AIM_DEG * Math.PI / 180);
+    let best = null, bd = 1e9;
+    for (const it of targets()) {
+      const q = posOf(it.p);
+      const dx = q.x - o.x, dy = q.y - o.y, dz = q.z - o.z;
+      const d = Math.hypot(dx, dy, dz);
+      if (d < 0.2 || d > AIM_MAX) continue;
+      if ((dx * f.x + dy * f.y + dz * f.z) / d < cos) continue;
+      if (d < bd) { bd = d; best = it; }
     }
-    if (!camT) return;
-    const p = G.pos(camT);
-    const f = G.fwd(camT);
-    G.setPos(panel, p.x + f.x * 1.2, p.y + f.y * 1.2 - 0.1, p.z + f.z * 1.2);
-    const tr = G.cls('UnityEngine', 'Transform');
-    const look = tr && G.meth(tr, 'set_forward', 1);
-    if (look) G.call(look, panel, [G.vec(-f.x, -f.y, -f.z)]);
+    return best;
+  }
+  function teleToAim() {
+    const it = aimTarget(); if (!it) return false;
+    return teleTo(it);
+  }
+  function contact(now) {
+    if (!S.toggles.touchKick && !S.toggles.touchFling && !S.toggles.touchPull) return;
+    if (S.open) return;
+    if (now - (S.cAt || 0) < 160) return;
+    S.cAt = now;
+    const b = body(); if (!b || !b.p) return;
+    const me = posOf(b.p);
+    for (const it of targets()) {
+      const k = it.p.toString();
+      if (now - (S.cd[k] || 0) < TOUCH_CD) continue;
+      const q = posOf(it.p);
+      const dx = q.x - me.x, dy = q.y - me.y, dz = q.z - me.z;
+      if (dx * dx + dy * dy + dz * dz > TOUCH_R * TOUCH_R) continue;
+      S.cd[k] = now;
+      if (Object.keys(S.cd).length > 64) S.cd = {};
+      if (S.toggles.touchKick) kick(it, true);
+      if (S.toggles.touchFling) fling(it, true);
+      if (S.toggles.touchPull) pullTo(it, me);
+    }
+  }
+  function aimFire(now) {
+    const on = held('rt');
+    if (!on) { S.aimLatch = false; return; }
+    if (!S.toggles.aimKick && !S.toggles.aimFling && !S.toggles.aimPull) return;
+    if (S.open) return;
+    if (S.aimLatch) return;
+    S.aimLatch = true;
+    if (now - (S.aimAt || 0) < AIM_CD) return;
+    S.aimAt = now;
+    const it = aimTarget(); if (!it) return;
+    if (S.toggles.aimKick) kick(it, true);
+    if (S.toggles.aimFling) fling(it, true);
+    if (S.toggles.aimPull) {
+      const b = body(); if (b && b.p) pullTo(it, posOf(b.p));
+    }
+  }
 
-    const hitName = ray();
+  // ------------------------------------------------------------------ actions
+  function fling(it, quiet) {
+    if (!it || !it.p) return false;
+    const b = body(); if (!b) { if (!quiet) bad('fling'); return false; }
+    const a = posOf(b.p), c = posOf(it.p);
+    let dx = c.x - a.x, dz = c.z - a.z;
+    const l = Math.hypot(dx, dz) || 1;
+    dx /= l; dz /= l;
+    const dy = Math.max(0, c.y - a.y);
+    const rb = rbOfObj(it.p);
+    if (!rb) { if (!quiet) bad('fling'); return false; }
+    G.callSafe(m.kin, rb, [G.b8(false)]);
+    G.callSafe(m.vel, rb, [G.vec(dx * 13, 7 + dy * 4, dz * 13)]);
+    return true;
+  }
+  function teleTo(it) {
+    if (!it || !it.p) return false;
+    const b = body(); if (!b || !b.t) return false;
+    const c = posOf(it.p);
+    G.callSafe(m.setPos, b.t, [G.vec(c.x, c.y + 0.15, c.z)]);
+    return true;
+  }
+  function pullTo(it, dest) {
+    if (!it || !it.p || !dest) return false;
+    const tr = tfAny(it.p); if (!tr) return false;
+    G.callSafe(m.setPos, tr, [G.vec(dest.x, dest.y + 0.1, dest.z)]);
+    return true;
+  }
+  function gravOff(it, on) {
+    if (!it || !it.p) return false;
+    const rb = rbOfObj(it.p);
+    if (!rb) return false;
+    if (on) S.grav[it.p.toString()] = { p: it.p, rb: rb }; else delete S.grav[it.p.toString()];
+    G.callSafe(m.grav, rb, [G.b8(!on)]);
+    if (on) G.callSafe(m.vel, rb, [G.vec(0, 0, 0)]);
+    return true;
+  }
+  const KICK_RE = /^(kick|kickplayer|kicktarget|removeplayer|ban|banplayer|disconnectplayer)$/i;
+  function kick(it, quiet) {
+    if (!it || !it.p) { if (!quiet) bad('kick'); return false; }
+    for (const pair of [[GC.Room, 'room'], [GC.NetSystem, 'net'], [GC.Tagger, 'tagger'], [GC.Player, 'player']]) {
+      const k = pair[0]; if (!k) continue;
+      const list = methodsMatching(k, KICK_RE, 2);
+      if (!list.length) continue;
+      const inst = instances(k)[0] || staticOf(k) || null;
+      for (const c of list) {
+        // Never call zero-argument kick/close methods: they can target the local player.
+        if (c.argc === 0) continue;
+        if (c.argc > 1) continue;
+        const tc = paramType(c.mm, 0);
+        let arg = null;
+        if (isIntType(tc)) {
+          const np = it.clsK === GC.NetPlayer ? it.p : readPtrField(it.clsK, it.p, ['player', 'Player', 'creator', 'Creator', 'owner', 'Owner', 'netPlayer', 'NetPlayer']);
+          const id = readIntField(GC.NetPlayer, np, ['ActorNumber', 'actorNumber', 'PlayerId', 'playerId']);
+          if (id) arg = G.num(tc, id);
+        } else if (canPassClass(c.mm, 0, it.clsK)) {
+          arg = it.p;
+        }
+        if (!arg) continue;
+        if (G.did(c.mm, inst, [arg])) { send('[gt] kick ' + pair[1] + '.' + c.name + '(' + clsLabel(it.clsK) + ')'); return true; }
+      }
+    }
+    if (!quiet) bad('kick');
+    return false;
+  }
+  // ---------------------------------------------------------------------- UI
+  function btn(label, x, y, w, h, act, o) {
+    o = o || {};
+    const T_ = T();
+    const base = o.danger ? T_.danger : T_.card;
+    const z = o.z === undefined ? 0.002 : o.z;
+    const fs = o.fs || 44;
+    const h1 = prim(5, w, h, base, 1, 'gt_btn');
+    if (!h1) return null;
+    h1.w = w; h1.h = h;
+    place(h1, x, y, z);
+    const small = w < 0.055;
+    const fg = o.danger ? '#FFFFFF' : T_.ink;
+    const tx = addText(label, fs, fg, small ? x : x - w / 2 + 0.008, y, z + 0.002,
+                      small ? 4 : 3, small ? 1 : 0);
+    const rec = { o: h1.o, t: h1.t, r: h1.r, x, y, w, h, act, base, label, kind: 'btn', hot: base,
+                  lbl: tx, danger: !!o.danger, fg };
+    S.rows.push(rec);
+    return rec;
+  }
+  function tog(label, x, y, w, h, id, act) {
+    const on = !!S.toggles[id];
+    const r = btn(label + (on ? '  [ON]' : ''), x, y, w, h, () => {
+      S.toggles[id] = !S.toggles[id];
+      if (act) act(S.toggles[id]);
+      refresh();
+    });
+    if (r) {
+      r.kind = 'tog'; r.id = id;
+      if (on) { r.base = T().accent; tint(r, T().accent, 1); }
+    }
+    return r;
+  }
+  function sld(key, label, x, y, w, h, val, act, fmt) {
+    const h1 = prim(5, w, h, T().card, 1, 'gt_sld');
+    if (!h1) return null;
+    h1.w = w; h1.h = h;
+    place(h1, x, y, 0.002);
+    const barW = w - 0.014;
+    const f = clamp(val, 0, 1);
+    const fw = Math.max(barW * f, 0.004);
+    const fill = prim(5, fw, 0.005, T().accent, 1, 'gt_fill');
+    if (fill) place(fill, x - w / 2 + 0.007 + fw / 2, y - 0.007, 0.003);
+    const tx = addText(label, 34, T().ink, x - w / 2 + 0.008, y + 0.004, 0.004, 3, 0);
+    const rec = { o: h1.o, t: h1.t, r: h1.r, x, y, w, h, act, base: T().card, label, kind: 'sld', hot: T().card,
+                  key, fill, barW, tx, fmt };
+    S.rows.push(rec);
+    return rec;
+  }
+  function header(title, back) {
+    const keep = S.content; S.content = S.panel ? S.panel.t : keep;
+    const barY = PH / 2 - 0.021;
+    const bar = prim(5, PW, 0.04, T().card, 1, 'gt_bar');
+    if (bar) place(bar, 0, barY, 0.003);
+    addText(title, 48, T().accent, -PW / 2 + (back ? 0.04 : 0.02), barY, 0.005, 3, 0);
+    if (back) {
+      const b = btn('<', -PW / 2 + 0.018, barY, 0.028, 0.028, () => go('home'), { z: 0.006, fs: 34 });
+      if (b) { b.base = T().line; tint(b, T().line, 1); }
+    }
+    S.content = keep;
+  }
+  function footer() {
+    const keep = S.content; S.content = S.panel ? S.panel.t : keep;
+    const def = S.open ? 'RT click  |  X close  |  both sticks panic' : 'X open';
+    const msg = (Date.now() - S.statusAt < 2600 && S.status) ? S.status : def;
+    S.footDefault = def;
+    S.footShown = msg;
+    const t = text(msg, 30, T().dim, 3, 0);
+    if (t) { place(t, -PW / 2 + 0.012, -PH / 2 + 0.016, 0.003); S.footTx = t; } else S.footTx = null;
+    const v = text(VERSION + '  ' + BSRC, 26, T().dim, 7, 2);
+    if (v) place(v, PW / 2 - 0.012, -PH / 2 + 0.016, 0.003);
+    S.content = keep;
+  }
+  function viewport(centerY, h) {
+    const vp = prim(5, PW - 0.028, h, T().bg, 1, 'gt_vp');
+    if (vp) place(vp, 0, centerY, 0.0005);
+    S.content = S.panel ? S.panel.t : S.content;
+    S.viewTop = centerY + h / 2;
+    S.viewBot = centerY - h / 2;
+  }
+  function arrows() {
+    const keep = S.content;
+    S.content = S.panel ? S.panel.t : keep;
+    const x = PW / 2 - 0.013;
+    const u = btn('^', x, S.viewTop - 0.013, 0.022, 0.026, () => { S.scroll = clamp(S.scroll - STEP, 0, S.maxScroll); refresh(); }, { fs: 34 });
+    const d = btn('v', x, S.viewBot + 0.013, 0.022, 0.026, () => { S.scroll = clamp(S.scroll + STEP, 0, S.maxScroll); refresh(); }, { fs: 34 });
+    if (u) { u.base = T().line; tint(u, T().line, 1); }
+    if (d) { d.base = T().line; tint(d, T().line, 1); }
+    S.content = keep;
+  }
+  function drawRows(defs) {
+    if (!defs.length) { S.maxScroll = 0; S.scroll = 0; return; }
+    const view = S.viewTop - S.viewBot;
+    S.maxScroll = Math.max(0, defs.length * STEP - ROW_GAP - view);
+    S.scroll = clamp(S.scroll, 0, S.maxScroll);
+    const lastIdx = defs.length - 1;
+    const first = Math.min(lastIdx, Math.max(0, Math.round(S.scroll / STEP)));
+    const last = Math.min(lastIdx, first + ROWS - 1);
+    for (let i = first; i <= last; i++) {
+      const d = defs[i];
+      const y = S.viewTop - ROW_H / 2 - i * STEP + S.scroll;
+      if (d.t === 'tog') tog(d.label, 0, y, LIST_W, ROW_H, d.id, d.act);
+      else if (d.t === 'sld') sld(d.key, d.label, 0, y, LIST_W, ROW_H, d.val, d.act, d.fmt);
+      else btn(d.label, 0, y, LIST_W, ROW_H, d.act, d);
+    }
+  }
+
+  // -------------------------------------------------------------------- pages
+  const CATS = [
+    ['mods', 'MODS', 'movement'], ['players', 'PLAYERS', 'touch + aim'],
+    ['chaos', 'CHAOS', 'ruin the lobby'], ['rig', 'RIG', 'ghost + size'],
+    ['custom', 'CUSTOMIZE', 'look'], ['acct', 'ACCOUNT', 'hooks / unload']
+  ];
+  function pHome() {
+    header('GORILLA', false);
+    const cw = (PW - 0.03) / 2;
+    CATS.forEach(([id, lb, sb], i) => {
+      const x = -PW / 2 + 0.014 + (i % 2) * (cw + 0.006) + cw / 2;
+      const y = 0.052 - Math.floor(i / 2) * 0.052;
+      const b = btn(lb, x, y, cw, 0.044, () => go(id));
+      if (b) addText(sb, 28, T().dim, x - cw / 2 + 0.007, y - 0.011, 0.004, 3, 0);
+    });
+    const g = btn('SETTINGS', 0, -0.112, PW - 0.028, 0.026, () => go('set'));
+    if (g) { g.base = T().line; tint(g, T().line, 1); }
+  }
+  function pMods() {
+    header('MODS', true);
+    viewport(-0.005, VIEW_H);
+    drawRows([
+      { t: 'tog', label: 'FLY', id: 'fly', act: (on) => {
+        if (!on) { const b = body(); if (b && b.rb) G.callSafe(m.vel, b.rb, [G.vec(0, 0, 0)]); }
+      } },
+      { t: 'sld', label: 'SPEED x' + S.speed.toFixed(1), key: 'speed', val: (S.speed - 1) / 3,
+        act: (f) => { S.speed = 1 + f * 3; }, fmt: (f) => 'SPEED x' + (1 + f * 3).toFixed(1) },
+      { t: 'tog', label: 'NOCLIP', id: 'noclip', act: (on) => { if (!on) noclip(false); } },
+      { t: 'tog', label: 'PLATFORM', id: 'plat', act: (on) => { if (!on) dropPlatforms(); } },
+      { t: 'tog', label: 'AUTO TELEPORT', id: 'tele' },
+      { label: 'MEGA JUMP', act: () => megaJump() },
+      { label: 'RESET SLIDERS', act: () => {
+        S.speed = 1; refresh();
+      } }
+    ]);
+    arrows();
+  }
+  function pPlayers() {
+    header('PLAYERS', true);
+    const ps = targets();
+    const tgt = target();
+    const rows = [];
+    ps.forEach((it) => rows.push({
+      label: (tgt && it.p.equals(tgt.p) ? '> ' : '') + it.name,
+      act: () => { S.target = it; say('target ' + it.name); refresh(); }
+    }));
+    if (!ps.length) rows.push({ label: 'nobody else here', act: () => {} });
+    rows.push({ t: 'tog', label: 'TOUCH KICK', id: 'touchKick' });
+    rows.push({ t: 'tog', label: 'TOUCH FLING', id: 'touchFling' });
+    rows.push({ t: 'tog', label: 'TOUCH PULL', id: 'touchPull' });
+    rows.push({ t: 'tog', label: 'AIM KICK [RT]', id: 'aimKick' });
+    rows.push({ t: 'tog', label: 'AIM FLING [RT]', id: 'aimFling' });
+    rows.push({ t: 'tog', label: 'AIM PULL [RT]', id: 'aimPull' });
+    if (tgt) {
+      rows.push({ label: 'KICK ' + tgt.name, act: () => { kick(tgt); }, danger: true });
+      rows.push({ label: 'FLING ' + tgt.name, act: () => (fling(tgt) ? say('flung') : false) });
+      rows.push({ label: 'PULL TO ME', act: () => {
+        const b = body(); if (!b || !b.p) return bad('pull');
+        pullTo(tgt, posOf(b.p)) ? say('pulled') : bad('pull');
+      } });
+      rows.push({ label: 'TELEPORT TO', act: () => (teleTo(tgt) ? say('tp') : bad('tp')) });
+      rows.push({ label: 'GRAVITY OFF', act: () => (gravOff(tgt, true) ? say('grav off') : bad('grav')) });
+      rows.push({ label: 'GRAVITY ON', act: () => (gravOff(tgt, false) ? say('grav on') : bad('grav')) });
+    }
+    viewport(-0.005, VIEW_H);
+    drawRows(rows);
+    arrows();
+  }
+  function pChaos() {
+    header('CHAOS', true);
+    viewport(-0.005, VIEW_H);
+    drawRows([
+      { label: 'KICK ALL', act: () => { let n = 0; for (const it of targets(true)) if (kick(it, true)) n++; say('kick ' + n); } },
+      { label: 'FLING ALL', act: () => { let n = 0; for (const it of targets(true)) if (fling(it, true)) n++; say('fling ' + n); } },
+      { label: 'GRAVITY OFF ALL', act: () => { let n = 0; for (const it of targets(true)) if (gravOff(it, true)) n++; say('grav ' + n); } },
+      { label: 'GRAVITY ON ALL', act: () => { let n = 0; for (const it of targets(true)) if (gravOff(it, false)) n++; say('grav on ' + n); } },
+      { label: 'PULL ALL TO ME', act: () => {
+        const b = body(); if (!b || !b.p) return bad('pull');
+        const me = posOf(b.p); let n = 0;
+        for (const it of targets(true)) if (pullTo(it, me)) n++;
+        say('pull ' + n);
+      } },
+      { label: 'TIME SCALE 0.3', act: () => { G.callSafe(m.ts, null, [G.f32(0.3)]); say('slowmo'); } },
+      { label: 'TIME SCALE 1', act: () => { G.callSafe(m.ts, null, [G.f32(1)]); say('normal'); } }
+    ]);
+    arrows();
+  }
+  function pRig() {
+    header('RIG', true);
+    viewport(-0.005, VIEW_H);
+    drawRows([
+      { t: 'tog', label: 'GHOST RIG', id: 'ghost', act: (on) => {
+        if (on && !hideRig(true)) S.toggles.ghost = false;
+        else if (!on) hideRig(false);
+      } },
+      { t: 'sld', label: 'RIG x' + S.rigScale.toFixed(1), key: 'rigscale', val: S.rigScale - 1,
+        act: (f) => { S.rigScale = 1 + f; S.lastRigScale = -1; },
+        fmt: (f) => 'RIG x' + (1 + f).toFixed(1) },
+      { label: 'RESET RIG SIZE', act: () => {
+        S.rigScale = 1; S.lastRigScale = -1;
+        rigScaleTick(true) ? say('rig x1.0') : bad('rig');
+        refresh();
+      } },
+      { label: 'SHOW RIG', act: () => { S.toggles.ghost = false; showGhost(true); refresh(); } }
+    ]);
+    arrows();
+  }
+  function pCustom() {
+    header('CUSTOMIZE', true);
+    viewport(-0.005, VIEW_H);
+    drawRows([
+      { label: 'CURSOR: ' + (S.cursor === 'hand' ? 'HAND' : 'HEAD'), act: () => { S.cursor = S.cursor === 'hand' ? 'head' : 'hand'; refresh(); } },
+      { label: 'THEME: ' + (S.theme === 'dark' ? 'DARK' : 'LIGHT'), act: () => { S.theme = S.theme === 'dark' ? 'light' : 'dark'; refresh(); } },
+      { label: 'PANEL SMALL', act: () => { S.panelScale = 1; if (S.panel) G.callSafe(m.scale, S.panel.t, [G.vec(1, 1, 1)]); say('scale 1.0'); } },
+      { label: 'PANEL LARGE', act: () => { S.panelScale = 1.4; if (S.panel) G.callSafe(m.scale, S.panel.t, [G.vec(1.4, 1.4, 1.4)]); say('scale 1.4'); } }
+    ]);
+    arrows();
+  }
+  function dumpHooks() {
+    for (const pair of [['Player', GC.Player], ['Tagger', GC.Tagger], ['VRRig', GC.Rig],
+      ['NetPlayer', GC.NetPlayer], ['Network', GC.NetSystem], ['Room', GC.Room]]) {
+      send('[gt:hook] ' + pair[0] + '=' + (pair[1] ? clsLabel(pair[1]) : 'missing'));
+    }
+    const b = body();
+    send('[gt:hook] local body=' + !!(b && b.p) + ' rb=' + !!(b && b.rb) + ' localRig=' + !!(localRigObj()) +
+         ' targets=' + targets(true).length);
+    for (const pair of [['Room', GC.Room], ['Net', GC.NetSystem], ['Tagger', GC.Tagger], ['Player', GC.Player]]) {
+      const k = pair[1]; if (!k) continue;
+      const list = methodsMatching(k, KICK_RE, 2);
+      if (list.length) send('[gt:hook] kick ' + pair[0] + ': ' + list.map((c) => c.name + '/' + c.argc).join(', '));
+    }
+    say('dumped');
+  }
+  function rescanHooks() {
+    resolveAll();
+    S.pAt = 0; S.pCache = []; S.target = null; S.localPtr = null; S.ghostAt = 0;
+    say('rescanned');
+    dumpHooks();
+  }
+  function pAcct() {
+    header('ACCOUNT', true);
+    viewport(-0.005, VIEW_H);
+    drawRows([
+      { label: 'DUMP HOOKS', act: () => dumpHooks() },
+      { label: 'RESCAN HOOKS', act: () => rescanHooks() },
+      { label: 'REPORT STATUS', act: () => {
+        const b = body();
+        const n = targets(true).length;
+        send('[gt] status body=' + !!(b && b.p) + ' rb=' + !!(b && b.rb) +
+             ' rig=' + !!localRigObj() + ' targets=' + n);
+        say('players ' + n + ' rig ' + (localRigObj() ? 'on' : 'no'));
+      } },
+      { label: 'INPUT: ' + BSRC, act: () => say('input ' + BSRC) },
+      { label: 'PANIC', act: () => panic(), danger: true },
+      { label: 'UNLOAD MENU', act: () => globalThis.__GORILLAMENU.dispose(), danger: true }
+    ]);
+    arrows();
+  }
+  function pSet() {
+    header('SETTINGS', true);
+    viewport(-0.005, VIEW_H);
+    drawRows([
+      { label: 'THEME: ' + (S.theme === 'dark' ? 'DARK' : 'LIGHT'), act: () => { S.theme = S.theme === 'dark' ? 'light' : 'dark'; refresh(); } },
+      { label: 'CURSOR: ' + (S.cursor === 'hand' ? 'HAND' : 'HEAD'), act: () => { S.cursor = S.cursor === 'hand' ? 'head' : 'hand'; refresh(); } },
+      { label: 'INPUT: ' + BSRC, act: () => say('input ' + BSRC) },
+      { label: 'REBIND INPUT', act: () => { bindKeys(); refresh(); } },
+      { label: 'PANIC', act: () => panic(), danger: true },
+      { label: 'UNLOAD', act: () => globalThis.__GORILLAMENU.dispose(), danger: true }
+    ]);
+    arrows();
+  }
+  const PAGES = { home: pHome, mods: pMods, players: pPlayers, chaos: pChaos, rig: pRig, custom: pCustom, acct: pAcct, set: pSet };
+  function go(p) { S.page = p; S.scroll = 0; refresh(); }
+  // ------------------------------------------------------------------- render
+  function hoverPaint() {
+    for (let i = 0; i < S.rows.length; i++) {
+      const r = S.rows[i];
+      const want = i === S.hover ? T().hot : r.base;
+      if (r.hot !== want) { r.hot = want; tint(r, want, 1); }
+      if (r.lbl) {
+        const fg = want === T().accent ? T().bg : (r.danger ? '#FFFFFF' : T().ink);
+        if (r.fg !== fg) { r.fg = fg; tcol(r.lbl, fg); }
+      }
+    }
+  }
+  function render() {
+    if (!S.panel || S.dead) return;
+    tint(S.bg, T().bg, 0.97);
+    clearTracked();
+    S.content = S.panel.t;
+    (PAGES[S.page] || pHome)();
+    S.content = S.panel.t;
+    footer();
+    hoverPaint();
+  }
+  function refresh() { if (!S.dead) render(); }
+
+  // --------------------------------------------------------------------- pick
+  function pickFrom(src) {
+    const o = G.v3(G.callSafe(m.pos, src, [])), f = G.v3(G.callSafe(m.fwd, src, []));
+    const pt = S.panel.t;
+    const p = G.v3(G.callSafe(m.pos, pt, [])), n = G.v3(G.callSafe(m.fwd, pt, []));
+    const den = n.x * f.x + n.y * f.y + n.z * f.z;
+    if (Math.abs(den) < 1e-4) return { i: -1, lx: NaN };
+    const t = ((p.x - o.x) * n.x + (p.y - o.y) * n.y + (p.z - o.z) * n.z) / den;
+    if (t < 0.05 || t > 3) return { i: -1, lx: NaN };
+    const rr = G.v3(G.callSafe(m.right, pt, [])), uu = G.v3(G.callSafe(m.up, pt, []));
+    const dx = o.x + f.x * t - p.x, dy = o.y + f.y * t - p.y, dz = o.z + f.z * t - p.z;
+    const sc = S.panelScale > 0 ? S.panelScale : 1;
+    const lx = (dx * rr.x + dy * rr.y + dz * rr.z) / sc;
+    const ly = (dx * uu.x + dy * uu.y + dz * uu.z) / sc;
+    for (let i = 0; i < S.rows.length; i++) {
+      const w = S.rows[i];
+      if (Math.abs(lx - w.x) <= w.w / 2 && Math.abs(ly - w.y) <= w.h / 2) return { i, lx };
+    }
+    return { i: -1, lx };
+  }
+  function pick() {
+    if (!S.panel) return { i: -1, lx: 0 };
+    const srcs = [];
+    if (S.cursor === 'hand') for (const t of handTs()) srcs.push(t);
+    const c = camT();
+    if (c) srcs.push(c);
+    if (!srcs.length) return { i: -1, lx: 0 };
+    let first = null;
+    for (const s of srcs) {
+      const r = pickFrom(s);
+      if (r.i >= 0) return r;
+      if (!first) first = r;
+    }
+    return first || { i: -1, lx: 0 };
+  }
+  function placePanel() {
+    if (!S.panel) return;
+    const c = camT(); if (!c) return;
+    const o = G.v3(G.callSafe(m.pos, c, [])), f = G.v3(G.callSafe(m.fwd, c, []));
+    const x = o.x + f.x * 0.42, y = o.y + f.y * 0.42, z = o.z + f.z * 0.42;
+    G.callSafe(m.setPos, S.panel.t, [G.vec(x, y, z)]);
+    G.callSafe(m.setFwd, S.panel.t, [G.vec(f.x, f.y, f.z)]);
+  }
+
+  // -------------------------------------------------------------------- panic
+  function panic() {
+    const ghostOn = !!S.toggles.ghost || S.rigNodes.length > 0 || S.rigRends.length > 0;
+    S.toggles = {};
+    try { if (ghostOn) showGhost(false); } catch (e) {}
+    try { dropPlatforms(); } catch (e) {}
+    try { noclip(false); } catch (e) {}
+    // Restore remote gravity only for targets that still exist.
+    try {
+      const live = targets(true);
+      for (const k of Object.keys(S.grav)) {
+        const e = S.grav[k];
+        if (!e || !e.p) continue;
+        if (!live.some((x) => x.p.equals(e.p))) continue;
+        const rb = rbOfObj(e.p);
+        if (rb) G.callSafe(m.grav, rb, [G.b8(true)]);
+      }
+    } catch (e) {}
+    S.grav = {}; S.rigNodes = []; S.rigRends = []; S.ghostOwner = ''; S.ghostAt = 0;
+    S.target = null; S.pCache = []; S.pAt = 0;
+    S.speed = 1;
+    S.rigScale = 1; S.lastRigScale = -1;
+    try { rigScaleTick(true); } catch (e) {}
+    S.cd = {}; S.aimLatch = false; S.aimAt = 0; S.teleAt = 0; S.cAt = 0;
+    try { G.callSafe(m.ts, null, [G.f32(1)]); } catch (e) {}
+    say('panic');
+    if (S.open) refresh();
+  }
+
+  // --------------------------------------------------------------------- tick
+  function tick() {
+    if (S.dead) return;
     const now = Date.now();
-    const dt = now - last;
-    last = now;
-    if (hitName && hitName.startsWith('ge_')) {
-      const id = hitName.substring(3);
-      if (id === hoverName) hoverMs += dt;
-      else { hoverName = id; hoverMs = 0; }
-      if (hoverMs > 600) {
-        hoverMs = 0;
-        const b = buttons.find((x) => x.n === id);
-        if (b) try { b.act(); } catch (e) {}
+    S.localPtr = gtPlayer();
+    mods(now);
+    contact(now);
+    aimFire(now);
+
+    const menu = held('menu');
+    if (menu && !S.keys.menu) {
+      S.open = !S.open;
+      S.scroll = 0;
+      S.aimLatch = true;
+      if (S.open) { S.hold = true; S.dragKey = null; S.pAt = 0; setActive(S.panel, true); placePanel(); render(); }
+      else { S.hold = false; S.dragKey = null; clearTracked(); setActive(S.panel, false); }
+    }
+    S.keys.menu = menu;
+
+    if (S.open) {
+      const p = pick();
+      if (p.i !== S.hover) { S.hover = p.i; hoverPaint(); }
+      const click = held('rt') || held('a');
+      if (click) S.aimLatch = true;
+      if (click && !S.hold && p.i >= 0) {
+        const row = S.rows[p.i];
+        if (row.kind === 'sld') S.dragKey = row.key;
+        else if (now - S.clickAt > CLICK_MS) {
+          S.clickAt = now;
+          if (row.act) { row.act(); if (S.dead) return; }
+        }
       }
+      if (click && S.dragKey && !isNaN(p.lx)) {
+        const row = S.rows.find((r) => r.kind === 'sld' && r.key === S.dragKey);
+        if (row) {
+          const frac = clamp((p.lx - (row.x - row.w / 2)) / row.w, 0, 1);
+          const fw = Math.max(row.barW * frac, 0.004);
+          if (row.fill) {
+            G.callSafe(m.scale, row.fill.t, [G.vec(fw, 0.005, 1)]);
+            G.callSafe(m.setLpos, row.fill.t, [G.vec(row.x - row.w / 2 + 0.007 + fw / 2, row.y - 0.007, -0.003)]);
+          }
+          if (row.act) row.act(frac);
+          if (row.tx && row.tx.tm && row.fmt) G.callSafe(m.tText, row.tx.tm, [jstr(row.fmt(frac))]);
+        }
+      }
+      if (S.dead) return;
+      S.hold = click;
+      if (!click) S.dragKey = null;
     } else {
-      hoverName = '';
-      hoverMs = 0;
+      S.hold = false;
+      S.dragKey = null;
     }
 
-    if (ARMS > 1) {
-      for (const h of hands) {
-        if (!h.base) continue;
-        G.setPos(h.t, h.base.x * ARMS, h.base.y * ARMS, h.base.z * ARMS);
-      }
+    if (S.open && S.status && now - S.statusAt >= 2600 && S.footShown !== S.footDefault) {
+      footText(S.footDefault);
     }
-  }, 50);
+    if (held('lstick') && held('rstick') && !S.keys.panic) { S.keys.panic = true; panic(); }
+    if (!held('lstick') || !held('rstick')) S.keys.panic = false;
+  }
 
-  send('[ge] menu ready');
-}
+  // --------------------------------------------------------------------- boot
+  function dispose() {
+    S.dead = true;
+    try { clearInterval(S.tick); } catch (e) {}
+    try { panic(); } catch (e) {}
+    try { clearTracked(); } catch (e) {}
+    try { if (S.panel) kill1(S.panel); } catch (e) {}
+    S.panel = null; S.bg = null; S.content = null; S.footTx = null; S.footShown = '';
+    S.localPtr = null; S.pCache = []; S.target = null;
+    globalThis.__GORILLAMENU = null;
+    send('[gt] unloaded');
+  }
+
+  globalThis.__GORILLAMENU = { dispose, panic, state: S, dump: dumpHooks };
+  bindKeys();
+  S.panel = empty('gt_root');
+  if (!S.panel) throw new Error('panel');
+  S.bg = prim(5, PW, PH, T().bg, 0.97, 'gt_bg');
+  if (!S.bg) throw new Error('panel');
+  G.callSafe(m.setParent, S.bg.t, [S.panel.t, G.b8(false)]);
+  G.callSafe(m.setLpos, S.bg.t, [G.vec(0, 0, 0)]);
+  setActive(S.panel, false);
+  S.tick = setInterval(tick, 33);
+  send('[gt] GORILLA ' + VERSION + ' up, input ' + BSRC + ' player=' + (GC.Player ? clsLabel(GC.Player) : 'missing'));
+  }
+
+  boot();
+})();

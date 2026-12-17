@@ -19,7 +19,7 @@ private val UNITY_ENTRIES = listOf(
     "lib/arm64-v8a/libunity.so"
 )
 
-/** Same scan as before, minus the private modifier so the interface can reach it. */
+/** Unity games with a launcher entry on this device. */
 fun listApps(ctx: Context): List<Target> {
     val pm = ctx.packageManager
     val res = pm.queryIntentActivities(
@@ -42,80 +42,49 @@ fun listApps(ctx: Context): List<Target> {
     return out.sortedBy { it.label.lowercase() }
 }
 
-private fun unhex(h: String): ByteArray? = runCatching {
-    h.trim().chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-}.getOrNull()
-
-/**
- * Per package first, the old global file as the fallback. Reading only the
- * global one meant a second patched game armed the guard with the first game's
- * certificate, and the spoof then never matched.
- */
-private fun body(ctx: Context, pkg: String, script: String): String {
-    val cert = runCatching { certFile(ctx, pkg).readText() }.getOrNull()?.let { unhex(it) }
-        ?: runCatching { File(ctx.filesDir, "origcert.hex").readText() }.getOrNull()?.let { unhex(it) }
-    return if (cert != null) guardScript(pkg, cert, 0) + "\n" + script else script
-}
-
-/**
- * Pushes the helper and the injector and starts the helper. Run before any attach.
- * If the helper is already up it is reused rather than restarted on a new port,
- * because the port it listens on is remembered and attaching has to match it.
- */
-suspend fun arm(ctx: Context): String = withContext(Dispatchers.IO) {
-    if (!Wireless.live()) return@withContext "not connected"
-    val (srv, inj) = Runtime.installed()
-    if (!srv) {
-        val r = Runtime.pushAsset(ctx, "frida-server", Runtime.SERVER)
-        if (!r.contains("pushed")) return@withContext r
-    }
-    if (!inj) {
-        val r = Runtime.pushAsset(ctx, "frida-inject", Runtime.INJECT)
-        if (!r.contains("pushed")) return@withContext r
-    }
-    if (Runtime.serverPid().isNotBlank()) {
-        return@withContext "helper already running on ${Runtime.port}"
-    }
-    Runtime.start(Runtime.port)
-}
-
 /**
  * Launches the game and attaches while it is still loading, so the guard is in
  * place before the first anti cheat sweep. Earlier than attaching to a game that
  * is already up, and it draws no overlay.
  */
-suspend fun spawnAndHide(ctx: Context, t: Target, script: String): String =
+suspend fun spawnAndHide(ctx: Context, t: Target, script: String, stealth: Int, delay: Int): String =
     withContext(Dispatchers.IO) {
-        if (!Wireless.live()) return@withContext "not connected"
-        val inj = Wireless.exec("test -x '${Runtime.INJECT}' && echo y").trim() == "y"
-        if (!inj) return@withContext "the helper is not on the device, arm it in settings"
-        if (Wireless.exec("pidof .fs 2>/dev/null || echo").trim().isBlank()) {
-            return@withContext "the helper is not running, arm it in settings"
-        }
+        if (!Wireless.validPackageName(t.pkg)) return@withContext "invalid package name"
+        val armed = Runtime.ensure(ctx, Runtime.port)
+        if (!armed.startsWith("server")) return@withContext armed
 
         // one agent at a time, or the old attach keeps a stale process alive
-        val old = Wireless.exec("pidof .fi 2>/dev/null || echo").trim()
-        if (old.isNotBlank()) {
-            Wireless.exec("kill $old")
-            delay(300)
+        Runtime.detach()
+        var old = Runtime.injectorPid()
+        var wait = 0
+        while (old.isNotEmpty() && wait < 15) {
+            delay(100)
+            old = Runtime.injectorPid()
+            wait++
         }
+        if (old.isNotEmpty()) return@withContext "the old injector did not stop"
 
-        val pushed = Wireless.pushText(SP_SCRIPT, body(ctx, t.pkg, script))
+        val body = guardFor(ctx, t.pkg, t.apk, script, delay, stealth, false)
+        val pushed = Runtime.pushText(ctx, SP_SCRIPT, withJavaBridge(ctx, body))
         if (!pushed.startsWith("pushed")) return@withContext pushed
 
-        Wireless.exec("monkey -p ${t.pkg} -c android.intent.category.LAUNCHER 1 > /dev/null 2>&1")
+        Runtime.launch(t.pkg)
         var pid = ""
         var n = 0
-        while (pid.isBlank() && n < 25) {
-            delay(200)
-            pid = Wireless.exec("pidof ${t.pkg}").trim()
+        while (pid.isBlank() && n < 40) {
+            delay(500)
+            pid = Runtime.pidOf(t.pkg)
             n++
         }
         if (pid.isBlank()) return@withContext "the game did not start"
 
-        Wireless.exec("rm -f '$SP_LOG'")
-        Wireless.exec("setsid '${Runtime.INJECT}' -H 127.0.0.1:${Runtime.port} -p $pid -s '$SP_SCRIPT' > '$SP_LOG' 2>&1 &")
+        Runtime.launchInjector(pid, SP_SCRIPT, SP_LOG)
         delay(1600)
-        val log = Wireless.exec("cat '$SP_LOG' 2>/dev/null").trim()
-        if (log.isBlank()) "attached to ${t.label} at pid $pid" else log
+        val alive = Runtime.injectorPid()
+        val log = Runtime.logOf(SP_LOG).replace('\n', ' ')
+        if (alive.isBlank()) {
+            return@withContext "injector failed" + if (log.isBlank()) "" else ": ${log.take(240)}" +
+                " (without root use patch a game instead)"
+        }
+        "attached to ${t.label} at pid $pid" + if (log.isBlank()) "" else " (${log.take(160)})"
     }

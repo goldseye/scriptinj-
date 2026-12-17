@@ -16,15 +16,17 @@ const timer = setInterval(() => {
 
 function boot() {
   try {
-    const dom = new NativeFunction(exp('il2cpp_domain_get'), 'pointer', []);
-    const attach = new NativeFunction(exp('il2cpp_thread_attach'), 'void', ['pointer']);
+    const domFn = exp('il2cpp_domain_get');
+    const attachFn = exp('il2cpp_thread_attach');
     const fromName = exp('il2cpp_class_from_name');
     const clsName = exp('il2cpp_class_get_name');
     const getMethods = exp('il2cpp_class_get_methods');
     const mName = exp('il2cpp_method_get_name');
     const retType = exp('il2cpp_method_get_return_type');
     const tName = exp('il2cpp_type_get_name');
-    if (!fromName || !getMethods) return;
+    if (!domFn || !attachFn || !fromName || !clsName || !getMethods || !mName || !retType || !tName) return;
+    const dom = new NativeFunction(domFn, 'pointer', []);
+    const attach = new NativeFunction(attachFn, 'void', ['pointer']);
 
     const d = dom();
     if (d.isNull()) return;
@@ -39,6 +41,7 @@ function boot() {
     const classHit = /ban|moderat|suspend|blocklist|penal/i;
     const seenClass = new Set();
     const seenMethod = new Set();
+    const seenCode = new Set();
     const ps = Process.pointerSize;
 
     function str(p) { try { return p.readUtf8String() || ''; } catch (e) { return ''; } }
@@ -55,14 +58,21 @@ function boot() {
         iter.writePointer(NULL);
         while (true) {
           const m = fMethods(r, iter);
-          if (m.isNull()) break;
+          if (!m || m.isNull()) break;
           if (seenMethod.has(m.toString())) continue;
           const mn = str(fName(m));
           if (!mn || !/ban|suspend|block|penal/i.test(mn)) continue;
           if (str(fType(fRet(m))) !== 'System.Boolean') continue;
           seenMethod.add(m.toString());
+          // MethodInfo is metadata, not code. Hook its native method pointer.
+          const code = m.readPointer();
+          if (!code || code.isNull()) continue;
+          const range = Process.findRangeByAddress(code);
+          if (!range || !range.protection.includes('x')) continue;
+          if (seenCode.has(code.toString())) continue;
+          seenCode.add(code.toString());
           try {
-            Interceptor.attach(m, { onLeave(v) { v.replace(0); } });
+            Interceptor.attach(code, { onLeave(v) { v.replace(ptr(0)); } });
             send('[unban] ' + cls + '.' + mn + ' -> false');
           } catch (e) {}
         }

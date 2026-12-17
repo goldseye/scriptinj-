@@ -16,8 +16,8 @@ android {
         applicationId = "golds.script.inj"
         minSdk = 29
         targetSdk = 34
-        versionCode = 10
-        versionName = "1.9"
+        versionCode = 11
+        versionName = "2.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -57,12 +57,10 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.9.2")
     implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.6")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("org.smali:dexlib2:2.5.2") { exclude(group = "com.google.guava") }
     implementation("com.google.guava:guava:33.2.1-android")
-    implementation("com.android.tools.build:apksig:8.1.0")
+    implementation("com.android.tools.build:apksig:8.6.1")
     implementation("dev.mobile:dadb:1.2.10")
-    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
     implementation("org.conscrypt:conscrypt-android:2.10.0")
 }

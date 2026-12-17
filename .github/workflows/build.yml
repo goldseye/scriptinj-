@@ -27,7 +27,6 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.9"
           cache-read-only: false
 
       - name: sdk check
@@ -114,8 +113,8 @@ jobs:
           TASK="${{ steps.sign.outputs.task }}"
           test -n "$TASK"
           echo "building $TASK"
-          gradle --version
-          gradle "$TASK" --no-daemon --stacktrace 2>&1 | tee build.log
+          ./gradlew --version
+          ./gradlew "$TASK" --no-daemon --stacktrace 2>&1 | tee build.log
 
       - name: publish log
         if: failure() && vars.RELAY != ''
