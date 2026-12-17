@@ -70,8 +70,6 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
             ctx.cacheDir.listFiles { f ->
                 f.isDirectory && f.name.startsWith("ge-run-") && f.lastModified() < cutoff
             }?.forEach { it.deleteRecursively() }
-            ctx.cacheDir.listFiles { f -> f.name.startsWith("ge-") && f.name.endsWith(".apk") }
-                ?.forEach { it.delete() }
         }
 
         val srcPatched = runCatching {
@@ -240,7 +238,15 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
         signed.copyTo(kept, overwrite = true)
         var downloadFail: String? = null
         runCatching { saveToDownloads(ctx, name, kept) }
-            .onSuccess { emit(Progress(Stage.SAVE, 0.86f, "saved to Downloads")) }
+            .onSuccess {
+                // Only remove older cache copies after a new Downloads copy exists.
+                runCatching {
+                    ctx.cacheDir.listFiles { f ->
+                        f.isFile && f.name.startsWith("ge-") && f.name.endsWith(".apk") && f.name != name
+                    }?.forEach { it.delete() }
+                }
+                emit(Progress(Stage.SAVE, 0.86f, "saved to Downloads"))
+            }
             .onFailure {
                 downloadFail = it.message ?: "unknown reason"
                 Log.d("download copy failed: $downloadFail")
@@ -253,14 +259,16 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
             else "built, but the Downloads copy failed: $fail"
             emit(Progress(Stage.DONE, 1f, doneNote))
         } else {
-            emit(Progress(Stage.SAVE, 0.90f, "handing it to the installer"))
-            val res = Installer.install(ctx, kept, pkg)
+            emit(Progress(Stage.SAVE, 0.90f, "deleting the old copy first"))
+            val res = Installer.install(ctx, kept, pkg) { msg ->
+                emit(Progress(Stage.SAVE, 0.92f, msg))
+            }
             Log.d(res)
             val saved = if (fail == null) "" else " (the Downloads copy failed: $fail)"
-            val doneNote = if (res == "installer started") {
-                "done, the installer should be up$saved"
+            val doneNote = if (res == Installer.OK) {
+                "done, the patched copy is installed$saved"
             } else {
-                "built, but the installer did not start: $res$saved"
+                "built, but the install failed: $res$saved"
             }
             emit(Progress(Stage.DONE, 1f, doneNote))
         }

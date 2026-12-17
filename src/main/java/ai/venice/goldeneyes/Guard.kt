@@ -29,9 +29,10 @@ const GE_LEVEL = $level;
 const GE_JAVA = $fullJava;
 const GE_PLAY = "$PLAY";
 const GE_DOLLAR = String.fromCharCode(36);
-const GE_NOISE = /frida|gum-js|gumjs|linjector|unityext|gadget|libhook|re\.frida|\.gmaps|\.gstatus|\.gtcp|\.gunix|ge-upload|ge-part|ge-next|ge-run|\/data\/local\/tmp|\/data\/adb|magisk|kernelsu|\.fs\b|\.fi\b/i;
+const GE_NOISE = /frida|gum-js|gumjs|linjector|unityext|gadget|libhook|re\.frida|\.gmaps|\.gcmd|\.gstatus|\.gtcp|\.gunix|ge-upload|ge-part|ge-next|ge-run|ge-tr-|\/data\/local\/tmp|\/data\/adb|debug_ramdisk|magisk|kernelsu|\bksu\b|\.fs\b|\.fi\b/i;
 const GE_THREAD_NOISE = /frida|gum|linjector|gadget|gmain|pool-frida|gdbus|unityext|libhook/i;
-const GE_HIDE_PATH = /frida|gum-js|gumjs|linjector|unityext|libhook|gadget|ge-upload-|ge-part-|ge-next-|ge-run-|\.gmaps|\.gstatus|\.gtcp6?|\.gunix|\.gminfo|\.gmounts|\.gps|(?:^|\/)(?:\.fs|\.fi|\.s\.js|\.fi\.log|\.gm|\.sp\.js|\.sp\.log|re\.frida(?:\.server)?)(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:x?bin|sbin)\/(?:su|daemonsu|busybox)(?:\/|\b)|(?:^|\/)sbin\/su(?:\/|\b)|(?:^|\/)su\/bin\/su(?:\/|\b)|(?:^|\/)system\/app\/Superuser\.apk(?:\/|\b)|(?:^|\/)data\/adb(?:\/|\b)|(?:^|\/)data\/local\/tmp(?:\/|\b)|(?:^|\/)dev\/\.?magisk(?:\/|\b)/i;
+const GE_HIDE_PATH = /frida|gum-js|gumjs|linjector|unityext|libhook|gadget|ge-upload-|ge-part-|ge-next-|ge-run-|\.gmaps|\.gcmd|\.gcomm|\.gstatus|\.gtcp6?|\.gunix|\.gminfo|\.gmounts|\.gps|(?:^|\/)(?:\.fs|\.fi|\.s\.js|\.fi\.log|\.gm|\.sp\.js|\.sp\.log|re\.frida(?:\.server)?)(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:x?bin|sbin)\/(?:su|daemonsu|busybox)(?:\/|\b)|(?:^|\/)system\/bin\/failsafe\/su(?:\/|\b)|(?:^|\/)system\/sd\/xbin\/su(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:app|priv-app)\/[^\/]*(?:superuser|supersu|magisk|kernelsu|kingroot|rootcloak)[^\/]*\.apk(?:\/|\b)|(?:^|\/)sbin\/su(?:\/|\b)|(?:^|\/)su\/bin\/su(?:\/|\b)|(?:^|\/)debug_ramdisk(?:\/|\b)|(?:^|\/)data\/local\/(?:x?bin\/)?su(?:\/|\b)|(?:^|\/)data\/local\/x?bin\/daemonsu(?:\/|\b)|(?:^|\/)system\/(?:app|priv-app)\/Superuser\.apk(?:\/|\b)|(?:^|\/)data\/adb(?:\/|\b)|(?:^|\/)data\/local\/tmp(?:\/|\b)|(?:^|\/)dev\/\.?magisk(?:\/|\b)|(?:^|\/)[^\/]*magisk[^\/]*(?:\/|\b)|(?:^|\/)[^\/]*(?:kernelsu|ksud|\.ksu)[^\/]*(?:\/|\b)/i;
+const GE_HIDE_NAME = /^(su|daemonsu|busybox|magisk|magiskhide|magiskd|magiskinit|magiskpolicy|resetprop|ksud|kernelsu|superuser\.apk|frida-server|frida-inject|\.magisk.*|\.ksu.*|ge-tr-.*|\.ge-.*|re\.frida.*|\.gmaps|\.gstatus|\.gtcp.*|\.gunix|\.gminfo|\.gmounts|\.gps|\.gcmd|\.gcomm)$/i;
 const GE_ROOT_PKGS = [
   'com.topjohnwu.magisk', 'io.github.huskydg.magisk', 'io.github.vvb2060.magisk',
   'com.noshufou.android.su', 'com.noshufou.android.su.elite', 'eu.chainfire.supersu',
@@ -40,7 +41,11 @@ const GE_ROOT_PKGS = [
   'com.zhiqupk.root.global', 'com.alephzain.framaroot', 'com.ramdroid.appquarantine',
   'com.ramdroid.appquarantinepro', 'com.devadvance.rootcloak', 'com.devadvance.rootcloakplus',
   'com.formyhm.hideroot', 'com.formyhm.hiderootPremium', 'de.robv.android.xposed.installer',
-  'com.saurik.substrate', 'me.weishu.kernelsu', 'com.rifsxd.ksunext', 'com.dergoogler.mmrl'
+  'com.saurik.substrate', 'me.weishu.kernelsu', 'com.rifsxd.ksunext', 'com.dergoogler.mmrl',
+  'com.zachspong.temprootremovejb', 'com.amphoras.hidemyroot', 'com.amphoras.hidemyrootadfree',
+  'com.chelpus.lackypatch', 'com.dimonvideo.luckypatcher', 'com.forpix.valet', 'me.bmax.apatch',
+  'com.superuser', 'com.kingroot.kingo', 'com.topjohnwu.magisk.debug', 'io.github.a13e300.ksuwebui',
+  'io.github.huskydg.magisk.debug', 'io.github.vvb2060.magisk.debug'
 ];
 const GE_PROPS = {
   'ro.debuggable': '0',
@@ -55,8 +60,13 @@ const GE_PROPS = {
   'ro.warranty_bit': '0',
   'ro.boot.dm_verity': '1',
   'sys.oem_unlock_allowed': '0',
+  'ro.oem_unlock_supported': '0',
   'ro.adb.secure': '1',
-  'service.adb.root': '0'
+  'service.adb.root': '0',
+  'init.svc.su': 'stopped',
+  'init.svc.daemonsu': 'stopped',
+  'init.svc.magisk': 'stopped',
+  'init.svc.ksud': 'stopped'
 };
 let geGfxName = null;
 let geSelfFn = null;
@@ -70,6 +80,12 @@ let geTcp6Tmp = null;
 let geUnixTmp = null;
 let geMountInfoTmp = null;
 let geMountsTmp = null;
+let geCmdTmp = null;
+let geCmdPtr = null;
+let geCommTmp = null;
+let geCommPtr = null;
+let geSelfExePtr = null;
+let geCmdSeen = {};
 let geMapsPtr = null;
 let geStatusPtr = null;
 let geTcpPtr = null;
@@ -264,7 +280,7 @@ function geMountClean(raw) {
     const lines = raw.split('\n');
     for (const l of lines) {
       if (!l) continue;
-      if (/magisk|kernelsu|ksu|frida|gadget|libhook|unityext|re\.frida|\/data\/adb|\/data\/local\/tmp/i.test(l)) continue;
+      if (/magisk|kernelsu|ksu|frida|gadget|libhook|unityext|re\.frida|debug_ramdisk|failsafe|ge-tr-|\/data\/adb|\/data\/local\/tmp/i.test(l)) continue;
       out.push(l);
     }
     return out.join('\n') + '\n';
@@ -335,15 +351,56 @@ function geScrubProc() {
   } catch (e) {}
 }
 
+// Hides the command line of helper and root processes from /proc scans.
+function geHideProcCmds(pid) {
+  try {
+    const key = String(pid);
+    if (key === String(Process.id)) return false;
+    const now = Date.now();
+    const seen = geCmdSeen[key];
+    if (seen !== undefined && now - Math.abs(seen) < 30000) return seen > 0;
+    const raw = geWithInternal(function () {
+      const f = new File('/proc/' + key + '/cmdline', 'r');
+      try { return f.readAll().toString(); } finally { try { f.close(); } catch (e) {} }
+    });
+    if (!raw || (!GE_NOISE.test(raw) && !/magisk|kernelsu|ksud|daemonsu|\bsu\b/i.test(raw))) {
+      geCmdSeen[key] = -now;
+      return false;
+    }
+    geCmdTmp = geBase() + '/.gcmd';
+    if (!geWriteText(geCmdTmp, 'sh' + String.fromCharCode(0))) return false;
+    if (geCmdPtr === null) geCmdPtr = Memory.allocUtf8String(geCmdTmp);
+    geCmdSeen[key] = now;
+    return true;
+  } catch (e) { return false; }
+}
+
+function geHideCommFile() {
+  try {
+    if (geCommPtr !== null) return true;
+    geCommTmp = geBase() + '/.gcomm';
+    if (!geWriteText(geCommTmp, 'sh' + String.fromCharCode(10))) return false;
+    geCommPtr = Memory.allocUtf8String(geCommTmp);
+    return true;
+  } catch (e) { return false; }
+}
+
 function geSwapPath(args, idx, s) {
   if (!s) return;
+  const cm = /^\/proc\/([0-9]+)\/cmdline$/.exec(s);
+  if (cm && geHideProcCmds(cm[1])) { if (geCmdPtr) args[idx] = geCmdPtr; return; }
+  const pc = /^\/proc\/([0-9]+)\/(comm|exe)$/.exec(s);
+  if (pc && geHideProcCmds(pc[1])) {
+    if (pc[2] === 'exe') { if (geSelfExePtr) args[idx] = geSelfExePtr; return; }
+    if (geHideCommFile() && geCommPtr) { args[idx] = geCommPtr; return; }
+  }
   if (geProcPath(s, 'maps') || geProcPath(s, 'smaps')) { if (geMapsPtr) args[idx] = geMapsPtr; return; }
   if (geProcPath(s, 'status')) { if (geStatusPtr) args[idx] = geStatusPtr; return; }
-  if (s === '/proc/net/tcp' && geTcpPtr) { args[idx] = geTcpPtr; return; }
-  if (s === '/proc/net/tcp6' && geTcp6Ptr) { args[idx] = geTcp6Ptr; return; }
-  if (s === '/proc/net/unix' && geUnixPtr) { args[idx] = geUnixPtr; return; }
-  if (s === '/proc/self/mountinfo') { if (geMountInfoPtr) args[idx] = geMountInfoPtr; return; }
-  if (s === '/proc/self/mounts' || s === '/proc/mounts') { if (geMountsPtr) args[idx] = geMountsPtr; return; }
+  if ((s === '/proc/net/tcp' || s === '/proc/self/net/tcp') && geTcpPtr) { args[idx] = geTcpPtr; return; }
+  if ((s === '/proc/net/tcp6' || s === '/proc/self/net/tcp6') && geTcp6Ptr) { args[idx] = geTcp6Ptr; return; }
+  if ((s === '/proc/net/unix' || s === '/proc/self/net/unix') && geUnixPtr) { args[idx] = geUnixPtr; return; }
+  if (geProcPath(s, 'mountinfo')) { if (geMountInfoPtr) args[idx] = geMountInfoPtr; return; }
+  if (geProcPath(s, 'mounts')) { if (geMountsPtr) args[idx] = geMountsPtr; return; }
   if (geHidePath(s)) args[idx] = geMissingPtr;
 }
 
@@ -410,8 +467,169 @@ function geHookProps() {
   } catch (e) {}
 }
 
+function geHookPropRead() {
+  const fn = geExport('__system_property_read');
+  if (!fn) return;
+  try {
+    Interceptor.attach(fn, {
+      onEnter: function (args) {
+        this.geName = args[1];
+        this.geValue = args[2];
+      },
+      onLeave: function () {
+        try {
+          if (!this.geName || this.geName.isNull() || !this.geValue || this.geValue.isNull()) return;
+          const k = this.geName.readUtf8String();
+          if (!Object.prototype.hasOwnProperty.call(GE_PROPS, k)) return;
+          this.geValue.writeUtf8String(GE_PROPS[k]);
+        } catch (e) {}
+      }
+    });
+  } catch (e) {}
+}
+
+function geHookPropCallback() {
+  const fn = geExport('__system_property_read_callback');
+  if (!fn) return;
+  try {
+    Interceptor.attach(fn, {
+      onEnter: function (args) {
+        const orig = args[1];
+        const cookie = args[2];
+        if (!orig || orig.isNull()) return;
+        this.geCb = new NativeCallback(function (ck, namePtr, valPtr, serial) {
+          try {
+            const nm = namePtr && !namePtr.isNull() ? namePtr.readUtf8String() : '';
+            if (Object.prototype.hasOwnProperty.call(GE_PROPS, nm)) {
+              const fake = Memory.allocUtf8String(GE_PROPS[nm]);
+              new NativeFunction(orig, 'void', ['pointer', 'pointer', 'pointer', 'uint'])(ck, namePtr, fake, serial);
+              return;
+            }
+          } catch (e) {}
+          new NativeFunction(orig, 'void', ['pointer', 'pointer', 'pointer', 'uint'])(ck, namePtr, valPtr, serial);
+        }, 'void', ['pointer', 'pointer', 'pointer', 'uint']);
+        args[1] = this.geCb;
+      },
+      onLeave: function () {
+        this.geCb = null;
+      }
+    });
+  } catch (e) {}
+}
+
+const GE_ROOT_TOOL = /^(su|daemonsu|busybox|magisk|magiskhide|magiskd|magiskinit|magiskpolicy|ksud|kernelsu|resetprop|superuser)(?:\.apk)?$/i;
+const GE_ROOT_PROBE = /^(which|type|command|whereis|grep|egrep|fgrep|pgrep|pidof|ps|find|ls|stat|test|\[)$/i;
+const GE_ROOT_EXE = /(^|\/)(su|daemonsu|busybox|magisk|magiskhide|magiskd|magiskinit|magiskpolicy|ksud|resetprop|kernelsu)(\/|$)|(^|\/)[^\/]*magisk[^\/]*(\/|$)|(^|\/)[^\/]*(kernelsu|ksud)[^\/]*(\/|$)|^\/debug_ramdisk(\/|$)|^\/data\/local\/tmp\/(?:ge-tr-|\.ge-)[^\/]*(\/|$)/i;
+
+function geToolName(tok) {
+  let t = String(tok || '').trim().replace(/^["'`(]+|[\"'`)]+$/g, '');
+  const i = t.lastIndexOf('/');
+  if (i >= 0) t = t.slice(i + 1);
+  return t.toLowerCase();
+}
+
+// True only when a root tool is the command itself, an argument to a root
+// probe, or the inner command of sh -c. Ordinary game commands stay untouched.
+function geIsRootCmd(cmd, depth) {
+  if (typeof cmd !== 'string' || !cmd) return false;
+  if ((depth || 0) > 2) return false;
+  const parts = cmd.split(/\|\||&&|[;|&\n\r`()]/);
+  for (let part of parts) {
+    let seg = part.trim();
+    if (!seg) continue;
+    seg = seg.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+/, '');
+    seg = seg.replace(/^(?:exec|env|nice|nohup|timeout)\s+/i, '');
+    seg = seg.replace(/^(?:if|then|elif|while|until|do|!)\s*/i, '');
+    const toks = seg.split(/\s+/);
+    if (!toks.length) continue;
+    const first = geToolName(toks[0]);
+    if (!first) continue;
+    if (GE_ROOT_TOOL.test(first)) return true;
+    if ((first === 'sh' || first === 'bash' || first === 'mksh' || first === 'ash') &&
+        toks.length >= 3 && /^-\w*c\w*$/.test(toks[1])) {
+      const inner = toks.slice(2).join(' ').replace(/^["'`]+|[\"'`]+$/g, '');
+      if (geIsRootCmd(inner, (depth || 0) + 1)) return true;
+    }
+    if (GE_ROOT_PROBE.test(first)) {
+      for (let i = 1; i < toks.length; i++) {
+        if (GE_ROOT_TOOL.test(geToolName(toks[i]))) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function geHookExec() {
+  const falseStr = Memory.allocUtf8String('false');
+  const falseBin = Memory.allocUtf8String('/system/bin/false');
+  const guardCmd = function (args, idx) {
+    try {
+      const p = args[idx];
+      if (!p || p.isNull()) return;
+      const s = p.readUtf8String(4096);
+      if (geIsRootCmd(s, 0)) args[idx] = falseStr;
+    } catch (e) {}
+  };
+  const argvRoot = function (argvPtr) {
+    try {
+      if (!argvPtr || argvPtr.isNull()) return false;
+      const sz = Process.pointerSize;
+      for (let i = 1; i <= 3; i++) {
+        const a = argvPtr.add(sz * i).readPointer();
+        if (a.isNull()) break;
+        if (geIsRootCmd(a.readUtf8String(1024), 0)) return true;
+      }
+      return false;
+    } catch (e) { return false; }
+  };
+  const guardExe = function (args, pathIdx, argvIdx) {
+    try {
+      const p = args[pathIdx];
+      if (!p || p.isNull()) return;
+      const s = p.readUtf8String(1024);
+      if (!s) return;
+      if (GE_ROOT_EXE.test(s) || argvRoot(args[argvIdx])) args[pathIdx] = falseBin;
+    } catch (e) {}
+  };
+  const attach = function (names, fn) {
+    for (const name of names) {
+      const p = geExport(name);
+      if (!p) continue;
+      try { Interceptor.attach(p, fn); } catch (e) {}
+    }
+  };
+  attach(['system', 'popen'], { onEnter: function (args) { guardCmd(args, 0); } });
+  attach(['execve', 'execv', 'execvp', 'execvpe'], {
+    onEnter: function (args) { guardExe(args, 0, 1); }
+  });
+  attach(['posix_spawn', 'posix_spawnp'], {
+    onEnter: function (args) { guardExe(args, 1, 4); }
+  });
+}
+
+function geHookReaddir() {
+  const names = ['readdir', 'readdir64'];
+  for (const name of names) {
+    const fn = geExport(name);
+    if (!fn) continue;
+    try {
+      Interceptor.attach(fn, {
+        onLeave: function (ret) {
+          try {
+            if (!ret || ret.isNull()) return;
+            const p = ret.add(19);
+            const nm = p.readCString();
+            if (nm && nm.length >= 2 && nm.length <= 255 && GE_HIDE_NAME.test(nm)) p.writeUtf8String('sh');
+          } catch (e) {}
+        }
+      });
+    } catch (e) {}
+  }
+}
+
 function geInstallHooks() {
   if (geMissingPtr === null) geMissingPtr = Memory.allocUtf8String('/ge-missing-7f3a');
+  if (geSelfExePtr === null) geSelfExePtr = Memory.allocUtf8String('/proc/self/exe');
   const hooks = [
     ['open', 0], ['open64', 0], ['__open_2', 0],
     ['openat', 1], ['openat64', 1], ['__openat_2', 1],
@@ -426,6 +644,10 @@ function geInstallHooks() {
   for (const h of hooks) gePathHook(h[0], h[1]);
   geHookSyscall();
   geHookProps();
+  geHookPropRead();
+  geHookPropCallback();
+  geHookReaddir();
+  geHookExec();
 }
 
 function geJavaFileHooks() {
@@ -514,6 +736,115 @@ function geJavaFileHooks() {
       } catch (e) { return r; }
     };
   } catch (e) {}
+  // Filtered listing overloads. Hidden names must be removed before the
+  // caller's filter runs, or the filter callback still sees su and magisk.
+  try {
+    const oListF = File.list.overload('java.io.FilenameFilter');
+    oListF.implementation = function (filter) {
+      const p = String(this.getAbsolutePath());
+      if (hide(p)) return null;
+      const raw = File.list.overload().call(this);
+      if (raw === null) return null;
+      try {
+        const clean = [];
+        for (let i = 0; i < raw.length; i++) {
+          const n = String(raw[i]);
+          if (!hideName(n) && !hide(p + '/' + n)) clean.push(n);
+        }
+        const a = [];
+        for (let i = 0; i < clean.length; i++) {
+          if (filter && !filter.accept(this, clean[i])) continue;
+          a.push(clean[i]);
+        }
+        if (a.length === raw.length) return raw;
+        return Java.array('java.lang.String', a);
+      } catch (e) { return raw; }
+    };
+  } catch (e) {}
+  try {
+    const oListFilesFF = File.listFiles.overload('java.io.FileFilter');
+    oListFilesFF.implementation = function (filter) {
+      const p = String(this.getAbsolutePath());
+      if (hide(p)) return null;
+      const raw = File.listFiles.overload().call(this);
+      if (raw === null) return null;
+      try {
+        const clean = [];
+        for (let i = 0; i < raw.length; i++) {
+          const f = raw[i];
+          const fp = String(f.getAbsolutePath());
+          if (!hide(fp) && !hideName(String(f.getName()))) clean.push(f);
+        }
+        const a = [];
+        for (let i = 0; i < clean.length; i++) {
+          if (filter && !filter.accept(clean[i])) continue;
+          a.push(clean[i]);
+        }
+        if (a.length === raw.length) return raw;
+        try { return Java.array('java.io.File', a); } catch (e) { return raw; }
+      } catch (e) { return raw; }
+    };
+  } catch (e) {}
+  try {
+    const oListFilesNF = File.listFiles.overload('java.io.FilenameFilter');
+    oListFilesNF.implementation = function (filter) {
+      const p = String(this.getAbsolutePath());
+      if (hide(p)) return null;
+      const raw = File.listFiles.overload().call(this);
+      if (raw === null) return null;
+      try {
+        const clean = [];
+        for (let i = 0; i < raw.length; i++) {
+          const f = raw[i];
+          const fp = String(f.getAbsolutePath());
+          if (!hide(fp) && !hideName(String(f.getName()))) clean.push(f);
+        }
+        const a = [];
+        for (let i = 0; i < clean.length; i++) {
+          if (filter && !filter.accept(this, String(clean[i].getName()))) continue;
+          a.push(clean[i]);
+        }
+        if (a.length === raw.length) return raw;
+        try { return Java.array('java.io.File', a); } catch (e) { return raw; }
+      } catch (e) { return raw; }
+    };
+  } catch (e) {}
+  // Android 8+ java.nio.file.Files calls do not go through java.io.File.
+  try {
+    const Files = Java.use('java.nio.file.Files');
+    const hideP = function (p) {
+      try { return p !== null && geHidePath(String(p.toString())); } catch (e) { return false; }
+    };
+    const lo = '[Ljava.nio.file.LinkOption;';
+    try {
+      const ex = Files.exists.overload('java.nio.file.Path', lo);
+      ex.implementation = function (p, o) {
+        if (hideP(p)) return false;
+        try { return ex.call(Files, p, o); } catch (e) { return false; }
+      };
+    } catch (e) {}
+    try {
+      const nx = Files.notExists.overload('java.nio.file.Path', lo);
+      nx.implementation = function (p, o) {
+        if (hideP(p)) return true;
+        try { return nx.call(Files, p, o); } catch (e) { return true; }
+      };
+    } catch (e) {}
+    try {
+      const isd = Files.isDirectory.overload('java.nio.file.Path', lo);
+      isd.implementation = function (p, o) {
+        if (hideP(p)) return false;
+        try { return isd.call(Files, p, o); } catch (e) { return false; }
+      };
+    } catch (e) {}
+    try {
+      const isf = Files.isRegularFile.overload('java.nio.file.Path', lo);
+      isf.implementation = function (p, o) {
+        if (hideP(p)) return false;
+        try { return isf.call(Files, p, o); } catch (e) { return false; }
+      };
+    } catch (e) {}
+  } catch (e) {}
 }
 
 function geJavaPsHook() {
@@ -522,10 +853,14 @@ function geJavaPsHook() {
   const ISR = Java.use('java.io.InputStreamReader');
   const JFile = Java.use('java.io.File');
   const FOS = Java.use('java.io.FileOutputStream');
-  const scrubRe = /frida|gum-js|gumjs|linjector|unityext|libhook|gadget|re\.frida|\.fs\b|\.fi\b|\.gm|\.gps|geps|ge-run-|ge-upload-|ge-part-|magisk|kernelsu|\bksu\b|\bsu\b|\/data\/local\/tmp|\/data\/adb|\.gmaps|\.gstatus|\.gtcp|\.gunix/i;
+  const scrubRe = /frida|gum-js|gumjs|linjector|unityext|libhook|gadget|re\.frida|\.fs\b|\.fi\b|\.gm\b|\.gps\b|\.gcmd|\.gminfo|\.gmounts|geps|ge-run-|ge-upload-|ge-part-|ge-tr-|magisk|kernelsu|\bksu\b|\bsu\b|kingroot|kingo\.root|superuser|rootcloak|substrate|apatch|hidemyroot|luckypatcher|lackypatch|ksuwebui|\/data\/local\/tmp|\/data\/adb|\.gmaps|\.gstatus|\.gtcp|\.gunix/i;
+  const isRootCmd = function (s) {
+    return /\b(su|daemonsu|busybox|magisk|magiskhide|ksud|resetprop|superuser)\b/i.test(s);
+  };
   const isScan = function (s) {
-    return /\b(ps|top|pidof|ls|find|grep|which|mount|cat|command)\b/.test(s) ||
-      /\/data\/local\/tmp|\/data\/adb|\/proc\/(self|[0-9]+)\/(maps|smaps|status|task|net|mountinfo|mounts)/.test(s);
+    return /\b(ps|top|pidof|ls|find|grep|which|mount|cat|command|su|daemonsu|busybox|magisk|ksud|getprop)\b/.test(s) ||
+      /\bpm\s+(list|path|dump)\b|\bcmd\s+package\s+(list|path)\b/.test(s) ||
+      /\/data\/local\/tmp|\/data\/adb|\/proc\/(self|[0-9]+)\/(maps|smaps|status|task|net|mountinfo|mounts|cmdline)/.test(s);
   };
   const quote = function (s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; };
   const toBytes = function (text) {
@@ -539,6 +874,7 @@ function geJavaPsHook() {
     for (const l of lines) {
       if (!l) continue;
       if (/^TracerPid:/.test(l)) { out.push('TracerPid:\t0'); continue; }
+      if (/\buid=0\b/.test(l) || /^Uid:\s+0\b/.test(l)) continue;
       if (scrubRe.test(l)) continue;
       if (/\s0100007F:[0-9A-F]{4}\s/.test(l)) continue;
       if (/\s[0-9A-F]{8}:[0-9A-F]{4}\s+0100007F:[0-9A-F]{4}\s/.test(l)) continue;
@@ -574,6 +910,7 @@ function geJavaPsHook() {
   const oArr = Runtime.exec.overload('[Ljava.lang.String;');
   oStr.implementation = function (cmd) {
     const s = String(cmd);
+    if (isRootCmd(s)) return oArr.call(this, ['sh', '-c', 'exit 1']);
     if (!isScan(s)) return oStr.call(this, cmd);
     const p = oStr.call(this, cmd);
     try { return filtered(this, p); } catch (e) { return p; }
@@ -587,10 +924,30 @@ function geJavaPsHook() {
         s = bits.join(' ');
       }
     } catch (e) {}
+    if (isRootCmd(s)) return oArr.call(this, ['sh', '-c', 'exit 1']);
     if (!isScan(s)) return oArr.call(this, cmd);
     const p = oArr.call(this, cmd);
     try { return filtered(this, p); } catch (e) { return p; }
   };
+  // ProcessBuilder root checks go through the same scrub as Runtime.exec.
+  try {
+    const RT = Runtime.getRuntime();
+    const PB = Java.use('java.lang.ProcessBuilder');
+    const start0 = PB.start.overload();
+    start0.implementation = function () {
+      let s = '';
+      try {
+        const cmds = this.command();
+        const bits = [];
+        for (let i = 0; i < cmds.size(); i++) bits.push(String(cmds.get(i)));
+        s = bits.join(' ');
+      } catch (e) {}
+      if (isRootCmd(s)) return oArr.call(RT, ['sh', '-c', 'exit 1']);
+      const p = start0.call(this);
+      if (!isScan(s)) return p;
+      try { return filtered(RT, p); } catch (e) { return p; }
+    };
+  } catch (e) {}
 }
 
 function geJavaRootHooks() {
@@ -637,6 +994,29 @@ function geJavaRootHooks() {
       };
     } catch (e) {}
     try {
+      const gai = APM.getApplicationInfo.overload('java.lang.String', 'int');
+      gai.implementation = function (name, flags) {
+        const n = String(name);
+        if (GE_ROOT_PKGS.indexOf(n) >= 0) {
+          const NF = Java.use(nfName);
+          throw NF[GE_DOLLAR + 'new'](n);
+        }
+        return gai.call(this, name, flags);
+      };
+    } catch (e) {}
+    try {
+      const fl = 'android.content.pm.PackageManager' + GE_DOLLAR + 'ApplicationInfoFlags';
+      const gai2 = APM.getApplicationInfo.overload('java.lang.String', fl);
+      gai2.implementation = function (name, flags) {
+        const n = String(name);
+        if (GE_ROOT_PKGS.indexOf(n) >= 0) {
+          const NF = Java.use(nfName);
+          throw NF[GE_DOLLAR + 'new'](n);
+        }
+        return gai2.call(this, name, flags);
+      };
+    } catch (e) {}
+    try {
       const fl = 'android.content.pm.PackageManager' + GE_DOLLAR + 'PackageInfoFlags';
       const gl2 = APM.getInstalledPackages.overload(fl);
       gl2.implementation = function (flags) {
@@ -654,7 +1034,75 @@ function geJavaRootHooks() {
         } catch (e) { return list; }
       };
     } catch (e) {}
+    const filterApps = function (list) {
+      try {
+        const ArrayList = Java.use('java.util.ArrayList');
+        const out = ArrayList[GE_DOLLAR + 'new']();
+        for (let i = 0; i < list.size(); i++) {
+          const ai = list.get(i);
+          let n = '';
+          try { n = String(ai.packageName.value); } catch (e) {}
+          if (GE_ROOT_PKGS.indexOf(n) < 0) out.add(ai);
+        }
+        return out;
+      } catch (e) { return list; }
+    };
+    try {
+      const ga = APM.getInstalledApplications.overload('int');
+      ga.implementation = function (flags) {
+        const list = ga.call(this, flags);
+        try { return filterApps(list); } catch (e) { return list; }
+      };
+    } catch (e) {}
+    try {
+      const fl = 'android.content.pm.PackageManager' + GE_DOLLAR + 'ApplicationInfoFlags';
+      const ga2 = APM.getInstalledApplications.overload(fl);
+      ga2.implementation = function (flags) {
+        const list = ga2.call(this, flags);
+        try { return filterApps(list); } catch (e) { return list; }
+      };
+    } catch (e) {}
   } catch (e) {}
+}
+
+function geJavaSettingsHooks() {
+  const zero = function (clazz) {
+    try {
+      const cls = Java.use(clazz);
+      try {
+        const m3 = cls.getInt.overload('android.content.ContentResolver', 'java.lang.String', 'int');
+        m3.implementation = function (cr, key, def) {
+          try {
+            const k = String(key);
+            if (k === 'adb_enabled' || k === 'development_settings_enabled') return 0;
+          } catch (e) {}
+          return m3.call(this, cr, key, def);
+        };
+      } catch (e) {}
+      try {
+        const m2 = cls.getInt.overload('android.content.ContentResolver', 'java.lang.String');
+        m2.implementation = function (cr, key) {
+          try {
+            const k = String(key);
+            if (k === 'adb_enabled' || k === 'development_settings_enabled') return 0;
+          } catch (e) {}
+          return m2.call(this, cr, key);
+        };
+      } catch (e) {}
+      try {
+        const m4 = cls.getIntForUser.overload('android.content.ContentResolver', 'java.lang.String', 'int', 'int');
+        m4.implementation = function (cr, key, def, user) {
+          try {
+            const k = String(key);
+            if (k === 'adb_enabled' || k === 'development_settings_enabled') return 0;
+          } catch (e) {}
+          return m4.call(this, cr, key, def, user);
+        };
+      } catch (e) {}
+    } catch (e) {}
+  };
+  zero('android.provider.Settings' + GE_DOLLAR + 'Global');
+  zero('android.provider.Settings' + GE_DOLLAR + 'Secure');
 }
 
 function geJavaBuildHooks() {
@@ -696,6 +1144,7 @@ function geJavaHooks() {
       try { if (GE_JAVA) geJavaPsHook(); } catch (e) {}
       try { if (GE_JAVA) geJavaRootHooks(); } catch (e) {}
       try { geJavaBuildHooks(); } catch (e) {}
+      try { geJavaSettingsHooks(); } catch (e) {}
     });
   } catch (e) {}
 }

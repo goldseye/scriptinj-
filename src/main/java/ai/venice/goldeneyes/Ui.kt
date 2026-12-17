@@ -245,6 +245,7 @@ fun App(ctx: Context) {
     var note by remember { mutableStateOf("") }
     var armNote by remember { mutableStateOf("") }
     var linkBusy by remember { mutableStateOf("") }
+    var tempBusy by remember { mutableStateOf(false) }
     var prog by remember { mutableStateOf<Progress?>(null) }
     var toastOn by remember { mutableStateOf(false) }
     var toastText by remember { mutableStateOf("") }
@@ -256,6 +257,7 @@ fun App(ctx: Context) {
     var pickInstall by remember { mutableStateOf(true) }
     val link by Wireless.state.collectAsState()
     val root by Root.status.collectAsState()
+    val temp by TempRoot.state.collectAsState()
     val logs by Log.lines.collectAsState()
     val scope = rememberCoroutineScope()
     // Pairing has to outlive the sheet, and a remembered scope dies with the
@@ -316,6 +318,7 @@ fun App(ctx: Context) {
     // Ask the root manager once at start. A granted app answers with no prompt;
     // a headset without root answers at once and patch mode stays in use.
     LaunchedEffect(Unit) { runCatching { Root.probe(true) } }
+    LaunchedEffect(Unit) { runCatching { TempRoot.refresh(ctx) } }
     LaunchedEffect(sound) {
         if (sound) withContext(Dispatchers.IO) { runCatching { Sounds.warm() } }
     }
@@ -403,6 +406,7 @@ fun App(ctx: Context) {
                         onSettings = {
                             armNote = ""
                             settings = true
+                            work.launch { runCatching { TempRoot.refresh(ctx) } }
                         },
                         onLink = {
                             if (link.connected) {
@@ -668,6 +672,8 @@ fun App(ctx: Context) {
                             armDelay = armDelay,
                             connected = link.connected,
                             root = root,
+                            temp = temp,
+                            tempBusy = tempBusy,
                             phase = link.phase,
                             note = armNote,
                             busy = linkBusy,
@@ -736,6 +742,34 @@ fun App(ctx: Context) {
                                     val ok = runCatching { Root.probe(true) }.getOrDefault(false)
                                     armNote = if (ok) "root ready, live attach works without wireless" else Root.label()
                                     say(if (ok) "root ready" else Root.label(), ok)
+                                }
+                            },
+                            onTempStart = {
+                                if (!tempBusy) {
+                                    tempBusy = true
+                                    work.launch {
+                                        try {
+                                            val msg = runCatching { TempRoot.start(ctx) }
+                                                .getOrElse { it.message ?: "temp root did not start" }
+                                            say(msg, TempRoot.active())
+                                        } finally {
+                                            tempBusy = false
+                                        }
+                                    }
+                                }
+                            },
+                            onTempStop = {
+                                if (!tempBusy) {
+                                    tempBusy = true
+                                    work.launch {
+                                        try {
+                                            val msg = runCatching { TempRoot.stop(ctx) }
+                                                .getOrElse { it.message ?: "temp root did not stop" }
+                                            say(msg, !TempRoot.active())
+                                        } finally {
+                                            tempBusy = false
+                                        }
+                                    }
                                 }
                             },
                             onClose = { settings = false }
@@ -2078,8 +2112,8 @@ private fun Help(onClose: () -> Unit) {
             "a copy of the game is rebuilt with a hidden loader and a renamed gadget inside. pick one or more " +
                 "scripts to put in it, or turn install off to keep the apk in Downloads only. search the game list, " +
                 "and look for the patched mark on copies made here. this path needs no root and no " +
-                "wireless link. it is signed with a key that copies the store certificate's name, then handed to the " +
-                "installer. uninstall the store copy first, the signatures cannot match.",
+                "wireless link. it is signed with its own key, so the app deletes the old copy first, waits until it is " +
+                "gone, then installs the patched copy. the old copy's app data goes with the delete.",
             color = pal.muted,
             fontSize = 12.sp
         )
@@ -2152,6 +2186,8 @@ private fun Settings(
     installAfter: Boolean,
     connected: Boolean,
     root: Root.St,
+    temp: TempRoot.Info,
+    tempBusy: Boolean,
     phase: String,
     note: String,
     busy: String,
@@ -2168,6 +2204,8 @@ private fun Settings(
     onConnect: (Int) -> Unit,
     onForget: () -> Unit,
     onGrantRoot: () -> Unit,
+    onTempStart: () -> Unit,
+    onTempStop: () -> Unit,
     onClose: () -> Unit
 ) {
     val pal = LocalPal.current
@@ -2212,6 +2250,47 @@ private fun Settings(
         Spacer(Modifier.height(8.dp))
         Text(note, color = pal.muted, fontSize = 11.sp)
     }
+
+    Spacer(Modifier.height(16.dp))
+    Text("temp root", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    Spacer(Modifier.height(6.dp))
+    Note(
+        when (temp.st) {
+            TempRoot.St.ACTIVE ->
+                "state: active - ${temp.detail.ifBlank { "shell access granted" }}" +
+                    (if (temp.pid > 0) " (pid ${temp.pid})" else "") +
+                    (if (temp.source.isNotBlank()) " via ${temp.source}" else "")
+            TempRoot.St.STARTING -> "state: starting, asking the su that is already allowed"
+            TempRoot.St.STOPPING -> "state: stopping"
+            TempRoot.St.FAILED -> "state: failed - ${temp.detail.ifBlank { "could not start" }}"
+            TempRoot.St.STOPPED ->
+                "state: stopped" + (if (temp.detail.isNotBlank() && temp.detail != "temp root is off") " - ${temp.detail}" else "")
+        },
+        bad = temp.st == TempRoot.St.FAILED
+    )
+    Spacer(Modifier.height(8.dp))
+    Row {
+        Pill(
+            if (tempBusy || temp.st == TempRoot.St.STARTING) "starting..." else "start temp root",
+            temp.st == TempRoot.St.ACTIVE
+        ) {
+            if (!tempBusy && temp.st != TempRoot.St.ACTIVE && temp.st != TempRoot.St.STARTING) onTempStart()
+        }
+        Spacer(Modifier.width(8.dp))
+        Pill(
+            if (tempBusy || temp.st == TempRoot.St.STOPPING) "stopping..." else "stop temp root",
+            false
+        ) {
+            if (!tempBusy && temp.st == TempRoot.St.ACTIVE) onTempStop()
+        }
+    }
+    Spacer(Modifier.height(5.dp))
+    Text(
+        "start uses an su that already runs: the root manager grant or a rooted adb shell. it gives this app a shell " +
+            "through that su until you stop it. stop kills the shell and removes its temp files.",
+        color = pal.muted,
+        fontSize = 10.sp
+    )
 
     Spacer(Modifier.height(16.dp))
     Text("wireless debugging (optional with root)", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -2385,7 +2464,9 @@ private fun Settings(
     }
     Spacer(Modifier.height(5.dp))
     Text(
-        "install hands the rebuilt apk to the system installer. save only keeps it in Downloads and the cache. you can still change this in the picker for one build.",
+        "install deletes the old game copy first and waits until it is gone, then installs the patched apk. the old " +
+            "copy's app data goes with it. save only keeps the apk in Downloads and the cache. you can still change this " +
+            "in the picker for one build.",
         color = pal.muted,
         fontSize = 10.sp
     )

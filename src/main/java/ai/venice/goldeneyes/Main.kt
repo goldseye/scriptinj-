@@ -76,6 +76,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Runtime.restore(this)
+        TempRoot.restore(this)
         runCatching { seedPresets(this) }
         setContent { App(this) }
     }

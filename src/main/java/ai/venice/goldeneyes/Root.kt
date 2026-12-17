@@ -23,6 +23,7 @@ object Root {
 
     @Volatile private var suPath: String? = null
     @Volatile private var legacy = false
+    @Volatile private var beforeTemp: St? = null
     private val gate = Mutex()
 
     private val paths = listOf(
@@ -76,6 +77,10 @@ object Root {
      */
     suspend fun probe(ask: Boolean = true): Boolean = withContext(Dispatchers.IO) {
         gate.withLock {
+            if (TempRoot.active()) {
+                status.value = St.READY
+                return@withLock true
+            }
             if (status.value == St.READY && suPath != null) return@withLock true
             if (!ask && status.value != St.UNKNOWN) return@withLock false
             status.value = St.UNKNOWN
@@ -113,20 +118,52 @@ object Root {
             }
             suPath = null
             legacy = false
-            status.value = if (denied) St.DENIED else St.ABSENT
-            false
+            status.value = when {
+                TempRoot.active() -> St.READY
+                denied -> St.DENIED
+                else -> St.ABSENT
+            }
+            TempRoot.active()
         }
     }
 
-    /** Runs one command as root. Only call after [probe] returned true. */
-    suspend fun exec(cmd: String, timeoutMs: Long = 30_000): Res = withContext(Dispatchers.IO) {
+    /** Runs one command as root. Uses temp root when it is active, else the root manager. */
+    suspend fun exec(cmd: String, timeoutMs: Long = 30_000): Res {
+        if (TempRoot.active()) return TempRoot.exec(cmd, timeoutMs)
+        return suExec(cmd, timeoutMs)
+    }
+
+    /** Runs one command through the root manager grant, ignoring temp root. */
+    internal suspend fun suExec(cmd: String, timeoutMs: Long = 30_000): Res = withContext(Dispatchers.IO) {
         val su = suPath ?: return@withContext Res(127, "no superuser")
         val argv = if (legacy) listOf(su, "0", "sh", "-c", cmd) else listOf(su, "-c", cmd)
         run(argv, timeoutMs)
     }
 
-    /** True when the app can run commands as root right now. */
-    fun ready(): Boolean = status.value == St.READY && suPath != null
+    /** True when the root manager grant alone can run commands right now. */
+    internal fun suReady(): Boolean = status.value == St.READY && suPath != null
+
+    /** Keeps the root state in step when temp root starts or stops. */
+    fun syncTemp(active: Boolean) {
+        if (active) {
+            if (beforeTemp == null) beforeTemp = status.value
+            status.value = St.READY
+            return
+        }
+        val prev = beforeTemp
+        beforeTemp = null
+        if (suReady()) return
+        // Put back the answer from before temp root when there is one. A fresh
+        // startup probe result (DENIED, ABSENT, UNKNOWN) stays as it is.
+        if (prev != null && prev != St.READY) {
+            status.value = prev
+        } else if (status.value == St.READY || prev == St.READY) {
+            status.value = St.UNKNOWN
+        }
+    }
+
+    /** True when the app can run commands as root right now, by su or by temp root. */
+    fun ready(): Boolean = suReady() || TempRoot.active()
 
     fun label(): String = when (status.value) {
         St.READY -> "root ready"
