@@ -10,6 +10,7 @@ import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.Principal
 import java.security.PrivateKey
+import java.security.Provider
 import java.security.SecureRandom
 import java.security.Signature
 import java.security.cert.CertificateFactory
@@ -84,6 +85,12 @@ object Pairing {
 
     /** ADB places its uint64 sequence counter little-endian at the start of the GCM IV. */
     private enum class Nonce { LE64 }
+
+    // Building the Conscrypt provider loads native code, so do it once and
+    // reuse it for pairing and for every wireless debugging connection.
+    private val provider: Provider by lazy {
+        Conscrypt.newProviderBuilder().setName("GoldeneyesConscrypt").build()
+    }
 
     private val TRUST = object : X509ExtendedTrustManager() {
         override fun checkClientTrusted(chain: Array<X509Certificate>?, authType: String?) {}
@@ -360,11 +367,32 @@ object Pairing {
         // Use our own bundled Conscrypt provider directly. This keeps the TLS
         // socket compatible with Conscrypt.exportKeyingMaterial even if the
         // platform has a provider with a similar name.
-        val provider = Conscrypt.newProviderBuilder().setName("GoldeneyesConscrypt").build()
         val km = ClientKeyManager(priv, arrayOf(cert))
         val ctx = SSLContext.getInstance("TLSv1.3", provider)
         ctx.init(arrayOf<KeyManager>(km), arrayOf<TrustManager>(TRUST), SecureRandom())
         return ctx
+    }
+
+    /**
+     * TLS 1.3 client socket over a connected plain socket, presenting the adb
+     * key as a self-signed certificate. Pairing and the wireless debugging
+     * connect port both check the identity by this same adb public key.
+     */
+    fun tlsSocket(
+        plain: Socket,
+        host: String,
+        port: Int,
+        priv: RSAPrivateKey,
+        rsa: ByteArray,
+        name: String
+    ): SSLSocket {
+        val cert = CertificateFactory.getInstance("X.509")
+            .generateCertificate(ByteArrayInputStream(selfSigned(priv, name, rsa))) as X509Certificate
+        val s = context(priv, cert).socketFactory
+            .createSocket(plain, host, port, true) as SSLSocket
+        s.useClientMode = true
+        s.enabledProtocols = arrayOf("TLSv1.3")
+        return s
     }
 
     /** Returns null on success, or a readable reason. */
@@ -387,22 +415,16 @@ object Pairing {
         var raw: Socket? = null
         var sock: SSLSocket? = null
         try {
-            val cert = CertificateFactory.getInstance("X.509")
-                .generateCertificate(ByteArrayInputStream(selfSigned(priv, name, rsa))) as X509Certificate
-
             val plain = Socket()
             raw = plain
             plain.tcpNoDelay = true
             plain.connect(InetSocketAddress(host, port), CONNECT_MS)
             plain.soTimeout = READ_MS
 
-            val s = context(priv, cert).socketFactory
-                .createSocket(plain, host, port, true) as SSLSocket
+            val s = tlsSocket(plain, host, port, priv, rsa, name)
             sock = s
             if (!Conscrypt.isConscrypt(s)) return "secure socket is not conscrypt backed"
 
-            s.useClientMode = true
-            s.enabledProtocols = arrayOf("TLSv1.3")
             s.soTimeout = READ_MS
             s.startHandshake()
 

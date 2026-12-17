@@ -5,7 +5,6 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import dadb.AdbKeyPair
-import dadb.Dadb
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -36,6 +35,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 object Wireless {
     data class St(val phase: String, val note: String = "", val connected: Boolean = false)
 
+    /** The parsed adb key files, ready for a TLS client certificate. */
+    private class Key(val priv: RSAPrivateKey, val pub: ByteArray)
+
     private const val PREFS = "ge_wireless"
     private const val RETRY_MS = 15_000L
     private const val PAIR_TYPE = "_adb-tls-pairing._tcp"
@@ -47,7 +49,7 @@ object Wireless {
 
     val state = MutableStateFlow(St("idle", "wireless debugging is off"))
 
-    @Volatile private var adb: Dadb? = null
+    @Volatile private var adb: AdbLink? = null
     @Volatile private var lastPort = 0
     @Volatile private var keep: Job? = null
     @Volatile private var gen = 0
@@ -74,7 +76,7 @@ object Wireless {
     }
 
     fun close() {
-        val old: Dadb? = synchronized(connectionLock) {
+        val old: AdbLink? = synchronized(connectionLock) {
             gen++
             keep?.cancel()
             keep = null
@@ -89,7 +91,7 @@ object Wireless {
 
     fun live(): Boolean = adb != null
 
-    private fun alive(d: Dadb): Boolean = runCatching {
+    private fun alive(d: AdbLink): Boolean = runCatching {
         val r = d.shell("echo ok")
         r.exitCode == 0 && r.output.trim() == "ok"
     }.getOrDefault(false)
@@ -186,21 +188,35 @@ object Wireless {
         if (raw.size != 524) null else raw
     }.getOrNull()
 
-    private fun newAdb(ctx: Context, port: Int): Dadb? {
-        val key = runCatching { AdbKeyPair.read(privFile(ctx), pubFile(ctx)) }.getOrNull() ?: return null
-        return runCatching { Dadb.create("127.0.0.1", port, key, 8_000, 8_000) }.getOrNull()
+    private fun newAdb(ctx: Context, port: Int, refused: MutableList<String>? = null): AdbLink? {
+        val key = loadKey(ctx) ?: return null
+        return try {
+            AdbLink.connect("127.0.0.1", port, key.priv, key.pub, "goldeneyes", 1_500, 3_000)
+        } catch (e: AdbLink.Refused) {
+            Log.d("adb port $port rejected the key: ${e.cause?.message ?: e.message}")
+            refused?.add(e.message ?: "the headset rejected the key, pair again")
+            null
+        } catch (e: Exception) {
+            Log.d("adb port $port: ${e.javaClass.simpleName}: ${e.message}")
+            null
+        }
+    }
+
+    private fun loadKey(ctx: Context): Key? {
+        val priv = privateKey(ctx) ?: return null
+        val pub = pubStruct(ctx) ?: return null
+        return Key(priv, pub)
     }
 
     /**
-     * A wireless-debugging connect port speaks TLS before the ADB protocol.
-     * Sending a raw CNXN packet here is incorrect: the TLS listener will never
-     * interpret those bytes as an ADB header. Probe with the same Dadb TLS
-     * client used by the real connection path instead.
+     * A wireless-debugging connect port speaks ADB over TLS: plain CNXN, STLS,
+     * then TLS 1.3 with the paired key, then CNXN in the tunnel. Probe with
+     * AdbLink, which does the whole exchange on every connection.
      */
-    private fun looksLikeAdb(port: Int, key: AdbKeyPair): Boolean {
+    private fun looksLikeAdb(port: Int, key: Key): Boolean {
         if (port !in 1..65535) return false
         val candidate = runCatching {
-            Dadb.create("127.0.0.1", port, key, 350, 700)
+            AdbLink.connect("127.0.0.1", port, key.priv, key.pub, "goldeneyes", 300, 700)
         }.getOrNull() ?: return false
         return try {
             alive(candidate)
@@ -295,7 +311,7 @@ object Wireless {
             }
         }
 
-    private suspend fun scan(key: AdbKeyPair, limit: Int, expectedGeneration: Int): List<Int> = withContext(Dispatchers.IO) {
+    private suspend fun scan(key: Key, limit: Int, expectedGeneration: Int): List<Int> = withContext(Dispatchers.IO) {
         val out = ArrayList<Int>()
         var p = SCAN_FROM
         while (p < SCAN_TO && out.size < limit) {
@@ -313,14 +329,14 @@ object Wireless {
      * Connects first and only then drops the old link, so a dead port does not
      * take a working one down with it.
      */
-    private fun tryPort(ctx: Context, port: Int, expectedGeneration: Int): Boolean {
+    private fun tryPort(ctx: Context, port: Int, expectedGeneration: Int, refused: MutableList<String>? = null): Boolean {
         if (port !in 1..65535) return false
-        val fresh = newAdb(ctx, port) ?: return false
+        val fresh = newAdb(ctx, port, refused) ?: return false
         if (!alive(fresh)) {
             runCatching { fresh.close() }
             return false
         }
-        val prev: Dadb? = synchronized(connectionLock) {
+        val prev: AdbLink? = synchronized(connectionLock) {
             if (expectedGeneration != gen) {
                 runCatching { fresh.close() }
                 return false
@@ -368,9 +384,8 @@ object Wireless {
                 return@withContext
             }
             if (mine != gen) return@withContext
-            val pub = pubStruct(ctx)
-            val priv = privateKey(ctx)
-            if (pub == null || priv == null) {
+            val key = loadKey(ctx)
+            if (key == null) {
                 state.value = St("idle", "the key file could not be read back")
                 return@withContext
             }
@@ -385,7 +400,7 @@ object Wireless {
             // real attempt gets turned away.
             state.value = St("pairing", "pairing on port $port")
             val err = try {
-                Pairing.pair("127.0.0.1", port, code.trim(), priv, pub, "goldeneyes")
+                Pairing.pair("127.0.0.1", port, code.trim(), key.priv, key.pub, "goldeneyes")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -407,6 +422,21 @@ object Wireless {
             delay(600)
             if (mine != gen) return@withContext
             connect(ctx, next ?: 0)
+            // The headset saves the new key just after the pairing dialog ends.
+            // Retry a few times when the connect port is known, so a late save
+            // does not make a good pairing look dead. A rejected key means the
+            // saved key does not match, so retrying cannot help there.
+            var tries = 0
+            val maxTries = if (next != null) 5 else 1
+            while (!live() && mine == gen && tries < maxTries) {
+                if (state.value.note.startsWith("the headset rejected the key")) break
+                state.value = St("paired", "paired, waiting for the headset to save the key")
+                delay(1_200)
+                if (mine != gen) return@withContext
+                if (live()) break
+                connect(ctx, next ?: 0)
+                tries++
+            }
         }
     }
 
@@ -423,8 +453,8 @@ object Wireless {
                     state.value = St("idle", keyErr)
                     return@withContext
                 }
-                val adbKey = runCatching { AdbKeyPair.read(privFile(ctx), pubFile(ctx)) }.getOrNull()
-                if (adbKey == null) {
+                val key = loadKey(ctx)
+                if (key == null) {
                     state.value = St("idle", "the saved ADB key could not be loaded")
                     return@withContext
                 }
@@ -441,45 +471,47 @@ object Wireless {
                     return@withContext
                 }
                 state.value = St("connecting", "looking for the debug port")
+                val refused = ArrayList<String>()
+                fun markConnected(p: Int): Boolean {
+                    synchronized(connectionLock) {
+                        if (mine != gen || adb == null) return false
+                        markPaired(ctx, p)
+                        watch(ctx)
+                        state.value = St("connected", "connected on port $p", connected = true)
+                        return true
+                    }
+                }
                 val saved = savedPort(ctx)
+                // Try the ports we already know before waiting on network discovery.
                 val order = ArrayList<Int>()
                 if (manualPort > 0) order += manualPort
                 if (saved > 0 && !order.contains(saved)) order += saved
                 if (lastPort > 0 && !order.contains(lastPort)) order += lastPort
-                portOf(ctx, CONNECT_TYPE, 8_000)?.let { if (!order.contains(it)) order += it }
-                if (mine != gen) return@withContext
+                val known = order.size
                 for (p in order) {
                     if (mine != gen) return@withContext
                     state.value = St("connecting", "trying port $p")
-                    if (tryPort(ctx, p, mine)) {
-                        synchronized(connectionLock) {
-                            if (mine != gen || adb == null) return@withContext
-                            markPaired(ctx, p)
-                            watch(ctx)
-                            state.value = St("connected", "connected on port $p", connected = true)
-                        }
-                        return@withContext
-                    }
+                    if (tryPort(ctx, p, mine, refused) && markConnected(p)) return@withContext
+                }
+                if (mine != gen) return@withContext
+                portOf(ctx, CONNECT_TYPE, 8_000)?.let { if (!order.contains(it)) order += it }
+                if (mine != gen) return@withContext
+                for (p in order.drop(known)) {
+                    if (mine != gen) return@withContext
+                    state.value = St("connecting", "trying port $p")
+                    if (tryPort(ctx, p, mine, refused) && markConnected(p)) return@withContext
                 }
                 if (mine != gen) return@withContext
                 state.value = St("connecting", "scanning ports")
-                val scanned = withTimeoutOrNull(SCAN_TIMEOUT_MS) { scan(adbKey, 4, mine) } ?: emptyList()
+                val scanned = withTimeoutOrNull(SCAN_TIMEOUT_MS) { scan(key, 4, mine) } ?: emptyList()
                 for (p in scanned) {
                     if (mine != gen) return@withContext
                     state.value = St("connecting", "trying port $p")
-                    if (tryPort(ctx, p, mine)) {
-                        synchronized(connectionLock) {
-                            if (mine != gen || adb == null) return@withContext
-                            markPaired(ctx, p)
-                            watch(ctx)
-                            state.value = St("connected", "connected on port $p", connected = true)
-                        }
-                        return@withContext
-                    }
+                    if (tryPort(ctx, p, mine, refused) && markConnected(p)) return@withContext
                 }
                 if (mine != gen) return@withContext
                 val hadPort = lastPort
-                val stale: Dadb? = synchronized(connectionLock) {
+                val stale: AdbLink? = synchronized(connectionLock) {
                     if (mine != gen) return@withContext
                     val old = adb
                     adb = null
@@ -487,7 +519,9 @@ object Wireless {
                     old
                 }
                 if (stale != null) runCatching { stale.close() }
-                if (!paired(ctx)) {
+                if (refused.isNotEmpty()) {
+                    state.value = St("idle", refused.last())
+                } else if (!paired(ctx)) {
                     state.value = St("idle", "no debug port answered, pair first or turn wireless debugging on")
                 } else if (saved > 0 || hadPort > 0) {
                     state.value = St("idle", "no debug port answered, turn wireless debugging back on")
@@ -513,10 +547,10 @@ object Wireless {
     }
 
     /** Run a remote command and fail on a non-zero shell exit status. */
-    private fun shellChecked(d: Dadb, command: String): String {
+    private fun shellChecked(d: AdbLink, command: String): String {
         val response = d.shell(command)
         if (response.exitCode != 0) {
-            val detail = response.output.trim().take(240)
+            val detail = (response.output + response.errorOutput).trim().take(240)
             throw IOException("remote command failed (${response.exitCode})${if (detail.isEmpty()) "" else ": $detail"}")
         }
         return response.output
@@ -535,7 +569,7 @@ object Wireless {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun remoteSha256(d: Dadb, pathQ: String): String {
+    private fun remoteSha256(d: AdbLink, pathQ: String): String {
         val output = shellChecked(d, "sha256sum $pathQ").trim()
         val hash = output.substringBefore(' ').trim().lowercase()
         if (!hash.matches(Regex("[0-9a-f]{64}"))) {
@@ -600,7 +634,7 @@ object Wireless {
         }
     }
 
-    private suspend fun pushBase64(d: Dadb, bytes: ByteArray, remote: String): String {
+    private suspend fun pushBase64(d: AdbLink, bytes: ByteArray, remote: String): String {
         if (!validRemotePath(remote)) return "invalid remote path"
         val partPath = "$remote.ge-part-${System.nanoTime()}"
         val nextPath = "$remote.ge-next-${System.nanoTime()}"
