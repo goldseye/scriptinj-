@@ -76,12 +76,18 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
             ZipFile(src).use { z -> z.getEntry(GADGET_FILE) != null || z.getEntry(SCRIPT_FILE) != null }
         }.getOrDefault(false)
         val cachedCert = runCatching { certFile(ctx, pkg).readText() }.getOrNull()?.let { hexToBytes(it) }
-        val orig = if (srcPatched) cachedCert else originalCert(src)
+        // The original certificate lives in the store-signed apk. When the source
+        // is already a patched copy, take it from the cache or from the guard
+        // embedded in that copy, so every game keeps its original signature.
+        val orig = if (srcPatched) cachedCert ?: embeddedStoreCert(src)
+        else originalCert(src) ?: cachedCert
         if (orig == null) {
-            emit(Progress(Stage.PREPARE, 0.04f, "no store signature found, the guard will have nothing to match"))
+            emit(Progress(Stage.PREPARE, 0.04f, "no original signature found; in-app signature checks cannot be answered"))
         } else {
-            if (!srcPatched) certFile(ctx, pkg).writeText(orig.joinToString("") { "%02x".format(it) })
-            emit(Progress(Stage.PREPARE, 0.05f, "kept the store certificate"))
+            if (cachedCert == null || !orig.contentEquals(cachedCert)) {
+                runCatching { certFile(ctx, pkg).writeText(orig.joinToString("") { "%02x".format(it) }) }
+            }
+            emit(Progress(Stage.PREPARE, 0.05f, "kept the original signature"))
         }
         if (patchedInstalled(ctx, pkg)) {
             emit(Progress(Stage.PREPARE, 0.06f, "the installed copy is already patched, rebuilding anyway"))
@@ -109,8 +115,8 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
             }
         }
         if (metaPlatform) {
-            Log.d("$pkg uses the Meta platform SDK; a patched copy has a new signing key, so Meta sign-in or online checks can refuse it")
-            emit(Progress(Stage.PREPARE, 0.06f, "note: Meta app, Meta sign-in can be refused on a patched copy"))
+            Log.d("$pkg uses the Meta platform SDK; in-app signature checks get the original signature, Meta server checks can still refuse a patched copy")
+            emit(Progress(Stage.PREPARE, 0.06f, "note: Meta app; local signature checks get the original signature, Meta sign-in may still refuse"))
         }
         if (!manifest.exists()) throw IllegalStateException("the apk has no manifest")
 
@@ -193,7 +199,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
         val certBytes = triple.second
         val pub = triple.third
         if (orig != null && !orig.contentEquals(certBytes)) {
-            Log.d("signature checks inside the app will get the store certificate")
+            Log.d("in-app signature checks will answer with the original signature")
         }
         val body = guardScript(pkg, certBytes, o.delay, o.stealth, true, orig, modFiles.map { it.first }) + "\n" + o.script
         val script = File(libDir, "libhook.so")
@@ -301,7 +307,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
 
         val fail = downloadFail
         val metaNote =
-            if (metaPlatform) " (note: Meta app; Meta sign-in and online checks can refuse a patched copy because Meta checks the store signature; keep the store copy for online play)" else ""
+            if (metaPlatform) " (note: Meta app; local signature checks get the original signature, but Meta sign-in and online checks can still refuse a patched copy; keep the store copy for online play)" else ""
         if (!o.install) {
             val doneNote = if (fail == null) "done, saved to Downloads$metaNote"
             else "built, but the Downloads copy failed: $fail$metaNote"

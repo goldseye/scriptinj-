@@ -1147,10 +1147,11 @@ function geJavaBuildHooks() {
   } catch (e) {}
 }
 
-// Many games compare the installed signing certificate with the store
-// certificate saved inside the game (Gilla keeps one in GillaBuildStamp.json).
-// A patched copy has a new key, so answer Signature calls with the bytes of
-// the store certificate that was read from the original apk before rebuild.
+// Games compare the installed signing certificate with the original signature
+// saved inside the game (Gilla keeps one in GillaBuildStamp.json, other games
+// keep a hash or compare Signature objects). A patched copy has a new key, so
+// answer Signature and PackageManager calls with the original certificate that
+// was read from the game's apk before rebuild. This runs for every game.
 // Only the exact patched certificate is replaced, so other signatures stay.
 function geJavaCertHooks() {
   try {
@@ -1208,6 +1209,45 @@ function geJavaCertHooks() {
       };
     } catch (e) {}
     try {
+      const mToChars = Sig.toChars.overload();
+      mToChars.implementation = function () {
+        const r = mToChars.call(this);
+        try {
+          if (isPatched(raw(this))) return Java.array('char', GE_STORE_HEX.split(''));
+        } catch (e) {}
+        return r;
+      };
+    } catch (e) {}
+    try {
+      const mToChars2 = Sig.toChars.overload('[C', '[I');
+      mToChars2.implementation = function (existing, outLen) {
+        try {
+          if (isPatched(raw(this))) {
+            const hex = GE_STORE_HEX;
+            const need = hex.length;
+            let text = existing;
+            if (text === null || text === undefined || text.length < need) text = Java.array('char', hex.split(''));
+            else for (let i = 0; i < need; i++) text[i] = hex.charAt(i);
+            if (outLen !== null && outLen !== undefined && outLen.length > 0) outLen[0] = need / 2;
+            return text;
+          }
+        } catch (e) {}
+        return mToChars2.call(this, existing, outLen);
+      };
+    } catch (e) {}
+    try {
+      const mWrite = Sig.writeToParcel.overload('android.os.Parcel', 'int');
+      mWrite.implementation = function (dest, flags) {
+        try {
+          if (isPatched(raw(this))) {
+            const s = Sig[GE_DOLLAR + 'new'](store);
+            if (s) return mWrite.call(s, dest, flags);
+          }
+        } catch (e) {}
+        return mWrite.call(this, dest, flags);
+      };
+    } catch (e) {}
+    try {
       const mEq = Sig.equals.overload('java.lang.Object');
       mEq.implementation = function (other) {
         try {
@@ -1242,6 +1282,18 @@ function geJavaCertHooks() {
           } catch (e) {}
           return mHas.call(this, packageName, certificate, type);
         };
+        try {
+          const JProcess = Java.use('android.os.Process');
+          const mHas2 = APM.hasSigningCertificate.overload('int', '[B', 'int');
+          mHas2.implementation = function (uid, certificate, type) {
+            try {
+              if (certificate !== null && certificate !== undefined && uid === JProcess.myUid()) {
+                if (geSame(certificate, shaBytes) || geSame(certificate, store)) return true;
+              }
+            } catch (e) {}
+            return mHas2.call(this, uid, certificate, type);
+          };
+        } catch (e) {}
       }
     } catch (e) {}
   } catch (e) {}

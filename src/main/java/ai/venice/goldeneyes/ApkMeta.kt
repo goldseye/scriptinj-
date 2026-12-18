@@ -20,6 +20,19 @@ fun originalCert(apk: File): ByteArray? =
     signingBlockCert(apk, BLOCK_V3_1) ?: signingBlockCert(apk, BLOCK_V3) ?:
         signingBlockCert(apk, BLOCK_V2) ?: v1Cert(apk)
 
+// Re-patching an already patched copy: the new certificate is the only one in
+// its signing block, but the guard inside it carries the original certificate
+// hex (GE_STORE_HEX). Read it back so the original signature is kept.
+private val STORE_HEX_RE = Regex("""const GE_STORE_HEX = "([0-9a-fA-F]{64,})";""")
+
+fun embeddedStoreCert(apk: File): ByteArray? = runCatching {
+    ZipFile(apk).use { z ->
+        val e = z.getEntry("lib/arm64-v8a/libhook.so") ?: return@runCatching null
+        val txt = z.getInputStream(e).use { it.readBytes().toString(Charsets.UTF_8) }
+        STORE_HEX_RE.find(txt)?.groupValues?.get(1)?.let { hexToBytes(it) }
+    }
+}.getOrNull()
+
 private fun v1Cert(apk: File): ByteArray? = runCatching {
     ZipFile(apk).use { z ->
         val all = ArrayList<java.util.zip.ZipEntry>()
