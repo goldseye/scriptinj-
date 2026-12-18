@@ -1,5 +1,5 @@
 // ============================================================================
-//  UG MENU v1.0  —  UG.js
+//  UG MENU v1.1  —  UG.js
 //  Built for UG (Meta Quest) only. World panel: look at a button and press RT / A.
 //  Layout: 6 category tiles and a SETTINGS bar. Start / X opens the panel.
 //  Both sticks panic. Classes are found at runtime from the loaded game;
@@ -12,7 +12,7 @@
 
   const PW = 0.40, PH = 0.30, ROW_H = 0.026, ROW_GAP = 0.002;
   const ROWS = 5, VIEW_H = ROWS * ROW_H + (ROWS - 1) * ROW_GAP;
-  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v1.0';
+  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v1.1';
   const ESP_COLS = [
     { name: 'PINK', hex: '#FF1AD9', r: 1, g: 0.1, b: 0.85 },
     { name: 'CYAN', hex: '#00F0FF', r: 0, g: 0.94, b: 1 },
@@ -537,7 +537,7 @@
     content: null, panel: null, bg: null, hover: -1, clickAt: 0, hold: false, dragKey: null,
     toggles: {}, status: '', statusAt: 0, keys: {}, errAt: 0,
     root: null, rootAt: 0, rootRb: null, rootRbAt: 0,
-    speed: 1, speedKey: '', speedOut: null, speedApplied: 1,
+    speed: 1, jump: 1, speedKey: '', speedOut: null, speedApplied: 1,
     gravMode: 'normal', gravApplied: '', gravAt: 0,
     noclipKey: '', noclipCols: [], platAt: 0, plats: [],
     tgts: [], tgtAt: 0, sel: '', espAt: 0, espCol: 0, tinted: new Map(), itRends: new Map(), tags: new Map(),
@@ -898,7 +898,7 @@
         const rv = G.callSafe(m.getVel, rb, []);
         if (rv && !rv.isNull() && !LAST_THREW) { const v = G.v3(rv); vx = v.x; vz = v.z; }
       }
-      G.callSafe(m.vel, rb, [G.vec(vx, 7.5, vz)]);
+      G.callSafe(m.vel, rb, [G.vec(vx, 7.5 * S.jump, vz)]);
       if (!LAST_THREW) S.speedOut = null;
       say('jump');
       return true;
@@ -906,7 +906,7 @@
     const root = ensureRoot();
     if (root && m.setPos) {
       const p = posOfT(root);
-      G.callSafe(m.setPos, root, [G.vec(p.x, p.y + 1.2, p.z)]);
+      G.callSafe(m.setPos, root, [G.vec(p.x, p.y + 1.2 * S.jump, p.z)]);
       zeroPlayerVelocity();
       say('jump');
       return true;
@@ -962,6 +962,7 @@
     S.toggles.noclip = false;
     S.toggles.plat = false;
     resetSpeed();
+    S.jump = 1;
     S.gravMode = 'normal';
     applyGravity(true);
     if (m.ts) G.callSafe(m.ts, null, [G.f32(1)]);
@@ -1410,6 +1411,8 @@
       { t: 'tog', label: 'FLY [HOLD GRIP]', id: 'fly' },
       { t: 'sld', label: 'SPEED x' + S.speed.toFixed(1), key: 'speed', val: (S.speed - 1) / 3,
         act: (f) => { S.speed = 1 + f * 3; }, fmt: (f) => 'SPEED x' + (1 + f * 3).toFixed(1) },
+      { t: 'sld', label: 'JUMP x' + S.jump.toFixed(1), key: 'jump', val: (S.jump - 1) / 3,
+        act: (f) => { S.jump = 1 + f * 3; }, fmt: (f) => 'JUMP x' + (1 + f * 3).toFixed(1) },
       { t: 'tog', label: 'NOCLIP', id: 'noclip', act: (on) => {
         if (on && !applyNoclip(true)) { S.toggles.noclip = false; bad('noclip'); }
         else if (!on) applyNoclip(false);
@@ -1462,6 +1465,13 @@
     }));
     if (!ps.length) rows.push({ label: 'no targets found', act: () => {} });
     rows.push({ label: 'TP TO SELECTED', act: () => tpSelected() });
+    rows.push({ label: 'TP TO NEAREST', act: () => {
+      const it = ps[0];
+      if (!it) { bad('target'); return; }
+      const p = posOfT(it.t);
+      if (!moveRootTo(p.x, p.y + 0.2, p.z)) { bad('player'); return; }
+      say('tp ' + it.name);
+    } });
     rows.push({ label: 'INFO: ' + (selected() ? selected().cn : 'none'), act: () => {
       const t = selected();
       if (!t) { bad('target'); return; }
@@ -1625,6 +1635,7 @@
     try { restoreEsp(); } catch (e) {}
     try { clearTags(); } catch (e) {}
     try { resetSpeed(); } catch (e) {}
+    S.jump = 1;
     S.sel = ''; S.checkpoint = null; S.noclipKey = ''; S.noclipCols = []; S.platAt = 0; S.tgtAt = 0;
     say('panic');
     if (S.open) refresh();

@@ -171,6 +171,33 @@ object Runtime {
         }
     }
 
+    /** Switches to the wireless link only, with no root prompt. True when the link is up. */
+    suspend fun wirelessOnly(ctx: Context): Boolean = withContext(Dispatchers.IO) {
+        appCtx = ctx.applicationContext
+        localRoot = false
+        setRoot(ctx, false)
+        Wireless.live()
+    }
+
+    /** Payload that tells the guard in a patched copy to unload the running menu. */
+    const val LIVE_STOP = "// ge-live-stop\n"
+
+    private fun liveDir(pkg: String) = "/sdcard/Android/data/$pkg/files"
+
+    /**
+     * Writes a script into the live channel of a patched game copy. The guard
+     * in that copy polls the file and swaps the running menu. No root needed.
+     */
+    suspend fun pushLive(ctx: Context, pkg: String, text: String): String = withContext(Dispatchers.IO) {
+        appCtx = ctx.applicationContext
+        if (!Wireless.validPackageName(pkg)) return@withContext "invalid package name"
+        if (!Wireless.live()) return@withContext "wireless debugging is not linked; pair it in settings"
+        val dir = liveDir(pkg)
+        runCatching { Wireless.exec("mkdir -p " + sq(dir) + " 2>/dev/null; echo") }
+        val sent = Wireless.pushText(liveDir(pkg) + "/.ge-live.js", text)
+        if (sent.startsWith("pushed")) "sent to the patched game (live swap)" else sent
+    }
+
     suspend fun serverPid(): String = sh("pidof .fs 2>/dev/null || echo")
 
     /** Reads the listen port of the running helper from its own command line. */

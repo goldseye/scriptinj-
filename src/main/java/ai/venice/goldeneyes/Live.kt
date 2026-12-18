@@ -49,7 +49,7 @@ import kotlinx.coroutines.withContext
 // Stock-game mode: nothing is patched, the injector is attached to the running
 // process instead. With root this needs no wireless debugging link.
 @Composable
-fun Stock(ctx: Context, apps: List<Target>?, error: String = "", onBack: () -> Unit) {
+fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boolean = false, onBack: () -> Unit) {
     var port by remember { mutableStateOf(Runtime.port.toString()) }
     var status by remember { mutableStateOf("pick a game to launch, then tap a script to send it") }
     var failed by remember { mutableStateOf(false) }
@@ -110,9 +110,16 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", onBack: () -> U
                 status = "asking the root manager, accept the prompt on screen"
                 val ok = withContext(Dispatchers.IO) { runCatching { Root.probe(true) }.getOrDefault(false) }
                 if (!ok) {
-                    failed = true
-                    status = rootWhy()
-                    fire(SoundKind.BAD)
+                    val live = withContext(Dispatchers.IO) { runCatching { Runtime.wirelessOnly(ctx) }.getOrDefault(false) }
+                    if (live) {
+                        failed = false
+                        status = "wireless debugging linked. tap a patched game and a script to swap it live. arm is only needed for root attach."
+                        fire(SoundKind.OK)
+                    } else {
+                        failed = true
+                        status = rootWhy()
+                        fire(SoundKind.BAD)
+                    }
                     return
                 }
             }
@@ -141,12 +148,22 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", onBack: () -> U
         failed = false
         runningPkg = null
         try {
-            val why = withContext(Dispatchers.IO) { Runtime.prepare(ctx) }
-            if (why != null) {
-                failed = true
-                status = why
-                fire(SoundKind.BAD)
-                return
+            if (Root.status.value == Root.St.READY) {
+                val why = withContext(Dispatchers.IO) { Runtime.prepare(ctx) }
+                if (why != null) {
+                    failed = true
+                    status = why
+                    fire(SoundKind.BAD)
+                    return
+                }
+            } else {
+                val live = withContext(Dispatchers.IO) { runCatching { Runtime.wirelessOnly(ctx) }.getOrDefault(false) }
+                if (!live) {
+                    failed = true
+                    status = "wireless debugging is not linked. pair it in settings, or use build patched copy (no root)."
+                    fire(SoundKind.BAD)
+                    return
+                }
             }
             status = "launching ${t.label}"
             val launched = Runtime.launch(t.pkg)
@@ -184,6 +201,34 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", onBack: () -> U
                 failed = true
                 status = "pick a game first"
                 fire(SoundKind.BAD)
+                return
+            }
+            if (Root.status.value != Root.St.READY) {
+                val live = withContext(Dispatchers.IO) { runCatching { Runtime.wirelessOnly(ctx) }.getOrDefault(false) }
+                if (!live) {
+                    failed = true
+                    status = "root is not ready, and wireless debugging is not linked. pair it in settings, or use build patched copy (no root)."
+                    fire(SoundKind.BAD)
+                    return
+                }
+                val patched = withContext(Dispatchers.IO) { runCatching { patchedInstalled(ctx, t.pkg) }.getOrDefault(false) }
+                if (!patched) {
+                    failed = true
+                    status = "${t.label} is a stock copy. live swap needs a patched copy; tap build patched copy below first (no root)."
+                    fire(SoundKind.BAD)
+                    return
+                }
+                status = "sending " + (if (lastPreset.isNotBlank()) lastPreset else "the script") + " to ${t.label}"
+                val res = withContext(Dispatchers.IO) { Runtime.pushLive(ctx, t.pkg, body) }
+                failed = !res.startsWith("sent")
+                if (!failed) {
+                    val pid = runCatching { Runtime.pidOf(t.pkg) }.getOrDefault("")
+                    if (pid.isNotBlank()) runningPkg = t.pkg
+                    status = if (pid.isBlank()) "$res. it loads when the game starts" else "$res. ${t.label} is running"
+                } else {
+                    status = res
+                }
+                fire(if (failed) SoundKind.BAD else SoundKind.OK)
                 return
             }
             val why = withContext(Dispatchers.IO) { Runtime.prepare(ctx) }
@@ -315,29 +360,33 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", onBack: () -> U
         }
 
         Spacer(Modifier.height(12.dp))
-        RootBanner(root) { grant() }
-        Spacer(Modifier.height(12.dp))
+        if (!hideRoot) {
+            RootBanner(root) { grant() }
+            Spacer(Modifier.height(12.dp))
+        }
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = port,
-                onValueChange = { v -> port = v.filter { c -> c in '0'..'9' }.take(5) },
-                label = { Text("helper port", color = pal.muted, fontSize = 11.sp) },
-                singleLine = true,
-                interactionSource = portSrc,
-                modifier = Modifier.weight(1f),
-                textStyle = TextStyle(color = pal.ink, fontSize = 13.sp),
-                colors = fieldColors(pal)
-            )
-            Spacer(Modifier.width(8.dp))
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(pal.panel)
-                    .border(1.dp, pal.gold, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 14.dp, vertical = 15.dp)
-                    .tap(SoundKind.OK) { if (!arming) scope.launch { up() } }
-            ) { Text(if (arming) "arming" else "arm", color = pal.gold, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+        if (!hideRoot) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = port,
+                    onValueChange = { v -> port = v.filter { c -> c in '0'..'9' }.take(5) },
+                    label = { Text("helper port", color = pal.muted, fontSize = 11.sp) },
+                    singleLine = true,
+                    interactionSource = portSrc,
+                    modifier = Modifier.weight(1f),
+                    textStyle = TextStyle(color = pal.ink, fontSize = 13.sp),
+                    colors = fieldColors(pal)
+                )
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(pal.panel)
+                        .border(1.dp, pal.gold, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 14.dp, vertical = 15.dp)
+                        .tap(SoundKind.OK) { if (!arming) scope.launch { up() } }
+                ) { Text(if (arming) "arming" else "arm", color = pal.gold, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+            }
         }
 
         Spacer(Modifier.height(10.dp))
@@ -482,6 +531,19 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", onBack: () -> U
                     .padding(horizontal = 11.dp, vertical = 7.dp)
                     .tap(SoundKind.CLOSE) {
                         scope.launch {
+                            val t = picked
+                            if (Root.status.value != Root.St.READY && t != null) {
+                                val live = withContext(Dispatchers.IO) { runCatching { Runtime.wirelessOnly(ctx) }.getOrDefault(false) }
+                                if (live) {
+                                    val res = withContext(Dispatchers.IO) { Runtime.pushLive(ctx, t.pkg, Runtime.LIVE_STOP) }
+                                    status = if (res.startsWith("sent")) "script stopped in the patched game" else res
+                                    failed = !res.startsWith("sent")
+                                    lastPreset = ""
+                                    lastBody = ""
+                                    fire(if (failed) SoundKind.BAD else SoundKind.CLOSE)
+                                    return@launch
+                                }
+                            }
                             runCatching { Runtime.detach() }
                             lastPreset = ""
                             lastBody = ""
@@ -490,28 +552,31 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", onBack: () -> U
                         }
                     }
             ) { Text("stop script", color = pal.bad, fontSize = 11.sp) }
-            Spacer(Modifier.width(8.dp))
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(pal.panel)
-                    .border(1.dp, pal.line, RoundedCornerShape(9.dp))
-                    .padding(horizontal = 11.dp, vertical = 7.dp)
-                    .tap(SoundKind.CLOSE) {
-                        scope.launch {
-                            runCatching { Runtime.detach() }
-                            val res = runCatching { Runtime.stop() }.getOrElse { it.message ?: "could not stop the helper" }
-                            status = res
-                            failed = res != "helper stopped" && res != "the helper is not running"
-                            fire(if (failed) SoundKind.BAD else SoundKind.CLOSE)
+            if (!hideRoot) {
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(pal.panel)
+                        .border(1.dp, pal.line, RoundedCornerShape(9.dp))
+                        .padding(horizontal = 11.dp, vertical = 7.dp)
+                        .tap(SoundKind.CLOSE) {
+                            scope.launch {
+                                runCatching { Runtime.detach() }
+                                val res = runCatching { Runtime.stop() }.getOrElse { it.message ?: "could not stop the helper" }
+                                status = res
+                                failed = res != "helper stopped" && res != "the helper is not running"
+                                fire(if (failed) SoundKind.BAD else SoundKind.CLOSE)
+                            }
                         }
-                    }
-            ) { Text("stop helper", color = pal.muted, fontSize = 11.sp) }
+                ) { Text("stop helper", color = pal.muted, fontSize = 11.sp) }
+            }
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            "live attach leaves the game untouched. it needs root; accept the prompt on screen. " +
-                "without root, build patched copy below makes a signed copy with the script inside and opens the installer.",
+            "live attach leaves the game untouched. with root, accept the prompt on screen. without root, link wireless " +
+                "debugging and use a patched copy: build patched copy below makes one, then tap a script to swap it in the " +
+                "running game live.",
             color = pal.muted,
             fontSize = 10.sp
         )

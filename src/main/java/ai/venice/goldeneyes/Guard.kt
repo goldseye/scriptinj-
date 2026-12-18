@@ -29,10 +29,10 @@ const GE_LEVEL = $level;
 const GE_JAVA = $fullJava;
 const GE_PLAY = "$PLAY";
 const GE_DOLLAR = String.fromCharCode(36);
-const GE_NOISE = /frida|gum-js|gumjs|linjector|unityext|gadget|libhook|re\.frida|\.gmaps|\.gcmd|\.gstatus|\.gtcp|\.gunix|ge-upload|ge-part|ge-next|ge-run|ge-tr-|\/data\/local\/tmp|\/data\/adb|debug_ramdisk|magisk|kernelsu|\bksu\b|\.fs\b|\.fi\b/i;
+const GE_NOISE = /frida|gum-js|gumjs|linjector|unityext|gadget|libhook|\.ge-live\.js|re\.frida|\.gmaps|\.gcmd|\.gstatus|\.gtcp|\.gunix|ge-upload|ge-part|ge-next|ge-run|ge-tr-|\/data\/local\/tmp|\/data\/adb|debug_ramdisk|magisk|kernelsu|\bksu\b|\.fs\b|\.fi\b/i;
 const GE_THREAD_NOISE = /frida|gum|linjector|gadget|gmain|pool-frida|gdbus|unityext|libhook/i;
-const GE_HIDE_PATH = /frida|gum-js|gumjs|linjector|unityext|libhook|gadget|ge-upload-|ge-part-|ge-next-|ge-run-|\.gmaps|\.gcmd|\.gcomm|\.gstatus|\.gtcp6?|\.gunix|\.gminfo|\.gmounts|\.gps|(?:^|\/)(?:\.fs|\.fi|\.s\.js|\.fi\.log|\.gm|\.sp\.js|\.sp\.log|re\.frida(?:\.server)?)(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:x?bin|sbin)\/(?:su|daemonsu|busybox)(?:\/|\b)|(?:^|\/)system\/bin\/failsafe\/su(?:\/|\b)|(?:^|\/)system\/sd\/xbin\/su(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:app|priv-app)\/[^\/]*(?:superuser|supersu|magisk|kernelsu|kingroot|rootcloak)[^\/]*\.apk(?:\/|\b)|(?:^|\/)sbin\/su(?:\/|\b)|(?:^|\/)su\/bin\/su(?:\/|\b)|(?:^|\/)debug_ramdisk(?:\/|\b)|(?:^|\/)data\/local\/(?:x?bin\/)?su(?:\/|\b)|(?:^|\/)data\/local\/x?bin\/daemonsu(?:\/|\b)|(?:^|\/)system\/(?:app|priv-app)\/Superuser\.apk(?:\/|\b)|(?:^|\/)data\/adb(?:\/|\b)|(?:^|\/)data\/local\/tmp(?:\/|\b)|(?:^|\/)dev\/\.?magisk(?:\/|\b)|(?:^|\/)[^\/]*magisk[^\/]*(?:\/|\b)|(?:^|\/)[^\/]*(?:kernelsu|ksud|\.ksu)[^\/]*(?:\/|\b)/i;
-const GE_HIDE_NAME = /^(su|daemonsu|busybox|magisk|magiskhide|magiskd|magiskinit|magiskpolicy|resetprop|ksud|kernelsu|superuser\.apk|frida-server|frida-inject|\.magisk.*|\.ksu.*|ge-tr-.*|\.ge-.*|re\.frida.*|\.gmaps|\.gstatus|\.gtcp.*|\.gunix|\.gminfo|\.gmounts|\.gps|\.gcmd|\.gcomm)$/i;
+const GE_HIDE_PATH = /frida|gum-js|gumjs|linjector|unityext|libhook|gadget|\.ge-live\.js|ge-upload-|ge-part-|ge-next-|ge-run-|\.gmaps|\.gcmd|\.gcomm|\.gstatus|\.gtcp6?|\.gunix|\.gminfo|\.gmounts|\.gps|(?:^|\/)(?:\.fs|\.fi|\.s\.js|\.fi\.log|\.gm|\.sp\.js|\.sp\.log|re\.frida(?:\.server)?)(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:x?bin|sbin)\/(?:su|daemonsu|busybox)(?:\/|\b)|(?:^|\/)system\/bin\/failsafe\/su(?:\/|\b)|(?:^|\/)system\/sd\/xbin\/su(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:app|priv-app)\/[^\/]*(?:superuser|supersu|magisk|kernelsu|kingroot|rootcloak)[^\/]*\.apk(?:\/|\b)|(?:^|\/)sbin\/su(?:\/|\b)|(?:^|\/)su\/bin\/su(?:\/|\b)|(?:^|\/)debug_ramdisk(?:\/|\b)|(?:^|\/)data\/local\/(?:x?bin\/)?su(?:\/|\b)|(?:^|\/)data\/local\/x?bin\/daemonsu(?:\/|\b)|(?:^|\/)system\/(?:app|priv-app)\/Superuser\.apk(?:\/|\b)|(?:^|\/)data\/adb(?:\/|\b)|(?:^|\/)data\/local\/tmp(?:\/|\b)|(?:^|\/)dev\/\.?magisk(?:\/|\b)|(?:^|\/)[^\/]*magisk[^\/]*(?:\/|\b)|(?:^|\/)[^\/]*(?:kernelsu|ksud|\.ksu)[^\/]*(?:\/|\b)/i;
+const GE_HIDE_NAME = /^(su|daemonsu|busybox|magisk|magiskhide|magiskd|magiskinit|magiskpolicy|resetprop|ksud|kernelsu|superuser\.apk|frida-server|frida-inject|\.magisk.*|\.ksu.*|ge-tr-.*|\.ge-.*|re\.frida.*|\.gmaps|\.gstatus|\.gtcp.*|\.gunix|\.gminfo|\.gmounts|\.gps|\.ge-live\.js|\.gcmd|\.gcomm)$/i;
 const GE_ROOT_PKGS = [
   'com.topjohnwu.magisk', 'io.github.huskydg.magisk', 'io.github.vvb2060.magisk',
   'com.noshufou.android.su', 'com.noshufou.android.su.elite', 'eu.chainfire.supersu',
@@ -1180,6 +1180,78 @@ function geCheck() {
   } catch (e) {}
 }
 
+// live script channel: the app writes a new preset here over wireless debugging
+const GE_LIVE = '/sdcard/Android/data/' + GE_PKG + '/files/.ge-live.js';
+const geLiveBase = {};
+(function () { try { for (const k of Object.keys(globalThis)) geLiveBase[k] = true; } catch (e) {} })();
+let geLiveLast = null;
+let geLiveBad = '';
+function geLiveMenusNow() {
+  const out = [];
+  try {
+    for (const k of Object.keys(globalThis)) {
+      if (geLiveBase[k]) continue;
+      const v = globalThis[k];
+      if (v && (typeof v === 'object' || typeof v === 'function') && typeof v.dispose === 'function') out.push({ key: k, obj: v });
+    }
+  } catch (e) {}
+  return out;
+}
+function geLiveDispose() {
+  const list = geLiveMenusNow();
+  for (const h of list) {
+    try {
+      if (globalThis[h.key] === h.obj) h.obj.dispose();
+    } catch (e) {}
+    try {
+      if (globalThis[h.key] === h.obj || globalThis[h.key] === null) delete globalThis[h.key];
+    } catch (e) {}
+  }
+}
+function geLiveSwap(text) {
+  let fn = null;
+  try { fn = new Function(text); } catch (e) {
+    console.log('[ge] live script did not compile: ' + e);
+    return false;
+  }
+  geLiveDispose();
+  try { fn(); } catch (e) {
+    console.log('[ge] live script failed: ' + e);
+    return false;
+  }
+  return true;
+}
+function geLivePoll() {
+  let text = null;
+  try {
+    text = geWithInternal(function () {
+      let f = null;
+      try { f = new File(GE_LIVE, 'r'); return f.readAll().toString(); }
+      catch (e) { return null; }
+      finally { try { if (f) f.close(); } catch (e) {} }
+    });
+  } catch (e) { text = null; }
+  if (text === null || text === undefined) return;
+  text = String(text);
+  if (!text.trim() || text === geLiveLast || text === geLiveBad) return;
+  if (/^\/\/\s*ge-live-stop\b/.test(text)) {
+    geLiveDispose();
+    geLiveLast = text;
+    console.log('[ge] live script stopped');
+    return;
+  }
+  if (geLiveSwap(text)) {
+    geLiveLast = text;
+    geLiveBad = '';
+    console.log('[ge] live script swapped');
+  } else {
+    geLiveBad = text;
+  }
+}
+try {
+  setTimeout(geLivePoll, 800);
+  setInterval(geLivePoll, 1200);
+} catch (e) {}
 geScrubThreads();
 geScrubProc();
 geInstallHooks();

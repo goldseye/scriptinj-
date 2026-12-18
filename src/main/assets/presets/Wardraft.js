@@ -1,5 +1,5 @@
 // ============================================================================
-//  WARDRAFT v1.1  —  adaptive VR panel + runtime IL2CPP hook dumper
+//  WARDRAFT v1.2  —  adaptive VR panel + runtime IL2CPP hook dumper
 //  loader: goldseye/scriptinj-    install: src/main/assets/presets/Wardraft.js
 // ============================================================================
 //  WARDRAFT is a new Unity VR shooter and has no public class dump yet.
@@ -16,7 +16,7 @@
 
   const PW = 0.40, PH = 0.30, ROW_H = 0.026, ROW_GAP = 0.002;
   const ROWS = 5, VIEW_H = ROWS * ROW_H + (ROWS - 1) * ROW_GAP;
-  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v1.1';
+  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v1.2';
   const CHAR_SIZE = 0.0028;
   const PTR64 = Process.pointerSize === 8;
   const BOX = PTR64 ? 0x10 : 0x8;
@@ -389,7 +389,7 @@
     scroll: 0, maxScroll: 0, viewTop: 0, viewBot: 0, rows: [], tracked: [],
     content: null, panel: null, bg: null, hover: -1, clickAt: 0, hold: false, dragKey: null,
     toggles: {}, status: '', statusAt: 0,
-    speed: 1, scale: 1, lastSpeed: 1, lastScale: 1, speedKey: '', scaleKey: '',
+    speed: 1, jump: 1, scale: 1, lastSpeed: 1, lastScale: 1, speedKey: '', scaleKey: '',
     localPtr: null, target: null, pCache: [], pAt: 0, cd: {}, grav: {},
     aimLatch: false, aimAt: 0, cAt: 0, tick: null, keys: {},
     rigNodes: [], ghostOwner: '', ghostAt: 0, panelScale: 1, selfGrav: false, platAt: 0,
@@ -2676,6 +2676,8 @@
       { t: 'tog', label: 'FLIGHT', id: 'fly' },
       { t: 'sld', label: 'SPEED x' + S.speed.toFixed(1), key: 'speed', val: (S.speed - 1) / 3,
         act: (f) => { S.speed = 1 + f * 3; }, fmt: (f) => 'SPEED x' + (1 + f * 3).toFixed(1) },
+      { t: 'sld', label: 'JUMP x' + S.jump.toFixed(1), key: 'jump', val: (S.jump - 1) / 3,
+        act: (f) => { S.jump = 1 + f * 3; }, fmt: (f) => 'JUMP x' + (1 + f * 3).toFixed(1) },
       { t: 'sld', label: 'SCALE x' + S.scale.toFixed(1), key: 'scale', val: (S.scale - 1) / 2,
         act: (f) => { S.scale = 1 + f * 2; }, fmt: (f) => 'SCALE x' + (1 + f * 2).toFixed(1) },
       { t: 'tog', label: 'GHOST RIG', id: 'ghost', act: (on) => {
@@ -2689,9 +2691,9 @@
       { t: 'tog', label: 'PLATFORM', id: 'plat', act: (on) => { if (!on) dropPlatforms(); } },
       { label: 'MEGA JUMP', act: () => {
         const b = body(); if (!b || !b.rb) return bad('jump');
-        G.callSafe(m.vel, b.rb, [G.vec(0, 11, 0)]); say('jump');
+        G.callSafe(m.vel, b.rb, [G.vec(0, 11 * S.jump, 0)]); say('jump');
       } },
-      { label: 'RESET SLIDERS', act: () => { S.speed = 1; S.scale = 1; refresh(); } }
+      { label: 'RESET SLIDERS', act: () => { S.speed = 1; S.jump = 1; S.scale = 1; refresh(); } }
     ]);
     arrows();
   }
@@ -2980,7 +2982,7 @@
       if (b && b.p) { const tr = tfAny(b.p); if (tr) G.callSafe(m.scale, tr, [G.vec(1, 1, 1)]); }
     } catch (e) {}
     try { G.callSafe(m.ts, null, [G.f32(1)]); } catch (e) {}
-    S.speed = 1; S.scale = 1; S.lastScale = 1; S.scaleKey = '';
+    S.speed = 1; S.jump = 1; S.scale = 1; S.lastScale = 1; S.scaleKey = '';
     S.target = null; S.pCache = []; S.pAt = 0; S.cd = {};
     S.aimLatch = true; S.hold = false; S.dragKey = null;
     say('panic');

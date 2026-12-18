@@ -1,5 +1,5 @@
 // ============================================================================
-//  GORILLA TAG MENU v2.0  —  gtagmenu.js
+//  GORILLA TAG MENU v2.1  —  gtagmenu.js
 //  Yeeps-style world panel layout: 6 category tiles and a SETTINGS bar,
 //  hand/head pointer, RT/A click, X/Start open, scroll rows, sliders, panic,
 //  unload. Classes and hooks are resolved at runtime.
@@ -11,7 +11,7 @@
 
   const PW = 0.40, PH = 0.30, ROW_H = 0.026, ROW_GAP = 0.002;
   const ROWS = 5, VIEW_H = ROWS * ROW_H + (ROWS - 1) * ROW_GAP;
-  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v2.0';
+  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v2.1';
   const TOUCH_R = 0.85, TOUCH_CD = 450, AIM_DEG = 13, AIM_MAX = 30, AIM_CD = 350;
   const CHAR_SIZE = 0.0028, LIST_W = PW - 0.06;
   const PTR64 = Process.pointerSize === 8;
@@ -467,7 +467,7 @@
     open: false, page: 'home', cursor: 'hand', theme: 'dark', dead: false,
     scroll: 0, maxScroll: 0, viewTop: 0, viewBot: 0, rows: [], tracked: [],
     content: null, panel: null, bg: null, hover: -1, clickAt: 0, hold: false, dragKey: null,
-    toggles: {}, status: '', statusAt: 0, speed: 1, lastSpeed: 1, speedKey: '',
+    toggles: {}, status: '', statusAt: 0, speed: 1, jump: 1, lastSpeed: 1, speedKey: '',
     rigScale: 1, lastRigScale: -1, rigScaleKey: '', rigBase: null,
     localPtr: null, target: null, pCache: [], pAt: 0, grav: {}, memo: {},
     tick: null, keys: {}, rigNodes: [], rigRends: [], ghostOwner: '', ghostAt: 0,
@@ -893,7 +893,7 @@
   function megaJump() {
     const b = body();
     if (!b || !b.rb) { bad('jump'); return false; }
-    G.callSafe(m.vel, b.rb, [G.vec(0, 11, 0)]);
+    G.callSafe(m.vel, b.rb, [G.vec(0, 11 * S.jump, 0)]);
     say('jump');
     return true;
   }
@@ -1219,12 +1219,14 @@
       } },
       { t: 'sld', label: 'SPEED x' + S.speed.toFixed(1), key: 'speed', val: (S.speed - 1) / 3,
         act: (f) => { S.speed = 1 + f * 3; }, fmt: (f) => 'SPEED x' + (1 + f * 3).toFixed(1) },
+      { t: 'sld', label: 'JUMP x' + S.jump.toFixed(1), key: 'jump', val: (S.jump - 1) / 3,
+        act: (f) => { S.jump = 1 + f * 3; }, fmt: (f) => 'JUMP x' + (1 + f * 3).toFixed(1) },
       { t: 'tog', label: 'NOCLIP', id: 'noclip', act: (on) => { if (!on) noclip(false); } },
       { t: 'tog', label: 'PLATFORM', id: 'plat', act: (on) => { if (!on) dropPlatforms(); } },
       { t: 'tog', label: 'AUTO TELEPORT', id: 'tele' },
       { label: 'MEGA JUMP', act: () => megaJump() },
       { label: 'RESET SLIDERS', act: () => {
-        S.speed = 1; refresh();
+        S.speed = 1; S.jump = 1; refresh();
       } }
     ]);
     arrows();
@@ -1453,7 +1455,7 @@
     } catch (e) {}
     S.grav = {}; S.rigNodes = []; S.rigRends = []; S.ghostOwner = ''; S.ghostAt = 0;
     S.target = null; S.pCache = []; S.pAt = 0;
-    S.speed = 1;
+    S.speed = 1; S.jump = 1;
     S.rigScale = 1; S.lastRigScale = -1;
     try { rigScaleTick(true); } catch (e) {}
     S.cd = {}; S.aimLatch = false; S.aimAt = 0; S.teleAt = 0; S.cAt = 0;

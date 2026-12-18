@@ -2,7 +2,7 @@
 //  YEETWORK 2.9  —  Yeeps Hide and Seek 2.33.4 wrist menu
 //  loader: goldseye/scriptinj-    install: src/main/assets/presets/Yeeps.js
 // ============================================================================
-//  v3.0 — Start+X open, typed call args, strict kill/unlock hooks,
+//  v3.1 — Start+X open, typed call args, strict kill/unlock hooks,
 //  camera-safe ghost sync, live-checked gravity restore, respawn-safe mods.
 //  every mod reversible; panic restores everything.
 // ============================================================================
@@ -13,7 +13,7 @@
 
   const PW = 0.40, PH = 0.30, ROW_H = 0.026, ROW_GAP = 0.002;
   const ROWS = 5, VIEW_H = ROWS * ROW_H + (ROWS - 1) * ROW_GAP;
-  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v3.0';
+  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v3.1';
   const CHAR_SIZE = 0.0028;
   const PTR64 = Process.pointerSize === 8;
   const BOX = PTR64 ? 0x10 : 0x8;
@@ -396,7 +396,7 @@
     scroll: 0, maxScroll: 0, viewTop: 0, viewBot: 0, rows: [], tracked: [],
     content: null, panel: null, bg: null, hover: -1, clickAt: 0, hold: false, dragKey: null,
     toggles: {}, query: '', kind: 'all', amount: 1, status: '', statusAt: 0,
-    speed: 1, arms: 1, scale: 1, lastSpeed: 1, lastArms: 1, lastScale: 1, speedKey: '', scaleKey: '',
+    speed: 1, jump: 1, arms: 1, scale: 1, lastSpeed: 1, lastArms: 1, lastScale: 1, speedKey: '', scaleKey: '',
     localPtr: null, target: null, pCache: [], pAt: 0, cd: {}, memo: {}, grav: {},
     aimLatch: false, aimAt: 0, cAt: 0, burstQ: [], burstT: 0, tick: null, keys: {},
     kb: null, kbAt: 0, rigNodes: [], ghostOwner: '', ghostAt: 0, platAt: 0, panelScale: 1,
@@ -1405,6 +1405,8 @@ mobSpawnEgg_grazingYak mobSpawnEgg_wasp mobSpawnEgg_bitingBat mobSpawnEgg_grazin
       { t: 'tog', label: 'FLIGHT', id: 'fly' },
       { t: 'sld', label: 'SPEED x' + S.speed.toFixed(1), key: 'speed', val: (S.speed - 1) / 3,
         act: (f) => { S.speed = 1 + f * 3; }, fmt: (f) => 'SPEED x' + (1 + f * 3).toFixed(1) },
+      { t: 'sld', label: 'JUMP x' + S.jump.toFixed(1), key: 'jump', val: (S.jump - 1) / 3,
+        act: (f) => { S.jump = 1 + f * 3; }, fmt: (f) => 'JUMP x' + (1 + f * 3).toFixed(1) },
       { t: 'sld', label: 'ARMS x' + S.arms.toFixed(1), key: 'arms', val: (S.arms - 1) / 3,
         act: (f) => { S.arms = 1 + f * 3; }, fmt: (f) => 'ARMS x' + (1 + f * 3).toFixed(1) },
       { t: 'sld', label: 'BODY x' + S.scale.toFixed(1), key: 'scale', val: (S.scale - 1) / 2,
@@ -1416,9 +1418,9 @@ mobSpawnEgg_grazingYak mobSpawnEgg_wasp mobSpawnEgg_bitingBat mobSpawnEgg_grazin
       { t: 'tog', label: 'NOCLIP', id: 'noclip', act: (on) => noclip(on) },
       { t: 'tog', label: 'PLATFORM', id: 'plat', act: (on) => { if (!on) dropPlatforms(); } },
       { t: 'tog', label: 'AUTO TELEPORT', id: 'tele' },
-      { label: 'MEGA JUMP', act: () => { const b = body(); if (!b || !b.rb) return bad('jump'); G.callSafe(m.vel, b.rb, [G.vec(0, 11, 0)]); say('jump'); } },
+      { label: 'MEGA JUMP', act: () => { const b = body(); if (!b || !b.rb) return bad('jump'); G.callSafe(m.vel, b.rb, [G.vec(0, 11 * S.jump, 0)]); say('jump'); } },
       { label: 'RANDOM ITEM', act: () => { const it = RAW[Math.floor(Math.random() * RAW.length)]; spawnId(it) ? say(human(it)) : bad('spawn'); } },
-      { label: 'RESET SLIDERS', act: () => { S.speed = 1; S.arms = 1; S.scale = 1; refresh(); } }
+      { label: 'RESET SLIDERS', act: () => { S.speed = 1; S.jump = 1; S.arms = 1; S.scale = 1; refresh(); } }
     ]);
     arrows();
   }
@@ -1656,7 +1658,7 @@ mobSpawnEgg_grazingYak mobSpawnEgg_wasp mobSpawnEgg_bitingBat mobSpawnEgg_grazin
     S.grav = {}; S.rigNodes = []; S.ghostOwner = ''; S.ghostAt = 0;
     S.target = null; S.pCache = []; S.pAt = 0; S.cd = {};
     S.burstQ = [];
-    S.speed = 1; S.arms = 1; S.scale = 1;
+    S.speed = 1; S.jump = 1; S.arms = 1; S.scale = 1;
     S.lastScale = 1; S.lastArms = -1; S.scaleKey = '';
     try { G.callSafe(m.ts, null, [G.f32(1)]); } catch (e) {}
     try { scaleBody(); } catch (e) {}

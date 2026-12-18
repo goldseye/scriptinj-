@@ -40,6 +40,10 @@ object Prefs {
     fun delay(ctx: Context): Int = p(ctx).getInt("delay", 6000).coerceIn(0, 20_000)
     fun setDelay(ctx: Context, v: Int) { p(ctx).edit().putInt("delay", v.coerceIn(0, 20_000)).apply() }
 
+    /** True while root-only buttons and sections stay hidden. On by default without root. */
+    fun hideRoot(ctx: Context): Boolean = p(ctx).getBoolean("hide_root", true)
+    fun setHideRoot(ctx: Context, v: Boolean) { p(ctx).edit().putBoolean("hide_root", v).apply() }
+
     /** True after the shipped presets were copied once. */
     fun seeded(ctx: Context): Boolean = p(ctx).getBoolean("seeded", false)
     fun setSeeded(ctx: Context) { p(ctx).edit().putBoolean("seeded", true).apply() }

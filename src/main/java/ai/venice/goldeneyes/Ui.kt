@@ -230,6 +230,7 @@ fun App(ctx: Context) {
     var accent by remember { mutableStateOf(Prefs.accent(ctx)) }
     var textSize by remember { mutableStateOf(Prefs.textSize(ctx)) }
     var installAfter by remember { mutableStateOf(Prefs.installAfterBuild(ctx)) }
+    var hideRoot by remember { mutableStateOf(Prefs.hideRoot(ctx)) }
     var scr by remember { mutableStateOf(Pg.HOME) }
     var mode by remember { mutableStateOf(1) }
     var settings by remember { mutableStateOf(false) }
@@ -319,6 +320,25 @@ fun App(ctx: Context) {
     // a headset without root answers at once and patch mode stays in use.
     LaunchedEffect(Unit) { runCatching { Root.probe(true) } }
     LaunchedEffect(Unit) { runCatching { TempRoot.refresh(ctx) } }
+    // Root-only buttons stay hidden while no root is found. The button is on
+    // by default without root, turns off as soon as root is ready, and comes
+    // back on if root goes away. A manual pick stays as it is.
+    var lastRoot by remember { mutableStateOf<Root.St?>(null) }
+    LaunchedEffect(root) {
+        val prev = lastRoot
+        lastRoot = root
+        if (root == Root.St.READY) {
+            if (hideRoot) {
+                hideRoot = false
+                Prefs.setHideRoot(ctx, false)
+            }
+        } else if (prev == Root.St.READY && (root == Root.St.ABSENT || root == Root.St.DENIED)) {
+            if (!hideRoot) {
+                hideRoot = true
+                Prefs.setHideRoot(ctx, true)
+            }
+        }
+    }
     LaunchedEffect(sound) {
         if (sound) withContext(Dispatchers.IO) { runCatching { Sounds.warm() } }
     }
@@ -447,6 +467,7 @@ fun App(ctx: Context) {
                                     Pg.HOME -> Home(
                                         connected = link.connected,
                                         root = root,
+                                        hideRoot = hideRoot,
                                         defaultName = defaultName,
                                         onTile = { which ->
                                             when (which) {
@@ -643,12 +664,12 @@ fun App(ctx: Context) {
                                         onCopy = { copy(logs.joinToString("\n")) }
                                     )
 
-                                    Pg.LIVE -> Stock(ctx, apps, scanError) {
+                                    Pg.LIVE -> Stock(ctx, apps, scanError, hideRoot = hideRoot) {
                                         leaveLive()
                                         scr = Pg.HOME
                                     }
 
-                                    Pg.INJECT -> QuickInject(ctx, apps, initialScript = injectSeed, onBack = {
+                                    Pg.INJECT -> QuickInject(ctx, apps, initialScript = injectSeed, hideRoot = hideRoot, onBack = {
                                         injectSeed = null
                                         scr = Pg.HOME
                                     })
@@ -672,6 +693,7 @@ fun App(ctx: Context) {
                             armDelay = armDelay,
                             connected = link.connected,
                             root = root,
+                            hideRoot = hideRoot,
                             temp = temp,
                             tempBusy = tempBusy,
                             phase = link.phase,
@@ -736,6 +758,7 @@ fun App(ctx: Context) {
                                     armNote = "forgotten, pair again"
                                 }
                             },
+                            onHideRoot = { hideRoot = it; Prefs.setHideRoot(ctx, it) },
                             onGrantRoot = {
                                 work.launch {
                                     armNote = "asking the root manager"
@@ -1148,7 +1171,7 @@ private fun AnimatedVisibilityScope.Sheet(onClose: () -> Unit, content: @Composa
 // ------------------------------------------------------------------ home
 
 @Composable
-private fun Home(connected: Boolean, root: Root.St, defaultName: String, onTile: (Int) -> Unit, onHelp: () -> Unit) {
+private fun Home(connected: Boolean, root: Root.St, hideRoot: Boolean, defaultName: String, onTile: (Int) -> Unit, onHelp: () -> Unit) {
     val pal = LocalPal.current
     var appear by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { appear = true }
@@ -1166,9 +1189,11 @@ private fun Home(connected: Boolean, root: Root.St, defaultName: String, onTile:
         Spacer(Modifier.height(8.dp))
         Tile(1, Ic.SHIELD, "patch a game", "rebuild, sign and install a copy with one or more scripts inside. no root needed.", true, appear, 0, onTile)
         Spacer(Modifier.height(9.dp))
-        Tile(2, Ic.LINK, "go live", "attach to a running stock game without changing it. needs root.", liveReady, appear, 40, onTile)
-        Spacer(Modifier.height(9.dp))
-        Tile(4, Ic.PLAY, "spawn and hide", "launch the game and attach before it loads. needs root.", liveReady, appear, 80, onTile)
+        Tile(2, Ic.LINK, "go live", "attach live with root, or swap scripts in a patched copy over wireless debugging.", liveReady, appear, 40, onTile)
+        if (!hideRoot) {
+            Spacer(Modifier.height(9.dp))
+            Tile(4, Ic.PLAY, "spawn and hide", "launch the game and attach before it loads. needs root.", liveReady, appear, 80, onTile)
+        }
         Spacer(Modifier.height(9.dp))
         Tile(7, Ic.TARGET, "inject", "attach to any running app, chain scripts, or build a patched copy.", true, appear, 120, onTile)
 
@@ -2123,7 +2148,8 @@ private fun Help(onClose: () -> Unit) {
             "the game is left alone. the script is attached to the running process. the first time, allow the " +
                 "superuser prompt on screen. after that the app runs the helper straight from root, so no wireless " +
                 "debugging link is needed. scripts can be sent, swapped and stopped while it plays. without root, " +
-                "use patch a game instead.",
+                "link wireless debugging and use a patched copy: tapping a script swaps it in the running game live. " +
+                "hide root features in settings hides the root-only buttons while no root is found.",
             color = pal.muted,
             fontSize = 12.sp
         )
@@ -2186,6 +2212,7 @@ private fun Settings(
     installAfter: Boolean,
     connected: Boolean,
     root: Root.St,
+    hideRoot: Boolean,
     temp: TempRoot.Info,
     tempBusy: Boolean,
     phase: String,
@@ -2203,6 +2230,7 @@ private fun Settings(
     onPair: (String, Int, Int) -> Unit,
     onConnect: (Int) -> Unit,
     onForget: () -> Unit,
+    onHideRoot: (Boolean) -> Unit,
     onGrantRoot: () -> Unit,
     onTempStart: () -> Unit,
     onTempStop: () -> Unit,
@@ -2238,8 +2266,25 @@ private fun Settings(
     }
     Spacer(Modifier.height(14.dp))
 
-    RootBanner(root, onGrantRoot)
-    Spacer(Modifier.height(8.dp))
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("root features", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text(
+                if (root == Root.St.READY) "root is ready, so they are shown"
+                else "hidden by default while no root is found; it turns off when root is ready",
+                color = pal.muted,
+                fontSize = 10.sp
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Pill("hide root features: " + (if (hideRoot) "on" else "off"), hideRoot) { onHideRoot(!hideRoot) }
+    }
+    Spacer(Modifier.height(12.dp))
+
+    if (!hideRoot) {
+        RootBanner(root, onGrantRoot)
+        Spacer(Modifier.height(8.dp))
+    }
     Note(
         if (connected) "wireless debugging linked"
         else if (phase.isBlank() || phase == "idle") "wireless debugging not linked, and not needed when root is ready"
@@ -2252,6 +2297,7 @@ private fun Settings(
     }
 
     Spacer(Modifier.height(16.dp))
+    if (!hideRoot) {
     Text("temp root", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(6.dp))
     Note(
@@ -2291,6 +2337,7 @@ private fun Settings(
         color = pal.muted,
         fontSize = 10.sp
     )
+    }
 
     Spacer(Modifier.height(16.dp))
     Text("wireless debugging (optional with root)", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
