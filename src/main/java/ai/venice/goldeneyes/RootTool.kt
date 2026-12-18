@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Temporary root for a Meta Quest 3 or Quest 3S, for one boot only.
@@ -86,7 +87,7 @@ object RootTool {
     val state = MutableStateFlow(Info(detail = "tap check my headset"))
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    @Volatile private var running = false
+    private val running = AtomicBoolean(false)
 
     private fun sha256(file: File): String {
         val d = MessageDigest.getInstance("SHA-256")
@@ -114,8 +115,8 @@ object RootTool {
         return m
     }
 
-    private suspend fun exec(cmd: String): String =
-        runCatching { Wireless.execResult(cmd) }.getOrNull()?.out ?: ""
+    private suspend fun exec(cmd: String, timeoutMs: Long = 30_000): String =
+        runCatching { Wireless.execResult(cmd, timeoutMs) }.getOrNull()?.out ?: ""
 
     private suspend fun readCheck(): Check {
         if (!Wireless.live()) {
@@ -132,12 +133,15 @@ object RootTool {
             "echo \"S1=\$(/system/bin/su -c 'id -u' 2>/dev/null)\"; " +
             "echo \"S2=\$(/data/local/tmp/su -c 'id -u' 2>/dev/null)\"; " +
             "echo \"U=\$(id -u 2>/dev/null)\""
-        val res = runCatching { Wireless.execResult(cmd) }.getOrNull()
+        val res = runCatching { Wireless.execResult(cmd, 15_000) }.getOrNull()
             ?: return Check(linked = false, why = "the adb shell did not answer. reconnect wireless debugging and try again.")
         if (res.code != 0 && res.out.isBlank()) {
             return Check(linked = false, why = "the adb shell did not answer. reconnect wireless debugging and try again.")
         }
         val m = parse(res.out)
+        if (m["D"].isNullOrBlank() || m["B"].isNullOrBlank() || m["K"].isNullOrBlank()) {
+            return Check(linked = false, why = "the adb shell did not answer correctly. reconnect wireless debugging and try again.")
+        }
         val dev = m["D"].orEmpty()
         val build = m["B"].orEmpty()
         val kernel = m["K"].orEmpty()
@@ -158,6 +162,7 @@ object RootTool {
         val kernelOk = kernel.startsWith(KERNEL_PREFIX)
         val kernelKnown = kernel in KNOWN_KERNELS
         val bootUsed = bootId.isNotEmpty() && bootId == marker
+        val bootIdOk = bootId.matches(Regex("[0-9A-Za-z-]{8,64}"))
         val label = when (dev) {
             "panther" -> "Quest 3S (panther)"
             "eureka" -> "Quest 3 (eureka)"
@@ -169,10 +174,11 @@ object RootTool {
             !buildOk -> "this build is not supported. $label needs build ${want.ifEmpty { "?" }}; this one is ${build.ifBlank { "unknown" }}"
             !kernelOk -> "kernel ${kernel.ifBlank { "unknown" }} is not the 5.10.252 tree"
             !bootDone -> "Android is still booting. wait a moment, then check again"
+            !bootIdOk -> "could not read the boot id. restart the headset, then try again"
             bootUsed -> "this boot already used its one exploit attempt. restart the headset, then try again"
             else -> "ready to root this boot"
         }
-        val ok = rooted || (supported && buildOk && kernelOk && bootDone && !bootUsed)
+        val ok = rooted || (supported && buildOk && kernelOk && bootDone && bootIdOk && !bootUsed)
         return Check(
             linked = true, device = dev, model = m["M"].orEmpty(), build = build, kernel = kernel,
             android = m["A"].orEmpty(), deviceLabel = label, wanted = want, bootDone = bootDone,
@@ -183,9 +189,9 @@ object RootTool {
     }
 
     /** Reads the headset model, build, kernel and root state, and says whether root can run. */
-    suspend fun inspect(ctx: Context): Check = withContext(Dispatchers.IO) {
+    suspend fun inspect(): Check = withContext(Dispatchers.IO) {
         val c = readCheck()
-        if (!running) {
+        if (!running.get()) {
             val st = when {
                 c.ok -> St.READY
                 !c.linked -> St.IDLE
@@ -207,9 +213,15 @@ object RootTool {
         "else echo 'STATE=running'; fi; " +
         "tail -n 2 \"\$L\" 2>/dev/null"
 
+    // Stops the payload started by this run, removes the payload and its logs,
+    // restores performance mode, and keeps the one-try marker so this boot
+    // cannot run the exploit again. The launch command rewrites the pid file
+    // right before it starts, so the recorded pid belongs to this run.
     private fun cleanupCmd(): String =
-        "P=\$(cat $PIDF 2>/dev/null); case \"\$P\" in ''|*[!0-9]*) ;; *) kill \"\$P\" 2>/dev/null ;; esac; " +
-            "rm -f $PIDF; cmd power set-fixed-performance-mode-enabled false 2>/dev/null; echo cleaned"
+        "P=\$(cat $PIDF 2>/dev/null); case \"\$P\" in ''|*[!0-9]*) ;; *) " +
+            "kill \"\$P\" 2>/dev/null; sleep 0.2; kill -9 \"\$P\" 2>/dev/null ;; esac; " +
+            "rm -f $PIDF $LOG $BIN 2>/dev/null; rmdir /data/local/tmp/uar 2>/dev/null; " +
+            "cmd power set-fixed-performance-mode-enabled false 2>/dev/null; echo cleaned"
 
     private suspend fun ensureTempRoot(ctx: Context): String {
         if (TempRoot.active()) return "temp root is already on"
@@ -221,8 +233,7 @@ object RootTool {
     /** Starts the one exploit run for this boot in the background. Safe to call twice. */
     fun start(ctx: Context) {
         val app = ctx.applicationContext
-        if (running) return
-        running = true
+        if (!running.compareAndSet(false, true)) return
         // Foreground service with a wake lock and wifi lock, so the headset
         // stays awake and the polling process stays alive for the whole race.
         runCatching { app.startForegroundService(Intent(app, RootKeepService::class.java)) }
@@ -240,7 +251,7 @@ object RootTool {
                     check = state.value.check
                 )
             } finally {
-                running = false
+                running.set(false)
                 runCatching { app.stopService(Intent(app, RootKeepService::class.java)) }
             }
         }
@@ -253,10 +264,21 @@ object RootTool {
         )
     }
 
+    private suspend fun useExistingRoot(ctx: Context, c: Check) {
+        state.value = Info(St.WORKING, "root is already live", "starting temp root", 0, emptyList(), c)
+        val msg = ensureTempRoot(ctx)
+        if (TempRoot.active()) {
+            state.value = Info(St.SUCCESS, "root ready", "this boot is already rooted. $msg", 0, emptyList(), c)
+        } else {
+            fail("this boot is rooted, but temp root did not start: $msg", check = c)
+        }
+    }
+
     private suspend fun rootLocked(ctx: Context) {
         val start = System.currentTimeMillis()
         var local: File? = null
         var perfOn = false
+        var pushed = false
         try {
             if (!Wireless.live()) {
                 fail("wireless debugging is not linked. pair it in settings, then try again.", St.IDLE)
@@ -266,17 +288,11 @@ object RootTool {
             val c0 = readCheck()
             state.value = Info(St.WORKING, "checking the headset", "reading model, build and kernel", 0, emptyList(), c0)
             if (c0.rooted) {
-                state.value = Info(St.WORKING, "root is already live", "starting temp root", 0, emptyList(), c0)
-                val msg = ensureTempRoot(ctx)
-                if (TempRoot.active()) {
-                    state.value = Info(St.SUCCESS, "root ready", "this boot is already rooted. $msg", 0, emptyList(), c0)
-                } else {
-                    fail("this boot is rooted, but temp root did not start: $msg", check = c0)
-                }
+                useExistingRoot(ctx, c0)
                 return
             }
             if (!c0.ok) {
-                fail(c0.why, St.UNSUPPORTED, check = c0)
+                fail(c0.why, if (c0.linked) St.UNSUPPORTED else St.IDLE, check = c0)
                 return
             }
 
@@ -300,11 +316,12 @@ object RootTool {
             }
 
             state.value = Info(St.WORKING, "pushing the root payload (9 MB)", "this takes a few seconds", 0, emptyList(), c0)
-            val pushed = Wireless.pushFile(f, BIN)
-            if (!pushed.startsWith("pushed ")) {
-                fail("could not push the root payload: $pushed", check = c0)
+            val pushRes = Wireless.pushFile(f, BIN)
+            if (!pushRes.startsWith("pushed ")) {
+                fail("could not push the root payload: $pushRes", check = c0)
                 return
             }
+            pushed = true
             val prep = exec("mkdir -p /data/local/tmp/uar; chmod 755 $BIN; sha256sum $BIN 2>/dev/null")
             if (!prep.contains(EXPECTED_SHA)) {
                 fail("the root payload on the headset failed its hash check", check = c0)
@@ -322,6 +339,10 @@ object RootTool {
 
             // Check again right before the one allowed run, in case anything changed.
             val c1 = readCheck()
+            if (c1.rooted) {
+                useExistingRoot(ctx, c1)
+                return
+            }
             if (!c1.ok) {
                 fail(c1.why, if (c1.linked) St.UNSUPPORTED else St.IDLE, check = c1)
                 return
@@ -335,8 +356,10 @@ object RootTool {
                 fail("could not write the one-try marker. nothing was started.", check = c1)
                 return
             }
+            // From here on the one try is spent, whatever the outcome.
+            val markedCheck = c1.copy(bootUsed = true)
 
-            state.value = Info(St.WORKING, "starting the exploit (one try this boot)", "", 0, emptyList(), c1)
+            state.value = Info(St.WORKING, "starting the exploit (one try this boot)", "", 0, emptyList(), markedCheck)
             val launch = exec(
                 "export PATH=$PATH; rm -f $LOG $PIDF 2>/dev/null; " +
                     "nohup setsid /system/bin/sh -c 'echo \$\$ > $PIDF; exec $BIN' </dev/null >$LOG 2>&1 & " +
@@ -344,7 +367,11 @@ object RootTool {
                     "if [ -n \"\$P\" ] && [ -d /proc/\$P ]; then echo LAUNCHED; else echo NOSTART; fi"
             )
             if (!launch.contains("LAUNCHED")) {
-                fail("could not start the exploit process. check that wireless debugging is still linked, restart the headset, then try again.", check = c1)
+                val lt = exec("tail -n 2 $LOG 2>/dev/null", 8_000).lines().map { it.trim() }.filter { it.isNotEmpty() }.takeLast(2)
+                fail(
+                    "could not start the exploit process. check that wireless debugging is still linked, restart the headset, then try again.",
+                    start = start, tail = lt, check = markedCheck
+                )
                 return
             }
 
@@ -355,7 +382,7 @@ object RootTool {
             while (System.currentTimeMillis() < deadline) {
                 delay(3500)
                 var elapsed = (System.currentTimeMillis() - start) / 1000
-                var r = runCatching { Wireless.execResult(WATCH) }.getOrNull()
+                var r = runCatching { Wireless.execResult(WATCH, 15_000) }.getOrNull()
                 if (r == null) {
                     state.value = Info(
                         St.WORKING, "reconnecting wireless debugging after the race",
@@ -363,7 +390,7 @@ object RootTool {
                     )
                     runCatching { Wireless.connect(ctx, 0) }
                     elapsed = (System.currentTimeMillis() - start) / 1000
-                    r = runCatching { Wireless.execResult(WATCH) }.getOrNull()
+                    r = runCatching { Wireless.execResult(WATCH, 15_000) }.getOrNull()
                 }
                 if (r == null) {
                     state.value = Info(
@@ -387,7 +414,7 @@ object RootTool {
                 }
                 if (st == "exited") {
                     delay(1200)
-                    val r2 = runCatching { Wireless.execResult(WATCH) }.getOrNull()
+                    val r2 = runCatching { Wireless.execResult(WATCH, 15_000) }.getOrNull()
                     val l2 = r2?.out?.lines()?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
                     val st2 = l2.firstOrNull { it.startsWith("STATE=") }?.substringAfter('=') ?: ""
                     val uid2 = l2.firstOrNull { it.startsWith("UID=") }?.substringAfter('=').orEmpty()
@@ -410,11 +437,19 @@ object RootTool {
             }
 
             val spent = (System.currentTimeMillis() - start) / 1000
-            exec(cleanupCmd())
+            exec(cleanupCmd(), 15_000)
             if (success) {
-                val idOut = exec("/system/bin/su -c id 2>&1")
-                if (!idOut.contains("uid=0")) {
-                    fail("the exploit finished, but su did not answer as root. restart the headset, then try again.", start = start, tail = lastTail, check = c1)
+                var rootUp = false
+                for (i in 0 until 6) {
+                    val idOut = exec("/system/bin/su -c id 2>&1", 8_000)
+                    if (Regex("(^|\\s)uid=0\\b").containsMatchIn(idOut)) {
+                        rootUp = true
+                        break
+                    }
+                    delay(500)
+                }
+                if (!rootUp) {
+                    fail("the exploit finished, but su did not answer as root. restart the headset, then try again.", start = start, tail = lastTail, check = markedCheck)
                     return
                 }
                 state.value = Info(St.WORKING, "root is live, starting temp root", "wiring the app's root shell", spent, lastTail, c1)
@@ -439,11 +474,13 @@ object RootTool {
                 state.value = Info(
                     St.FAILED, "not rooted",
                     "$why. restart the headset, then try again. one try per boot.",
-                    spent, lastTail, c1
+                    spent, lastTail, markedCheck
                 )
             }
         } finally {
-            if (perfOn) runCatching { withContext(NonCancellable) { exec("cmd power set-fixed-performance-mode-enabled false 2>/dev/null") } }
+            if (perfOn || pushed) {
+                runCatching { withContext(NonCancellable) { exec(cleanupCmd(), 15_000) } }
+            }
             runCatching { local?.delete() }
         }
     }

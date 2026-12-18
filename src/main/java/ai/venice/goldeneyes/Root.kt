@@ -156,7 +156,16 @@ object Root {
 
     /** Runs one command as root. Uses temp root when it is active, else the root manager. */
     suspend fun exec(cmd: String, timeoutMs: Long = 30_000): Res {
-        if (TempRoot.active()) return TempRoot.exec(cmd, timeoutMs)
+        if (TempRoot.active()) {
+            val r = TempRoot.exec(cmd, timeoutMs)
+            val transportFailed = r.code == 127 &&
+                (r.out == "temp root is off" || r.out == "the temp root agent is gone" ||
+                    r.out == "could not send the command to temp root" ||
+                    r.out.startsWith("the temp root command failed"))
+            if (!transportFailed) return r
+            // The temp root agent vanished. Fall back only when a real su grant exists.
+            if (!suReady()) return r
+        }
         return suExec(cmd, timeoutMs)
     }
 

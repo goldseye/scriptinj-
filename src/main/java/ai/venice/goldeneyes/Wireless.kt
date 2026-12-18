@@ -622,9 +622,9 @@ object Wireless {
     data class ShellResult(val code: Int, val out: String, val err: String)
 
     /** Runs cmd through the wireless shell with its exit code and error text, or null when not linked. */
-    suspend fun execResult(cmd: String): ShellResult? = withContext(Dispatchers.IO) {
+    suspend fun execResult(cmd: String, timeoutMs: Long = 60_000): ShellResult? = withContext(Dispatchers.IO) {
         val d = adb ?: return@withContext null
-        val r = runCatching { d.shell(cmd) }.getOrNull() ?: return@withContext null
+        val r = runCatching { d.shell(cmd, timeoutMs) }.getOrNull() ?: return@withContext null
         ShellResult(r.exitCode, r.output, r.errorOutput)
     }
 

@@ -85,9 +85,11 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
             // A rooted adb shell (ReLapse or an earlier run) becomes temp root
             // automatically, so the status card is right on the first open.
             runCatching { Root.check(ctx) }
-            check = runCatching { RootTool.inspect(ctx) }.getOrNull() ?: check
+            check = runCatching { RootTool.inspect() }.getOrNull() ?: check
         }
     }
+    LaunchedEffect(info.check) { info.check?.let { check = it } }
+    LaunchedEffect(rooted) { if (rooted) armed = false }
     LaunchedEffect(link.connected, rooted, temp.st) {
         runCatching { QuestUpdate.refresh() }
     }
@@ -185,7 +187,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                             scope.launch {
                                 try {
                                     runCatching { Root.check(ctx) }
-                                    check = RootTool.inspect(ctx)
+                                    check = RootTool.inspect()
                                     if (check?.linked != true) sayRoot(check?.why ?: "not linked", true)
                                 } finally {
                                     busy = false
@@ -260,53 +262,60 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                         Spacer(Modifier.height(6.dp))
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Pill(
-                            when {
-                                armed -> "tap again to confirm and start"
-                                info.st == RootTool.St.SUCCESS -> "root this boot again"
-                                else -> "root this boot"
-                            },
-                            armed,
-                            onClick = {
-                                if (working) return@Pill
-                                if (!link.connected) {
-                                    sayRoot("pair wireless debugging first, then come back", true)
-                                    return@Pill
-                                }
-                                if (!armed) {
-                                    armed = true
-                                    sayRoot("this spends the one exploit try for this boot. tap again to start.", false)
-                                    if (check?.ok != true) {
-                                        scope.launch { check = RootTool.inspect(ctx) }
+                        if (!rooted) {
+                            val used = check?.linked == true && check?.bootUsed == true
+                            Pill(
+                                when {
+                                    used -> "restart the headset to try again"
+                                    armed -> "tap again to confirm and start"
+                                    else -> "root this boot"
+                                },
+                                armed,
+                                onClick = {
+                                    if (working || rooted) return@Pill
+                                    if (used) {
+                                        sayRoot("this boot already used its one exploit try. restart the headset, then try again.", true)
+                                        return@Pill
                                     }
-                                    return@Pill
+                                    if (!link.connected) {
+                                        sayRoot("pair wireless debugging first, then come back", true)
+                                        return@Pill
+                                    }
+                                    if (!armed) {
+                                        armed = true
+                                        sayRoot("this spends the one exploit try for this boot. nothing is flashed. tap again to start.", false)
+                                        if (check?.ok != true) {
+                                            scope.launch { check = RootTool.inspect() }
+                                        }
+                                        return@Pill
+                                    }
+                                    armed = false
+                                    note = ""
+                                    if (check?.linked == false) {
+                                        sayRoot("wireless debugging is not linked", true)
+                                        return@Pill
+                                    }
+                                    if (Build.VERSION.SDK_INT >= 33) {
+                                        runCatching { notifPerm.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
+                                    }
+                                    RootTool.start(ctx)
                                 }
-                                armed = false
-                                note = ""
-                                if (check?.linked == false) {
-                                    sayRoot("wireless debugging is not linked", true)
-                                    return@Pill
+                            )
+                        }
+                        if (rooted || TempRoot.hasSession()) {
+                            if (TempRoot.hasSession()) {
+                                Pill("stop temp root", false) {
+                                    scope.launch {
+                                        val msg = runCatching { TempRoot.stop(ctx) }.getOrElse { it.message ?: "temp root did not stop" }
+                                        sayRoot(msg, TempRoot.active())
+                                    }
                                 }
-                                if (Build.VERSION.SDK_INT >= 33) {
-                                    runCatching { notifPerm.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
-                                }
-                                RootTool.start(ctx)
-                            }
-                        )
-                        if (rooted) {
-                            if (temp.st != TempRoot.St.ACTIVE) {
+                            } else if (rooted) {
                                 Pill("start temp root", false) {
                                     scope.launch {
                                         val msg = runCatching { TempRoot.start(ctx) }.getOrElse { it.message ?: "temp root did not start" }
                                         if (!TempRoot.active()) runCatching { Root.check(ctx) }
                                         sayRoot(msg, !TempRoot.active())
-                                    }
-                                }
-                            } else {
-                                Pill("stop temp root", false) {
-                                    scope.launch {
-                                        val msg = runCatching { TempRoot.stop(ctx) }.getOrElse { it.message ?: "temp root did not stop" }
-                                        sayRoot(msg, TempRoot.active())
                                     }
                                 }
                             }

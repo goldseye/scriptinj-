@@ -2540,14 +2540,14 @@ private fun Settings(
             if (tempBusy || temp.st == TempRoot.St.STARTING) "starting..." else "start temp root",
             temp.st == TempRoot.St.ACTIVE
         ) {
-            if (!tempBusy && temp.st != TempRoot.St.ACTIVE && temp.st != TempRoot.St.STARTING) onTempStart()
+            if (!tempBusy && temp.st != TempRoot.St.ACTIVE && temp.st != TempRoot.St.STARTING && !TempRoot.hasSession()) onTempStart()
         }
         Spacer(Modifier.width(8.dp))
         Pill(
             if (tempBusy || temp.st == TempRoot.St.STOPPING) "stopping..." else "stop temp root",
             false
         ) {
-            if (!tempBusy && temp.st == TempRoot.St.ACTIVE) onTempStop()
+            if (!tempBusy && (temp.st == TempRoot.St.ACTIVE || TempRoot.hasSession())) onTempStop()
         }
     }
     Spacer(Modifier.height(5.dp))

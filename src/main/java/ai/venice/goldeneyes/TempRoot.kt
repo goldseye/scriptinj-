@@ -100,8 +100,11 @@ object TempRoot {
     fun resetOnBoot(ctx: Context) {
         val app = ctx.applicationContext
         val p = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val comm = p.getString("comm", null)
-        if (!comm.isNullOrBlank()) runCatching { File(comm).deleteRecursively() }
+        val cache = app.cacheDir.absolutePath + "/"
+        val commPath = p.getString("comm", null)?.takeIf { path ->
+            path.startsWith(cache) && path.substringAfterLast('/').matches(Regex("ge-tr-[0-9a-f]{8}"))
+        }
+        if (commPath != null) runCatching { File(commPath).deleteRecursively() }
         runCatching {
             app.cacheDir.listFiles()?.filter { it.name.startsWith("ge-tr-") }?.forEach { it.deleteRecursively() }
         }
@@ -114,6 +117,9 @@ object TempRoot {
     /** True while the temp root shell is up and checked. */
     fun active(): Boolean = state.value.st == St.ACTIVE && session != null
 
+    /** True when a temp root session is saved or running, even if its state cannot be checked now. */
+    fun hasSession(): Boolean = session != null
+
     private fun load(ctx: Context): Session? {
         val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (!p.getBoolean("active", false)) return null
@@ -123,7 +129,7 @@ object TempRoot {
             return null
         }
         val id = p.getString("id", null) ?: return null
-        if (id.isEmpty() || !id.matches(Regex("[A-Za-z0-9-]+"))) return null
+        if (!id.matches(Regex("[0-9a-f]{8}"))) return null
         val dir = "$ROOT_DIR/.ge-tr-$id"
         val comm = File(ctx.cacheDir, "ge-tr-$id").absolutePath
         if (p.getString("dir", null) != dir || p.getString("comm", null) != comm) return null
@@ -231,15 +237,41 @@ object TempRoot {
         return age in 0..BEAT_FRESH_MS
     }
 
-    private suspend fun pidAlive(s: Session): Boolean {
-        if (s.pid <= 0) return false
-        if (!bootstrapAvailable()) return false
+    /** 1 when the agent is alive, 0 when it is gone, -1 when that cannot be checked now. */
+    private suspend fun pidState(s: Session): Int {
+        val p = s.pid.takeIf { it > 0 } ?: readPid(File(s.comm, "pid"))
+        if (p <= 0) return if (File(s.comm, "ready").exists()) -1 else 0
+        if (!bootstrapAvailable()) return -1
+        val tag = s.dir.substringAfterLast('/').removePrefix(".ge-tr-")
+        if (!tag.matches(Regex("[0-9a-f]{8}"))) return -1
         val r = runBootstrap(
-            "kill -0 ${s.pid} 2>/dev/null && echo y || echo n",
+            "if kill -0 $p 2>/dev/null && grep -q ${sq(tag)} /proc/$p/cmdline 2>/dev/null; then echo GE_ALIVE; else echo GE_DEAD; fi",
             8_000, s.viaAdb, s.adbUid0
         )
-        return r.code == 0 && r.out.contains("y")
+        return when {
+            r.out.contains("GE_ALIVE") -> 1
+            r.out.contains("GE_DEAD") -> 0
+            else -> -1
+        }
     }
+
+    /** Command part that kills the agent only when the pid still belongs to this session. */
+    private fun killAgentCmd(pid: Int, dir: String): String {
+        val tag = dir.substringAfterLast('/').removePrefix(".ge-tr-")
+        if (pid <= 0 || !tag.matches(Regex("[0-9a-f]{8}"))) return ""
+        return "P=$pid; if kill -0 \$P 2>/dev/null && grep -q ${sq(tag)} /proc/\$P/cmdline 2>/dev/null; then " +
+            "kill -9 -\$P 2>/dev/null; kill -9 \$P 2>/dev/null; fi; "
+    }
+
+    /** Kills leftover agents whose session folders are still in /data/local/tmp, then removes those folders. */
+    private fun staleCleanupCmd(): String =
+        "for d in $ROOT_DIR/.ge-tr-*; do [ -d \"\$d\" ] || continue; T=\${d##*/.ge-tr-}; " +
+            "case \"\$T\" in [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;; " +
+            "*) rm -rf \"\$d\"; continue ;; esac; " +
+            "P=\$(cat \"\$d/pid\" 2>/dev/null); case \"\$P\" in ''|*[!0-9]*) ;; *) " +
+            "if kill -0 \"\$P\" 2>/dev/null && grep -q \"\$T\" \"/proc/\$P/cmdline\" 2>/dev/null; then " +
+            "kill -9 -\$P 2>/dev/null; kill -9 \$P 2>/dev/null; fi ;; esac; " +
+            "rm -rf \"\$d\"; done; echo cleaned"
 
     /** The script the root agent runs. It watches the app cache channel. */
     private fun agentScript(comm: String, sess: String): String = buildString {
@@ -314,14 +346,14 @@ object TempRoot {
             Log.d("temp root: command timed out")
             Root.Res(124, "the temp root command timed out")
         } catch (e: Exception) {
-            Root.Res(127, e.message ?: "the temp root command failed")
+            Root.Res(127, "the temp root command failed: " + (e.message ?: "unknown error"))
         }
     }
 
     /** Kills the agent process group and removes its session folder with the su that started it. */
     private suspend fun forceClean(dir: String, comm: String, pid: Int, viaAdb: Boolean, uid0: Boolean) {
         val p = if (pid > 0) pid else readPid(File(comm, "pid"))
-        val kill = if (p > 0) "kill -9 -$p 2>/dev/null; kill -9 $p 2>/dev/null; " else ""
+        val kill = killAgentCmd(p, dir)
         runCatching {
             runBootstrap("$kill rm -rf ${sq(dir)} ${sq(comm)}; echo cleaned", 15_000, viaAdb, uid0)
         }
@@ -337,12 +369,21 @@ object TempRoot {
             // Check a saved or running session first so a restart does not leave one behind.
             val old = session ?: load(app)
             if (old != null) {
-                val live = if (bootstrapAvailable()) pidAlive(old) else beatFresh(old)
-                if (live) {
+                val ps = pidState(old)
+                if (ps == 1 || (ps == -1 && beatFresh(old))) {
                     session = old
-                    state.value = Info(St.ACTIVE, ACTIVE_DETAIL, old.pid, old.source)
+                    val livePid = old.pid.takeIf { it > 0 } ?: readPid(File(old.comm, "pid"))
+                    state.value = Info(St.ACTIVE, ACTIVE_DETAIL, livePid, old.source)
                     Root.syncTemp(true)
                     return@withLock "temp root is already on"
+                }
+                if (ps == -1) {
+                    // Cannot check or kill the old agent right now. Keep its session so it is never orphaned.
+                    session = old
+                    val why = "temp root cannot be checked right now: link wireless debugging or allow root, then try again"
+                    state.value = Info(St.FAILED, why)
+                    Root.syncTemp(false)
+                    return@withLock why
                 }
                 Log.d("temp root: the old agent was gone, cleaning up")
                 forceClean(old.dir, old.comm, old.pid, old.viaAdb, old.adbUid0)
@@ -363,9 +404,9 @@ object TempRoot {
             Log.d("temp root: using $source")
             val viaAdb = usingAdb
             val uid0 = adbUid0
-            // Remove session folders from older runs, including runs before a restart.
+            // Remove session folders and leftover agents from older runs, including runs before a restart.
             runCatching {
-                runBootstrap("rm -rf $ROOT_DIR/.ge-tr-* 2>/dev/null; echo cleaned", 8_000, viaAdb, uid0)
+                runBootstrap(staleCleanupCmd(), 8_000, viaAdb, uid0)
             }
             val id = UUID.randomUUID().toString().take(8)
             val dir = "$ROOT_DIR/.ge-tr-$id"
@@ -385,8 +426,8 @@ object TempRoot {
                 return@withLock why
             }
             val cmd =
-                "mkdir -p ${sq(dir)} && cp ${sq(agentLocal.absolutePath)} ${sq("$dir/agent.sh")} && " +
-                    "chmod 700 ${sq("$dir/agent.sh")} && " +
+                "rm -rf ${sq(dir)} 2>/dev/null; mkdir -p ${sq(dir)} && chmod 700 ${sq(dir)} && " +
+                    "cp ${sq(agentLocal.absolutePath)} ${sq("$dir/agent.sh")} && chmod 700 ${sq("$dir/agent.sh")} && " +
                     "(setsid sh ${sq("$dir/agent.sh")} ${sq(commPath)} ${sq(dir)} >/dev/null 2>&1 </dev/null &) && " +
                     "echo started"
             usingAdb = viaAdb
@@ -462,12 +503,12 @@ object TempRoot {
             runCatching { File(s.comm, "stop").writeText("1") }
             var gone = waitReadyGone(s, 2500)
             if (!gone && bootstrapAvailable()) {
-                // The agent may be inside a command. Kill its whole process group.
-                runBootstrap(
-                    "kill -9 -${s.pid} 2>/dev/null; kill -9 ${s.pid} 2>/dev/null; echo killed",
-                    15_000, s.viaAdb, s.adbUid0
-                )
-                gone = waitReadyGone(s, 1200) || !pidAlive(s)
+                // The agent may be inside a command. Kill its whole process group,
+                // but only when the pid still belongs to this session.
+                val p = s.pid.takeIf { it > 0 } ?: readPid(File(s.comm, "pid"))
+                val kill = killAgentCmd(p, s.dir)
+                if (kill.isNotEmpty()) runBootstrap("$kill echo killed", 15_000, s.viaAdb, s.adbUid0)
+                gone = waitReadyGone(s, 1200) || pidState(s) == 0
             }
             if (!gone) {
                 Log.d("temp root stop: the agent is still busy with a command")
@@ -521,7 +562,7 @@ object TempRoot {
                 // Remove old session folders once a root shell is already ready.
                 if (Root.suReady()) {
                     runCatching {
-                        Root.suExec("rm -rf $ROOT_DIR/.ge-tr-* 2>/dev/null; echo cleaned", 8_000)
+                        Root.suExec(staleCleanupCmd(), 8_000)
                     }
                 }
                 return@withLock state.value.detail
@@ -529,13 +570,20 @@ object TempRoot {
             if (state.value.st == St.STARTING || state.value.st == St.STOPPING) {
                 return@withLock state.value.detail
             }
-            val alive = if (bootstrapAvailable()) pidAlive(s) else beatFresh(s)
-            if (alive) {
+            val ps = pidState(s)
+            if (ps == 1 || (ps == -1 && beatFresh(s))) {
                 val pid = s.pid.takeIf { it > 0 } ?: readPid(File(s.comm, "pid"))
                 state.value = Info(St.ACTIVE, ACTIVE_DETAIL, pid, s.source)
                 Root.syncTemp(true)
                 Log.d("temp root active: pid $pid via ${s.source}")
                 return@withLock "temp root is active"
+            }
+            if (ps == -1) {
+                // The agent may still be alive. Keep the saved session so it is not orphaned;
+                // a later check with a working shell will confirm and clean it.
+                state.value = Info(St.STOPPED, "temp root is not confirmed: link wireless debugging or allow root, then check again")
+                Root.syncTemp(false)
+                return@withLock state.value.detail
             }
             Log.d("temp root: old agent gone, cleaning its files")
             state.value = Info(St.STOPPING, "clearing an old temp root session", s.pid, s.source)
