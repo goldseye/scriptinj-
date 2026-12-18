@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -40,6 +41,15 @@ object RootTool {
         "5.10.252-g5f77d6a0d7d3", "5.10.252-g6deb404545b9", "5.10.252-g3da587732ff5"
     )
     private const val EXPECTED_SHA = "766d17edfe67562361c8a0ac6a4d25ad6f68634b3dc03ee19fa17b8242ef49c9"
+    private const val SAFE_PREFS = "ge_root_safety"
+    internal const val MIN_BATTERY = 25
+    internal const val STOP_BATTERY = 10
+    internal const val MAX_TEMP_C = 42
+    internal const val STOP_TEMP_C = 46
+    private const val MIN_TEMP_TENTHS = 50
+    private const val MAX_TEMP_TENTHS_READ = 800
+    private const val MAX_TEMP_TENTHS = MAX_TEMP_C * 10
+    private const val STOP_TEMP_TENTHS = STOP_TEMP_C * 10
     private const val ASSET = "root/uar466"
     private const val BIN = "/data/local/tmp/uar/uar466_panther"
     private const val LOG = "/data/local/tmp/ge_root.log"
@@ -49,7 +59,7 @@ object RootTool {
     private const val PATH = "/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:" +
         "/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin"
 
-    enum class St { IDLE, UNSUPPORTED, READY, WORKING, SUCCESS, FAILED }
+    enum class St { IDLE, UNSUPPORTED, WAIT, READY, WORKING, SUCCESS, FAILED }
 
     data class Check(
         val linked: Boolean = false,
@@ -70,6 +80,12 @@ object RootTool {
         val buildOk: Boolean = false,
         val kernelOk: Boolean = false,
         val kernelKnown: Boolean = false,
+        val vendor: String = "",
+        val vendorOk: Boolean = false,
+        val batteryLevel: Int = -1,
+        val batteryTempC: Double = -1.0,
+        val batteryOk: Boolean = true,
+        val thermalOk: Boolean = true,
         val bootUsed: Boolean = false,
         val ok: Boolean = false,
         val why: String = ""
@@ -102,6 +118,15 @@ object RootTool {
         return d.digest().joinToString("") { "%02x".format(it) }
     }
 
+    private fun knownKernel(k: String): Boolean =
+        KNOWN_KERNELS.any { k == it || k.startsWith("$it-") }
+
+    private fun fmtTemp(c: Double): String = String.format(Locale.US, "%.1f", c)
+
+    private const val BATTERY_PROBE =
+        "echo \"BL=\$(dumpsys battery 2>/dev/null | grep -m1 'level:' | tr -dc '0-9')\"; " +
+            "echo \"BT=\$(dumpsys battery 2>/dev/null | grep -m1 'temperature:' | tr -dc '0-9')\"; "
+
     private fun parse(raw: String): Map<String, String> {
         val m = HashMap<String, String>()
         for (line in raw.lineSequence()) {
@@ -118,12 +143,14 @@ object RootTool {
     private suspend fun exec(cmd: String, timeoutMs: Long = 30_000): String =
         runCatching { Wireless.execResult(cmd, timeoutMs) }.getOrNull()?.out ?: ""
 
-    private suspend fun readCheck(): Check {
+    private suspend fun readCheck(ctx: Context): Check {
         if (!Wireless.live()) {
             return Check(linked = false, why = "wireless debugging is not linked. pair it in settings first.")
         }
         val cmd = "echo \"D=\$(getprop ro.product.device 2>/dev/null)\"; " +
             "echo \"M=\$(getprop ro.product.model 2>/dev/null)\"; " +
+            "echo \"V=\$(getprop ro.product.manufacturer 2>/dev/null)\"; " +
+            BATTERY_PROBE +
             "echo \"B=\$(getprop ro.build.version.incremental 2>/dev/null)\"; " +
             "echo \"K=\$(uname -r 2>/dev/null)\"; " +
             "echo \"A=\$(getprop ro.build.version.release 2>/dev/null)\"; " +
@@ -145,13 +172,19 @@ object RootTool {
         val dev = m["D"].orEmpty()
         val build = m["B"].orEmpty()
         val kernel = m["K"].orEmpty()
+        val vendor = m["V"].orEmpty()
         val bootDone = m["C"] == "1"
         val bootId = m["I"].orEmpty()
         val marker = m["R"].orEmpty()
+        val localMarker = ctx.getSharedPreferences(SAFE_PREFS, Context.MODE_PRIVATE)
+            .getString("boot", null).orEmpty()
         val s1 = m["S1"].orEmpty()
         val s2 = m["S2"].orEmpty()
         val shell = m["U"].orEmpty()
         val rooted = s1 == "0" || s2 == "0" || shell == "0"
+        val vendorOk = vendor.lowercase(Locale.US).let {
+            it.contains("oculus") || it.contains("meta") || it.contains("facebook")
+        }
         val supported = dev == "panther" || dev == "eureka"
         val want = when (dev) {
             "panther" -> BUILD_PANTHER
@@ -159,9 +192,16 @@ object RootTool {
             else -> ""
         }
         val buildOk = supported && build == want
-        val kernelOk = kernel.startsWith(KERNEL_PREFIX)
-        val kernelKnown = kernel in KNOWN_KERNELS
-        val bootUsed = bootId.isNotEmpty() && bootId == marker
+        val kernelTreeOk = kernel.startsWith(KERNEL_PREFIX)
+        val kernelKnown = knownKernel(kernel)
+        val kernelOk = kernelTreeOk && kernelKnown
+        val batteryLevel = m["BL"]?.toIntOrNull()?.takeIf { it in 1..100 } ?: -1
+        val tempTenths = m["BT"]?.toIntOrNull()?.takeIf { it in MIN_TEMP_TENTHS..MAX_TEMP_TENTHS_READ } ?: -1
+        val batteryTempC = if (tempTenths > 0) tempTenths / 10.0 else -1.0
+        val powerKnown = batteryLevel >= 0 && tempTenths > 0
+        val batteryOk = batteryLevel >= 0 && batteryLevel >= MIN_BATTERY
+        val thermalOk = tempTenths > 0 && tempTenths < MAX_TEMP_TENTHS
+        val bootUsed = bootId.isNotEmpty() && (bootId == marker || bootId == localMarker)
         val bootIdOk = bootId.matches(Regex("[0-9A-Za-z-]{8,64}"))
         val label = when (dev) {
             "panther" -> "Quest 3S (panther)"
@@ -170,34 +210,56 @@ object RootTool {
         }
         val why = when {
             rooted -> "already rooted this boot"
+            !vendorOk -> "this is not a Meta Quest headset (maker: ${vendor.ifBlank { "unknown" }}), so it is refused"
             !supported -> "this device is not a Quest 3 or Quest 3S ($label)"
             !buildOk -> "this build is not supported. $label needs build ${want.ifEmpty { "?" }}; this one is ${build.ifBlank { "unknown" }}"
-            !kernelOk -> "kernel ${kernel.ifBlank { "unknown" }} is not the 5.10.252 tree"
+            !kernelTreeOk -> "kernel ${kernel.ifBlank { "unknown" }} is not the 5.10.252 tree, so it is refused"
+            !kernelKnown -> "kernel ${kernel.ifBlank { "unknown" }} is not a known Quest 3 or Quest 3S kernel, so it is refused"
             !bootDone -> "Android is still booting. wait a moment, then check again"
             !bootIdOk -> "could not read the boot id. restart the headset, then try again"
             bootUsed -> "this boot already used its one exploit attempt. restart the headset, then try again"
+            !powerKnown -> "could not read the battery and heat from the headset, so it is refused"
+            !batteryOk -> "battery is at $batteryLevel%. charge the headset to at least $MIN_BATTERY% first"
+            !thermalOk -> "the headset is at ${fmtTemp(batteryTempC)}°C. let it cool below $MAX_TEMP_C°C first"
             else -> "ready to root this boot"
         }
-        val ok = rooted || (supported && buildOk && kernelOk && bootDone && bootIdOk && !bootUsed)
+        val ok = rooted || (vendorOk && supported && buildOk && kernelOk && bootDone && bootIdOk && !bootUsed && batteryOk && thermalOk)
         return Check(
             linked = true, device = dev, model = m["M"].orEmpty(), build = build, kernel = kernel,
             android = m["A"].orEmpty(), deviceLabel = label, wanted = want, bootDone = bootDone,
             bootId = bootId, marker = marker, shellUid = shell, suUid = s1.ifEmpty { s2 },
             rooted = rooted, supported = supported, buildOk = buildOk, kernelOk = kernelOk,
-            kernelKnown = kernelKnown, bootUsed = bootUsed, ok = ok, why = why
+            kernelKnown = kernelKnown, vendor = vendor, vendorOk = vendorOk,
+            batteryLevel = batteryLevel, batteryTempC = batteryTempC, batteryOk = batteryOk, thermalOk = thermalOk,
+            bootUsed = bootUsed, ok = ok, why = why
         )
     }
 
-    /** Reads the headset model, build, kernel and root state, and says whether root can run. */
-    suspend fun inspect(): Check = withContext(Dispatchers.IO) {
-        val c = readCheck()
+    private fun hardUnsupported(c: Check): Boolean =
+        c.linked && !c.rooted && (!c.vendorOk || !c.supported || !c.buildOk || !c.kernelOk)
+
+    private fun blockSt(c: Check): St = when {
+        !c.linked -> St.IDLE
+        hardUnsupported(c) -> St.UNSUPPORTED
+        else -> St.WAIT
+    }
+
+    /** Reads the headset model, build, kernel, power and root state, and says whether root can run. */
+    suspend fun inspect(ctx: Context): Check = withContext(Dispatchers.IO) {
+        val c = readCheck(ctx)
         if (!running.get()) {
             val st = when {
                 c.ok -> St.READY
                 !c.linked -> St.IDLE
-                else -> St.UNSUPPORTED
+                hardUnsupported(c) -> St.UNSUPPORTED
+                else -> St.WAIT
             }
-            state.value = Info(st, if (c.ok) "checked" else "not ready", c.why.ifBlank { "checked" }, check = c)
+            val phase = when (st) {
+                St.READY -> "checked"
+                St.UNSUPPORTED -> "not supported"
+                else -> "not ready"
+            }
+            state.value = Info(st, phase, c.why.ifBlank { "checked" }, check = c)
         }
         c
     }
@@ -205,6 +267,7 @@ object RootTool {
     private val WATCH = "L=$LOG; " +
         "U=''; if [ -x /system/bin/su ]; then U=\$(/system/bin/su -c 'id -u' 2>/dev/null); fi; " +
         "echo \"UID=\$U\"; " +
+        BATTERY_PROBE +
         "if grep -q 'RESULT caps=all' \"\$L\" 2>/dev/null && grep -q 'traditional /system/bin/su rc=0' \"\$L\" 2>/dev/null && " +
         "grep -q 'UI-safe /system/bin/sh untouched' \"\$L\" 2>/dev/null && grep -q 'SU_READY' \"\$L\" 2>/dev/null; then echo 'STATE=success'; " +
         "elif grep -qE 'exploit attempts exhausted|caps phase failed|SELinux enforcing write exhausted|cred leak / KASLR slide failed|SU_NOT_READY' \"\$L\" 2>/dev/null; then echo 'STATE=failed'; " +
@@ -259,7 +322,11 @@ object RootTool {
 
     private suspend fun fail(msg: String, st: St = St.FAILED, start: Long = 0L, tail: List<String> = emptyList(), check: Check? = null) {
         state.value = Info(
-            st, if (st == St.UNSUPPORTED) "not supported" else "failed", msg,
+            st, when (st) {
+                St.UNSUPPORTED -> "not supported"
+                St.WAIT -> "not ready"
+                else -> "failed"
+            }, msg,
             if (start > 0L) (System.currentTimeMillis() - start) / 1000 else 0L, tail, check ?: state.value.check
         )
     }
@@ -285,14 +352,14 @@ object RootTool {
                 return
             }
             state.value = Info(St.WORKING, "checking the headset", "reading model, build and kernel", 0, emptyList(), state.value.check)
-            val c0 = readCheck()
-            state.value = Info(St.WORKING, "checking the headset", "reading model, build and kernel", 0, emptyList(), c0)
+            val c0 = readCheck(ctx)
+            state.value = Info(St.WORKING, "checking the headset", "reading model, build, kernel and power", 0, emptyList(), c0)
             if (c0.rooted) {
                 useExistingRoot(ctx, c0)
                 return
             }
             if (!c0.ok) {
-                fail(c0.why, if (c0.linked) St.UNSUPPORTED else St.IDLE, check = c0)
+                fail(c0.why, blockSt(c0), check = c0)
                 return
             }
 
@@ -322,7 +389,7 @@ object RootTool {
                 return
             }
             pushed = true
-            val prep = exec("mkdir -p /data/local/tmp/uar; chmod 755 $BIN; sha256sum $BIN 2>/dev/null")
+            val prep = exec("mkdir -p /data/local/tmp/uar; chmod 700 /data/local/tmp/uar 2>/dev/null; chmod 755 $BIN; sha256sum $BIN 2>/dev/null")
             if (!prep.contains(EXPECTED_SHA)) {
                 fail("the root payload on the headset failed its hash check", check = c0)
                 return
@@ -338,13 +405,13 @@ object RootTool {
             }
 
             // Check again right before the one allowed run, in case anything changed.
-            val c1 = readCheck()
+            val c1 = readCheck(ctx)
             if (c1.rooted) {
                 useExistingRoot(ctx, c1)
                 return
             }
             if (!c1.ok) {
-                fail(c1.why, if (c1.linked) St.UNSUPPORTED else St.IDLE, check = c1)
+                fail(c1.why, blockSt(c1), check = c1)
                 return
             }
             if (!c1.bootId.matches(Regex("[0-9A-Za-z-]{8,64}"))) {
@@ -358,20 +425,34 @@ object RootTool {
             }
             // From here on the one try is spent, whatever the outcome.
             val markedCheck = c1.copy(bootUsed = true)
+            // A second copy in app-private storage keeps the one-try rule
+            // even if the shell marker is removed before the next check.
+            val localSaved = ctx.getSharedPreferences(SAFE_PREFS, Context.MODE_PRIVATE)
+                .edit().putString("boot", c1.bootId).commit()
+            if (!localSaved) {
+                fail("could not save the one-try marker. nothing was started. restart the headset, then try again.", check = markedCheck)
+                return
+            }
 
             state.value = Info(St.WORKING, "starting the exploit (one try this boot)", "", 0, emptyList(), markedCheck)
+            // Final gate in the same command that starts the payload: the file
+            // hash and the one-try marker must still be right at this moment.
             val launch = exec(
                 "export PATH=$PATH; rm -f $LOG $PIDF 2>/dev/null; " +
+                    "sha256sum $BIN 2>/dev/null | grep -q '^$EXPECTED_SHA' || { echo BADHASH; exit 1; }; " +
+                    "[ \"\$(cat $MARK 2>/dev/null)\" = \"${c1.bootId}\" ] || { echo NOMARK; exit 1; }; " +
                     "nohup setsid /system/bin/sh -c 'echo \$\$ > $PIDF; exec $BIN' </dev/null >$LOG 2>&1 & " +
                     "sleep 1; P=\$(cat $PIDF 2>/dev/null); " +
                     "if [ -n \"\$P\" ] && [ -d /proc/\$P ]; then echo LAUNCHED; else echo NOSTART; fi"
             )
             if (!launch.contains("LAUNCHED")) {
                 val lt = exec("tail -n 2 $LOG 2>/dev/null", 8_000).lines().map { it.trim() }.filter { it.isNotEmpty() }.takeLast(2)
-                fail(
-                    "could not start the exploit process. check that wireless debugging is still linked, restart the headset, then try again.",
-                    start = start, tail = lt, check = markedCheck
-                )
+                val msg = when {
+                    launch.contains("BADHASH") -> "the payload failed its final hash check before launch, so nothing was started"
+                    launch.contains("NOMARK") -> "the one-try marker could not be checked before launch, so nothing was started"
+                    else -> "could not start the exploit process. check that wireless debugging is still linked"
+                }
+                fail("$msg. restart the headset, then try again.", start = start, tail = lt, check = markedCheck)
                 return
             }
 
@@ -379,6 +460,7 @@ object RootTool {
             var lastTail = emptyList<String>()
             var success = false
             var failReason = ""
+            var safetyStop = ""
             while (System.currentTimeMillis() < deadline) {
                 delay(3500)
                 var elapsed = (System.currentTimeMillis() - start) / 1000
@@ -402,7 +484,11 @@ object RootTool {
                 val lines = r.out.lines().map { it.trim() }.filter { it.isNotEmpty() }
                 val st = lines.firstOrNull { it.startsWith("STATE=") }?.substringAfter('=') ?: "running"
                 val uid = lines.firstOrNull { it.startsWith("UID=") }?.substringAfter('=').orEmpty()
-                val tail = lines.filter { !it.startsWith("UID=") && !it.startsWith("STATE=") }.takeLast(3)
+                val nowT = lines.firstOrNull { it.startsWith("BT=") }?.substringAfter('=')?.toIntOrNull() ?: -1
+                val nowL = lines.firstOrNull { it.startsWith("BL=") }?.substringAfter('=')?.toIntOrNull() ?: -1
+                val tail = lines.filter {
+                    !it.startsWith("UID=") && !it.startsWith("STATE=") && !it.startsWith("BT=") && !it.startsWith("BL=")
+                }.takeLast(3)
                 if (tail.isNotEmpty()) lastTail = tail
                 if (st == "success" || uid == "0") {
                     success = true
@@ -418,13 +504,23 @@ object RootTool {
                     val l2 = r2?.out?.lines()?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
                     val st2 = l2.firstOrNull { it.startsWith("STATE=") }?.substringAfter('=') ?: ""
                     val uid2 = l2.firstOrNull { it.startsWith("UID=") }?.substringAfter('=').orEmpty()
-                    val t2 = l2.filter { !it.startsWith("UID=") && !it.startsWith("STATE=") }.takeLast(3)
+                    val t2 = l2.filter {
+                        !it.startsWith("UID=") && !it.startsWith("STATE=") && !it.startsWith("BT=") && !it.startsWith("BL=")
+                    }.takeLast(3)
                     if (st2 == "success" || uid2 == "0") {
                         success = true
                         break
                     }
                     if (t2.isNotEmpty()) lastTail = t2
                     failReason = "the exploit exited before root"
+                    break
+                }
+                if (nowT in MIN_TEMP_TENTHS..MAX_TEMP_TENTHS_READ && nowT >= STOP_TEMP_TENTHS) {
+                    safetyStop = "stopped for safety: the headset got hot (${fmtTemp(nowT / 10.0)}°C)"
+                    break
+                }
+                if (nowL in 1..100 && nowL <= STOP_BATTERY) {
+                    safetyStop = "stopped for safety: the battery got low ($nowL%)"
                     break
                 }
                 val mins = elapsed / 60
@@ -459,18 +555,22 @@ object RootTool {
                         St.SUCCESS, "root ready",
                         "root is live until this headset restarts, and temp root is on. live attach and every root feature " +
                             "work now. $trMsg",
-                        spent, lastTail, readCheck()
+                        spent, lastTail, readCheck(ctx)
                     )
                 } else {
                     state.value = Info(
                         St.FAILED, "rooted, temp root off",
                         "the headset is rooted until restart, but temp root did not start: $trMsg. " +
                             "open settings and tap start temp root, or check root again.",
-                        spent, lastTail, readCheck()
+                        spent, lastTail, readCheck(ctx)
                     )
                 }
             } else {
-                val why = if (failReason.isNotEmpty()) failReason else "the exploit did not finish in ${WINDOW_MS / 60_000} minutes"
+                val why = when {
+                    failReason.isNotEmpty() -> failReason
+                    safetyStop.isNotEmpty() -> safetyStop
+                    else -> "the exploit did not finish in ${WINDOW_MS / 60_000} minutes"
+                }
                 state.value = Info(
                     St.FAILED, "not rooted",
                     "$why. restart the headset, then try again. one try per boot.",

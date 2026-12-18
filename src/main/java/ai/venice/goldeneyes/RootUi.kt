@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.Locale
 
 /**
  * Root page for Quest 3 and 3S. It explains the limits, checks the headset,
@@ -88,7 +89,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
             // A rooted adb shell (ReLapse or an earlier run) becomes temp root
             // automatically, so the status card is right on the first open.
             runCatching { Root.check(ctx) }
-            check = runCatching { RootTool.inspect() }.getOrNull() ?: check
+            check = runCatching { RootTool.inspect(ctx) }.getOrNull() ?: check
         }
     }
     LaunchedEffect(info.check) { info.check?.let { check = it } }
@@ -111,6 +112,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
             if (c != null && c.linked) {
                 append("\n").append("device=").append(c.device).append(" build=").append(c.build)
                 append(" kernel=").append(c.kernel).append(" boot=").append(c.bootId)
+                append(" battery=").append(c.batteryLevel).append("% tempC=").append(c.batteryTempC)
                 append(" rooted=").append(c.rooted).append(" ok=").append(c.ok).append(" why=").append(c.why)
             }
             append("\nversion=").append(Build.VERSION.RELEASE).append(" sdk=").append(Build.VERSION.SDK_INT)
@@ -195,7 +197,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                         Text("check my headset", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            "reads the model, build number and kernel over wireless debugging. this decides if the exploit will run.",
+                            "reads the model, build, kernel, battery and heat over wireless debugging. this decides if the exploit will run.",
                             color = pal.muted,
                             fontSize = 10.sp
                         )
@@ -207,7 +209,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                             scope.launch {
                                 try {
                                     runCatching { Root.check(ctx) }
-                                    check = RootTool.inspect()
+                                    check = RootTool.inspect(ctx)
                                     if (check?.linked != true) sayRoot(check?.why ?: "not linked", true)
                                 } finally {
                                     busy = false
@@ -221,14 +223,27 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                     if (!c.linked) {
                         Note(c.why.ifBlank { "wireless debugging is not linked." }, bad = true)
                     } else {
-                        CheckLine("device", c.deviceLabel + (if (c.model.isNotBlank()) "  ·  " + c.model else ""), c.supported || c.rooted)
+                        val bothPower = c.batteryLevel >= 0 && c.batteryTempC >= 0.0
+                        val powerParts = ArrayList<String>()
+                        if (c.batteryLevel >= 0) powerParts += "${c.batteryLevel}%"
+                        if (c.batteryTempC >= 0.0) powerParts += String.format(Locale.US, "%.1f°C", c.batteryTempC)
+                        val powerText = when {
+                            !bothPower -> (if (powerParts.isEmpty()) "battery and heat" else powerParts.joinToString("  ·  ") + "  ·  part unknown") +
+                                "  ·  could not be read, refused"
+                            !c.batteryOk && !c.thermalOk -> powerParts.joinToString("  ·  ") + "  ·  charge to ${RootTool.MIN_BATTERY}% and cool below ${RootTool.MAX_TEMP_C}°C"
+                            !c.batteryOk -> powerParts.joinToString("  ·  ") + "  ·  charge to at least ${RootTool.MIN_BATTERY}%"
+                            !c.thermalOk -> powerParts.joinToString("  ·  ") + "  ·  let it cool below ${RootTool.MAX_TEMP_C}°C"
+                            else -> powerParts.joinToString("  ·  ") + "  ·  ok"
+                        }
+                        CheckLine("device", c.deviceLabel + (if (c.model.isNotBlank()) "  ·  " + c.model else ""), (c.supported && c.vendorOk) || c.rooted)
                         CheckLine("build", c.build.ifBlank { "unknown" } + (if (c.wanted.isNotBlank() && !c.buildOk && !c.rooted) "  need " + c.wanted else ""), c.buildOk || c.rooted)
                         CheckLine("kernel", c.kernel.ifBlank { "unknown" } + when {
-                            c.rooted || !c.kernelOk -> ""
-                            c.kernelKnown -> "  ·  known kernel"
-                            else -> "  ·  same tree, dynamic slide only"
+                            c.rooted || c.kernelOk -> if (c.kernelKnown) "  ·  known kernel" else ""
+                            c.kernel.startsWith("5.10.252") -> "  ·  not a known kernel"
+                            else -> "  ·  need 5.10.252"
                         }, c.kernelOk || c.rooted)
                         CheckLine("android", "boot " + (if (c.bootDone) "finished" else "still going") + (if (c.android.isNotBlank()) "  ·  " + c.android else ""), c.bootDone || c.rooted)
+                        CheckLine("power", powerText, bothPower && c.batteryOk && c.thermalOk)
                         CheckLine("this boot", if (c.bootUsed && !c.rooted) "attempt already used  ·  restart the headset" else if (c.rooted) "already rooted" else "attempt free", !c.bootUsed || c.rooted)
                         Spacer(Modifier.height(6.dp))
                         Note(c.why.ifBlank { if (c.ok) "ready" else "not ready" }, bad = !c.ok)
@@ -267,8 +282,8 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                             Note(info.detail, bad = false)
                             Spacer(Modifier.height(8.dp))
                         }
-                        RootTool.St.FAILED, RootTool.St.UNSUPPORTED -> {
-                            Note(info.detail.ifBlank { info.phase }, bad = info.st == RootTool.St.FAILED)
+                        RootTool.St.FAILED, RootTool.St.UNSUPPORTED, RootTool.St.WAIT -> {
+                            Note(info.detail.ifBlank { info.phase }, bad = info.st == RootTool.St.FAILED || info.st == RootTool.St.WAIT)
                             if (info.tail.isNotEmpty()) {
                                 Spacer(Modifier.height(4.dp))
                                 Text(info.tail.joinToString("\n"), color = pal.muted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
@@ -305,7 +320,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                                         armed = true
                                         sayRoot("this spends the one exploit try for this boot. nothing is flashed. tap again to start.", false)
                                         if (check?.ok != true) {
-                                            scope.launch { check = RootTool.inspect() }
+                                            scope.launch { check = RootTool.inspect(ctx) }
                                         }
                                         return@Pill
                                     }
@@ -436,10 +451,10 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                     "Only two exact builds are allowed:\n" +
                         "• Quest 3 (eureka): build 53145330037100520\n" +
                         "• Quest 3S (panther): build 4183210024500610\n" +
-                        "• kernel must start with 5.10.252\n" +
-                        "• known kernels: 5.10.252-g5f77d6a0d7d3, 5.10.252-g6deb404545b9, 5.10.252-g3da587732ff5. " +
-                        "another 5.10.252 kernel is tried as a dynamic slide only and may fail\n\n" +
-                        "Any other build or kernel is refused on purpose, so a wrong kernel is never touched. " +
+                        "• the maker must be Meta Quest\n" +
+                        "• the kernel must be one of the known 5.10.252 kernels: 5.10.252-g5f77d6a0d7d3, 5.10.252-g6deb404545b9, 5.10.252-g3da587732ff5\n" +
+                        "• the battery must be at least ${RootTool.MIN_BATTERY}%, and the headset below ${RootTool.MAX_TEMP_C}°C\n\n" +
+                        "Any other maker, build or kernel is refused on purpose, so a wrong kernel is never touched. " +
                         "Turning off auto update helps only if the headset is already on one of those two builds. " +
                         "If it is on an older build, this tool will not run on it.\n\n" +
                         "Tap check my headset above to see your build. You can also check on a PC with: " +
@@ -458,18 +473,21 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                 Text(
                     "1. Keep auto update OFF (use the Quest OS auto update card above). Do not install Horizon OS updates: a newer build patches this exploit. " +
                         "Do not update apps or accept system updates while you use this.\n" +
-                        "2. Charge the headset and keep it awake on your head or on a flat surface near Wi-Fi.\n" +
+                        "2. Charge the headset to at least ${RootTool.MIN_BATTERY}% and keep it below ${RootTool.MAX_TEMP_C}°C. Keep it awake on your head or on a flat surface near Wi-Fi.\n" +
                         "3. Turn on developer mode and wireless debugging. In this app's settings, tap pair with code, " +
                         "keep the headset pair dialog open, type the six digit code and pair port, then connect (type the debug port or leave it blank).\n" +
-                        "4. Come back here and tap check my headset. It must say ready to root this boot.\n" +
+                        "4. Come back here and tap check my headset. It must say ready to root this boot: the build, kernel, battery and heat must all pass.\n" +
                         "5. Tap root this boot, then tap again to confirm. The kernel race usually takes 1 to 3 minutes " +
-                        "(worst case about 15 to 20). The screen may freeze and adb may disconnect for a moment: wait.\n" +
-                        "6. One try per boot. If it fails, the boot is spent: restart the headset, re-check, and try again.\n" +
+                        "(worst case about 15 to 20). The screen may freeze and adb may disconnect for a moment: wait. " +
+                        "Every check runs again right before launch, and the payload hash is checked again in the same command that starts it. " +
+                        "The race stops by itself if the battery drops to ${RootTool.STOP_BATTERY}% or the headset reaches ${RootTool.STOP_TEMP_C}°C.\n" +
+                        "6. One try per boot, saved in two places. If it fails, the boot is spent: restart the headset, re-check, and try again.\n" +
                         "7. When it says root ready, temp root starts by itself. Live attach and root features work until the headset restarts. " +
                         "After a restart, run root this boot again.\n" +
                         "8. Never press Install or Flash in any Magisk app and never add Magisk modules. " +
-                        "This tool does not write boot or system partitions, so it cannot soft-brick the bootloader by itself. " +
-                        "Root is temporary and lives only in memory until restart.",
+                        "This tool does not flash anything and does not write boot or system partitions. " +
+                        "Root is temporary and lives only in memory until restart. No tool can promise zero risk: " +
+                        "a kernel race can still crash the headset, but a crash only needs a restart.",
                     color = pal.muted,
                     fontSize = 10.sp
                 )

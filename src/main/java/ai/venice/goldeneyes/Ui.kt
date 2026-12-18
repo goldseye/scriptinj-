@@ -757,6 +757,7 @@ fun App(ctx: Context) {
 
                                     Pg.ADB -> AdbMenuPage(
                                         onBack = { scr = Pg.HOME },
+                                        onSay = ::say,
                                         onPatch = {
                                             mode = 1
                                             pickScripts = listOf("goldeneyes.js")
@@ -1058,12 +1059,23 @@ fun Pill(
     modifier: Modifier = Modifier,
     maxLines: Int = 1,
     sound: SoundKind = SoundKind.TOGGLE,
+    danger: Boolean = false,
     onClick: () -> Unit
 ) {
     val pal = LocalPal.current
-    val bg by animateColorAsState(if (on) pal.gold else pal.panel, tween(180), label = "pillbg")
-    val edge by animateColorAsState(if (on) pal.gold else pal.line, tween(180), label = "pillline")
-    val ink by animateColorAsState(if (on) pal.bg else pal.ink, tween(180), label = "pillink")
+    val hot = if (danger) pal.bad else pal.gold
+    val bg by animateColorAsState(if (on) hot else pal.panel, tween(180), label = "pillbg")
+    val edge by animateColorAsState(if (on) hot else if (danger) pal.bad else pal.line, tween(180), label = "pillline")
+    val ink by animateColorAsState(
+        when {
+            danger && on -> Color.White
+            danger -> pal.bad
+            on -> pal.bg
+            else -> pal.ink
+        },
+        tween(180),
+        label = "pillink"
+    )
     Box(
         modifier
             .tap(sound, onClick)
@@ -1902,64 +1914,47 @@ private fun Scripts(
                 }
             }
         } else {
-            Head((opened ?: "") + if (text != saved) " *" else "", { closeEditor() }) {
-                Row {
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(pal.panel)
-                            .border(1.dp, pal.line, RoundedCornerShape(9.dp))
-                            .padding(horizontal = 9.dp, vertical = 6.dp)
-                            .tap(SoundKind.SLIDER) { onPaste { text = it } }
-                    ) { Text("paste", color = pal.muted, fontSize = 11.sp) }
-                    Spacer(Modifier.width(7.dp))
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(pal.gold)
-                            .padding(horizontal = 9.dp, vertical = 6.dp)
-                            .tap(SoundKind.OK) {
-                                val name = opened
-                                if (name != null && writeCurrent()) onSay("saved $name", true)
-                            }
-                    ) { Text("save", color = pal.bg, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-                    Spacer(Modifier.width(7.dp))
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (deleteArmed) pal.bad else pal.panel)
-                                    .border(1.dp, pal.bad, RoundedCornerShape(9.dp))
-                                    .padding(horizontal = 9.dp, vertical = 6.dp)
-                                    .tap(SoundKind.BAD) {
-                                        val name = opened
-                                        if (name != null) {
-                                            if (name == defaultName) {
-                                                onSay("$name is the default, pick another first", false)
-                                            } else if (!deleteArmed) {
-                                                deleteArmed = true
-                                            } else if (File(presetDir(ctx), name).delete()) {
-                                                // Remember the delete so seedPresets does not put a shipped script back.
-                                                if (shippedNames(ctx).contains(name)) {
-                                                    ctx.getSharedPreferences("ge_presets", Context.MODE_PRIVATE)
-                                                        .edit().putString(name, "user").apply()
-                                                }
-                                                onSay("deleted $name", true)
-                                                deleteArmed = false
-                                                opened = null
-                                                refresh()
-                                            } else {
-                                                onSay("could not delete $name", false)
-                                                deleteArmed = false
-                                            }
-                                        }
-                                    }
-                            ) {
-                                Text(
-                                    if (deleteArmed) "confirm" else "delete",
-                                    color = if (deleteArmed) Color.White else pal.bad,
-                                    fontSize = 11.sp
-                                )
-                            }
+            val dirtyEdit = text != saved
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .tap(SoundKind.CLOSE) { closeEditor() }
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(pal.panel)
+                        .border(1.dp, pal.line, RoundedCornerShape(9.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) { Text("‹ back", color = pal.muted, fontSize = 11.sp) }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        opened ?: "",
+                        color = pal.ink,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    val editLines = text.count { it == '\n' } + 1
+                    val mark by animateColorAsState(if (dirtyEdit) pal.gold else pal.good, tween(200), label = "saved")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "$editLines lines, ${text.length} chars  ·  ",
+                            color = pal.muted,
+                            fontSize = 10.sp
+                        )
+                        Text(
+                            if (dirtyEdit) "unsaved changes" else "saved",
+                            color = mark,
+                            fontSize = 10.sp,
+                            fontWeight = if (dirtyEdit) FontWeight.Bold else FontWeight.Normal
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Pill(if (dirtyEdit) "save" else "saved", dirtyEdit) {
+                    val name = opened
+                    if (name != null && writeCurrent()) onSay("saved $name", true)
                 }
             }
             if (renaming) {
@@ -1968,11 +1963,11 @@ private fun Scripts(
                     OutlinedTextField(
                         value = renameText,
                         onValueChange = { v -> renameText = v.filter { c -> c.isLetterOrDigit() || c in "._-" }.take(64) },
-                        label = { Text("new name, .js is added", color = pal.muted, fontSize = 10.sp) },
+                        label = { Text("new name, .js is added", color = pal.muted, fontSize = 11.sp) },
                         singleLine = true,
                         interactionSource = renameSrc,
                         modifier = Modifier.weight(1f),
-                        textStyle = TextStyle(color = pal.ink, fontSize = 12.sp),
+                        textStyle = TextStyle(color = pal.ink, fontSize = 14.sp),
                         colors = fieldColors(pal)
                     )
                     Spacer(Modifier.width(7.dp))
@@ -1981,7 +1976,7 @@ private fun Scripts(
                     Pill("cancel", false) { renaming = false }
                 }
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
             FlowRow(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -1999,6 +1994,14 @@ private fun Scripts(
                     val name = opened
                     if (name != null && writeCurrent()) onUse(name, "inject")
                 }
+            }
+            Spacer(Modifier.height(7.dp))
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Pill("paste", false) { onPaste { text = it } }
                 Pill("rename", renaming) {
                     renameText = opened ?: ""
                     renaming = !renaming
@@ -2026,20 +2029,29 @@ private fun Scripts(
                     val name = opened
                     if (name != null && writeCurrent()) shareScript(name, text)
                 }
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                val lines = text.count { it == '\n' } + 1
-                Text("$lines lines, ${text.length} chars", color = pal.muted, fontSize = 10.sp)
-                Spacer(Modifier.weight(1f))
-                val dirty = text != saved
-                val mark by animateColorAsState(if (dirty) pal.gold else pal.good, tween(200), label = "saved")
-                Text(
-                    if (dirty) "unsaved" else "saved",
-                    color = mark,
-                    fontSize = 10.sp,
-                    fontWeight = if (dirty) FontWeight.Bold else FontWeight.Normal
-                )
+                Pill(if (deleteArmed) "tap again to delete" else "delete", deleteArmed, sound = SoundKind.BAD, danger = true) {
+                    val name = opened
+                    if (name != null) {
+                        if (name == defaultName) {
+                            onSay("$name is the default, pick another first", false)
+                        } else if (!deleteArmed) {
+                            deleteArmed = true
+                        } else if (File(presetDir(ctx), name).delete()) {
+                            // Remember the delete so seedPresets does not put a shipped script back.
+                            if (shippedNames(ctx).contains(name)) {
+                                ctx.getSharedPreferences("ge_presets", Context.MODE_PRIVATE)
+                                    .edit().putString(name, "user").apply()
+                            }
+                            onSay("deleted $name", true)
+                            deleteArmed = false
+                            opened = null
+                            refresh()
+                        } else {
+                            onSay("could not delete $name", false)
+                            deleteArmed = false
+                        }
+                    }
+                }
             }
             Spacer(Modifier.height(10.dp))
             Box(
@@ -2057,7 +2069,8 @@ private fun Scripts(
                     modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                     textStyle = TextStyle(
                         color = pal.ink,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
                         fontFamily = FontFamily.Monospace
                     ),
                     cursorBrush = SolidColor(pal.gold)
@@ -2322,6 +2335,15 @@ private fun StageStrip(current: Stage) {
 }
 
 // ------------------------------------------------------------------ help
+
+@Composable
+private fun HelpSection(title: String, body: String) {
+    val pal = LocalPal.current
+    Text(title, color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    Spacer(Modifier.height(5.dp))
+    Text(body, color = pal.muted, fontSize = 11.sp, lineHeight = 17.sp)
+}
+
 @Composable
 private fun Help(onClose: () -> Unit) {
     val pal = LocalPal.current
@@ -2337,106 +2359,62 @@ private fun Help(onClose: () -> Unit) {
             Pill("close", false, onClick = onClose)
         }
         Spacer(Modifier.height(12.dp))
-        Note("this is short on purpose. it is the whole thing.")
-        Spacer(Modifier.height(14.dp))
-        Text("patch a game", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-        Text(
-                            "a copy of the game is rebuilt with a hidden loader and a renamed gadget inside. pick one or more " +
-                "scripts to put in it, or turn install off to keep the apk in Downloads only. search the game list, " +
-                "and look for the patched mark on copies made here. this path needs no root and no " +
-                "wireless link. the copy is signed with a new key, so for every game the guard answers in-app signing " +
-                "certificate checks with the game's original signature, read from the installed game " +
-                "before rebuild. the private signing key is not inside the apk and cannot be read. the app deletes the old copy first, waits until it is " +
-                "gone, then installs the patched copy. the old copy's app data goes with the delete. if this app " +
-                "is not allowed to install apps, the system installer opens and you tap install there.",
-            color = pal.muted,
-            fontSize = 12.sp
+        Note("this is short on purpose. it is the whole thing. buttons that confirm ask for a second tap.")
+        Spacer(Modifier.height(16.dp))
+        HelpSection(
+            "patch a game",
+            "a copy of the game is rebuilt with a hidden loader and a renamed gadget inside. pick one or more scripts to put in it, or turn install off to keep the apk in Downloads only. search the game list, and look for the patched mark on copies made here.\n\n" +
+                "the copy is signed with a new key. in the copy, the guard answers the game's signing certificate checks with the original signature, read from the installed game before the rebuild. the private signing key is not inside the apk and cannot be read.\n\n" +
+                "the app deletes the old copy first, waits until it is gone, then installs the patched copy, so the old copy's app data goes too. with root or wireless debugging on, it also clears the old copy on other accounts. if this app may not install apps, the system installer opens and you tap install there. this path needs no root and no wireless link."
         )
-        Spacer(Modifier.height(14.dp))
-        Text("dll loader", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-        Text(
-            "loads native dll mods when a patched game starts, like MelonLoader does on PC. a dll mod is a native arm64 " +
-                "library named .dll or .so. import dll files on the dll loader screen: each one goes into the patched copy as a native library and the guard loads it after " +
-                "the game engine is up. this screen loads dll mods only and never attaches a script. pick the dll mods in the patch picker. " +
-                "managed .net .dll files need MelonLoader's .net runtime and are refused with a clear message. dll mods only load in a patched copy; live attach and spawn do not load them. " +
-                "each load is logged in logcat as [ge] dll loaded or [ge] dll failed. the guard and tomahawk.js hide this app and bypass Tomahawk anti-cheat checks.",
-            color = pal.muted,
-            fontSize = 12.sp
+        Spacer(Modifier.height(16.dp))
+        HelpSection(
+            "live",
+            "the game is left alone and the script attaches to the running process. the first time, allow the superuser prompt on screen, or get temporary root on the root headset screen. after that the injector runs straight from root, so no wireless link is needed. scripts can be sent, swapped and stopped while the game plays.\n\n" +
+                "without root, link wireless debugging and use a patched copy: picking a script swaps it in the running game. hide root features in settings hides the root-only buttons while no root is found."
         )
-        Spacer(Modifier.height(14.dp))
-        Text("go live", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-        Text(
-            "the game is left alone. the script is attached to the running process. the first time, allow the " +
-                "superuser prompt on screen, or get temporary root on the root headset screen. after that the app runs " +
-                "the injector straight from root, so no wireless debugging link is needed. scripts can be sent, swapped " +
-                "and stopped while it plays. without root, " +
-                "link wireless debugging and use a patched copy: tapping a script swaps it in the running game live. " +
-                "hide root features in settings hides the root-only buttons while no root is found.",
-            color = pal.muted,
-            fontSize = 12.sp
+        Spacer(Modifier.height(16.dp))
+        HelpSection(
+            "inject",
+            "pick an installed game, or type a package, process name or pid. tap scripts to chain them in tap order, and they are sent as one payload with one guard. auto watches the process and attaches again when the game restarts or the injector stops. it uses the same root access as live mode; allow the prompt once.\n\n" +
+                "build patched copy is the no-root path for an installed package. if the Files app says the app conflicts with an existing package, the old copy is still on another account of the headset: remove it for all accounts in settings, or link wireless debugging and install from here."
         )
-        Spacer(Modifier.height(14.dp))
-        Text("inject", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-        Text(
-            "pick an installed game, or type a package, process name or pid. tap scripts to chain them in tap " +
-                "order, and they are sent as one payload with one guard. auto watches the process and attaches " +
-                "again when the game restarts or the injector stops. it uses the same root access as live mode; " +
-                "allow the prompt once. build patched copy is the no-root path for an installed package. if the " +
-                "Files app says the app conflicts with an existing package, the old copy is still on another " +
-                "account of the headset: remove it for all accounts, or link wireless debugging and install from here.",
-            color = pal.muted,
-            fontSize = 12.sp
+        Spacer(Modifier.height(16.dp))
+        HelpSection(
+            "scripts",
+            "scripts live in one folder. import one or several at once, or write and paste code. search the list, then tap a script to edit it. the header shows the file name, line and character count, and saved or unsaved changes. save writes the file; the back pill saves unsaved edits before it leaves.\n\n" +
+                "paste, rename, duplicate, copy code and share sit under the editor, and delete asks for a second tap. use for patch, spawn or inject jumps straight to that flow with the script picked. restore shipped scripts in settings puts the stock copies back; your own scripts stay."
         )
-        Spacer(Modifier.height(14.dp))
-        Text("scripts", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-        Text(
-            "scripts live in one folder. import one or several at once, or write and paste code. search the list, " +
-                "rename a script, duplicate it, or share it with another app. from a script page use for patch, spawn, " +
-                "or inject jumps straight to that flow with the script picked. the patch and spawn picker lets you " +
-                "tap scripts in order to chain them into one payload, and inject chains scripts the same way. copy " +
-                "code puts the text on the clipboard. restore shipped scripts in settings puts the stock copies back.",
-            color = pal.muted,
-            fontSize = 12.sp
+        Spacer(Modifier.height(16.dp))
+        HelpSection(
+            "dll loader",
+            "loads native dll mods when a patched game starts, like MelonLoader does on PC. a dll mod is a native arm64 library named .dll or .so. import dll files on the dll loader screen: each one goes into the patched copy as a native library and the guard loads it after the game engine is up.\n\n" +
+                "this screen loads dll mods only and never attaches a script. pick the dll mods in the patch picker. managed .net .dll files need MelonLoader's .net runtime and are refused with a clear message. dll mods only load in a patched copy; live attach and spawn do not load them. each load is logged in logcat as [ge] dll loaded or [ge] dll failed. the guard and tomahawk.js hide this app and bypass Tomahawk anti-cheat checks."
         )
-        Spacer(Modifier.height(14.dp))
-        Text("pairing", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-        Text(
-            "wireless debugging is optional when the app has root. it lets the app reach the headset through " +
-                "its adb shell instead. to pair, turn wireless debugging on, open pair with code on the headset " +
-                "and keep that dialog open. type the six digits and the pair port in settings, then connect with " +
-                "the debug port shown on the wireless debugging screen. leave a port blank and the app finds it. " +
-                "if pairing fails, close the pair dialog and open it again for a new code and port. a headset reboot " +
-                "can clear its trusted keys; pair again when the headset rejects the key. once paired it reconnects " +
-                "on its own.",
-            color = pal.muted,
-            fontSize = 12.sp
+        Spacer(Modifier.height(16.dp))
+        HelpSection(
+            "adb menu",
+            "a debug menu for Unity IL2CPP games. turn menu power on to start the shell and find the game. no headlock is used anywhere: stale headlock props are cleared on connect and when Gorilla Tag comes to the front.\n\n" +
+                "on Gorilla Tag it loads gtagmenu.js (wrist fly with body velocity, long arms) and X or Start opens its panel; in every other Unity game it loads goldeneyes.js. the overlay is optional. the page drives every feature and keybind, and the Settings tab has the diagnostics, headlock fix and full reset. the shell comes from root, a wireless link, or the localhost:5555 port Ocular Migraine opens."
         )
-        Spacer(Modifier.height(14.dp))
-        Text("root headset", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-        Text(
-            "gives this app temporary root until the headset restarts. it runs the same kernel race payload as ReLapse " +
-                "(uar466) over the app's wireless debugging shell, and only on Quest 3 build 53145330037100520 or Quest 3S " +
-                "build 4183210024500610 with kernel 5.10.252. any other build or kernel is refused. one try per boot: " +
-                "if it fails, restart the headset and try again. nothing is flashed and no boot or system partition is " +
-                "written. when root comes up, temp root starts by itself through the rooted adb shell, so live attach " +
-                "and root features work. never press install or flash in a Magisk app and never add Magisk modules. " +
-                "keep auto update off so the headset stays on a supported build. the root headset page has a turn off auto update button that uses root or linked wireless debugging.",
-            color = pal.muted,
-            fontSize = 12.sp
+        Spacer(Modifier.height(16.dp))
+        HelpSection(
+            "pairing",
+            "wireless debugging is optional when the app has root. it lets the app reach the headset through its adb shell instead. to pair, turn wireless debugging on, open pair with code on the headset and keep that dialog open. type the six digits and the pair port in settings, then connect with the debug port shown on the wireless debugging screen. leave a port blank and the app finds it.\n\n" +
+                "if pairing fails, close the pair dialog and open it again for a new code and port. a headset reboot can clear its trusted keys; pair again when the headset rejects the key. once paired it reconnects on its own."
         )
-        Spacer(Modifier.height(14.dp))
-        Text("guard and stealth", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-        Text(
-            "the hiding guard always runs. it scrubs thread names and the memory map, redirects proc reads, " +
-                "hides root traces and strips helper lines from process and file probes. stealth picks extra " +
-                "hiding depth. the delay is how long after launch the certificate check waits. in a patched " +
-                "copy the guard answers in-app signing certificate checks with the original signature, for every " +
-                "game, and the versionCode stays the store value, so java signature checks see the original " +
-                "certificate. the private signing key is never inside an apk and cannot be read. checks that read " +
-                "the apk file directly, native checks, and server checks like Meta sign-in can still refuse a " +
-                "patched copy. live attach leaves the signature alone.",
-            color = pal.muted,
-            fontSize = 12.sp
+        Spacer(Modifier.height(16.dp))
+        HelpSection(
+            "root headset",
+            "gives this app temporary root until the headset restarts. it runs the same kernel race payload as ReLapse (uar466) over the app's wireless debugging shell, and only on a Meta Quest 3 build 53145330037100520 or Quest 3S build 4183210024500610 with one of the known 5.10.252 kernels. any other maker, device, build or kernel is refused.\n\n" +
+                "before it starts, the app checks that the battery is at least ${RootTool.MIN_BATTERY}% and the headset is below ${RootTool.MAX_TEMP_C}°C. if either reading is missing, it refuses to run. it checks the payload hash before and after the push and again in the same command that starts it, waits for a quiet CPU, and writes a one-try marker for this boot in two places so it cannot run twice in one boot. if it fails, restart the headset and try again. nothing is flashed and no boot or system partition is written. the race stops early if the battery drops to ${RootTool.STOP_BATTERY}% or the headset reaches ${RootTool.STOP_TEMP_C}°C. when root comes up, temp root starts by itself through the rooted adb shell, so live attach and root features work.\n\n" +
+                "never press install or flash in a Magisk app and never add Magisk modules. keep auto update off with the button on the root headset page so the headset stays on a supported build. no tool can promise zero risk: a kernel race can still crash the headset, but a crash only needs a restart."
+        )
+        Spacer(Modifier.height(16.dp))
+        HelpSection(
+            "guard and stealth",
+            "the hiding guard always runs. it scrubs thread names and the memory map, redirects proc reads, hides root traces and strips helper lines from process and file probes. stealth picks extra hiding depth. the delay is how long after launch the certificate check waits.\n\n" +
+                "in a patched copy the guard answers in-app signing certificate checks with the original signature, for every game, and the versionCode stays the store value, so java signature checks see the original certificate. the private signing key is never inside an apk and cannot be read. checks that read the apk file directly, native checks, and server checks like Meta sign-in can still refuse a patched copy. live attach leaves the signature alone."
         )
         Spacer(Modifier.height(20.dp))
         Pill("close", false, onClick = onClose)
