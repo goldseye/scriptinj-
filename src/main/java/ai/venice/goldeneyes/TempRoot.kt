@@ -156,26 +156,36 @@ object TempRoot {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
     }
 
-    /** Finds a su that already works. Root manager first, then a rooted adb shell. */
+    /**
+     * Finds a su that already works: a root manager grant first, then a
+     * rooted adb shell, then the root manager prompt. The adb shell is checked
+     * before the app-uid prompt because a temporary MagiskSU policy may allow
+     * only the shell (uid 2000) and would hang the app's own su request.
+     */
     private suspend fun findBootstrap(): String? {
-        if (Root.suReady() || Root.probe(true)) {
+        if (Root.suReady()) {
             usingAdb = false
             adbUid0 = false
             return "root manager"
         }
         if (Wireless.live()) {
-            val direct = runCatching { Wireless.exec("id") }.getOrDefault("")
-            if (direct.contains("uid=0")) {
-                usingAdb = true
-                adbUid0 = true
-                return ADB_SOURCE
-            }
             val viaSu = runCatching { Wireless.exec("su -c id 2>&1") }.getOrDefault("")
             if (viaSu.contains("uid=0")) {
                 usingAdb = true
                 adbUid0 = false
                 return ADB_SOURCE
             }
+            val direct = runCatching { Wireless.exec("id") }.getOrDefault("")
+            if (direct.contains("uid=0")) {
+                usingAdb = true
+                adbUid0 = true
+                return ADB_SOURCE
+            }
+        }
+        if (Root.probe(true)) {
+            usingAdb = false
+            adbUid0 = false
+            return "root manager"
         }
         usingAdb = false
         adbUid0 = false

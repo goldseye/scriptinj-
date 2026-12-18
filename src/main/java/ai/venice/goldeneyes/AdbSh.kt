@@ -134,7 +134,7 @@ object AdbSh {
             appCtx = ctx.applicationContext
             if (mode != Mode.NONE && state.value.connected) return@withContext true
 
-            val rootOk = runCatching { Root.probe(ask) }.getOrDefault(false)
+            val rootOk = runCatching { Root.check(ctx) }.getOrDefault(false)
 
             // 1. A real root shell: persistent sh over su.
             if (rootOk && Root.suReady()) {

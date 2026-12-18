@@ -61,7 +61,7 @@ object Runtime {
      * otherwise a reason the user can act on.
      */
     private suspend fun acquire(ctx: Context): String? {
-        if (Root.probe(true)) {
+        if (Root.check(ctx)) {
             localRoot = true
             setRoot(ctx, true)
             return null

@@ -1,5 +1,6 @@
 package ai.venice.goldeneyes
 
+import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -125,6 +126,32 @@ object Root {
             }
             TempRoot.active()
         }
+    }
+
+    /**
+     * Checks for root in the order that avoids an app su prompt: the root
+     * manager grant, then a rooted adb shell (which starts temp root), then
+     * the normal root manager probe. A temporary root that only allows the
+     * adb shell (like the Quest one-boot root) works through this.
+     */
+    suspend fun check(ctx: Context): Boolean = withContext(Dispatchers.IO) {
+        // Pick up a temp root agent left alive by an earlier app process
+        // before asking the app-uid su, which may have no manager to answer it.
+        runCatching { TempRoot.refresh(ctx) }
+        if (TempRoot.active()) {
+            status.value = St.READY
+            return@withContext true
+        }
+        if (suReady()) return@withContext true
+        if (Wireless.live()) {
+            val via = runCatching { Wireless.exec("su -c id 2>&1") }.getOrDefault("")
+            if (Regex("(^|\\s)uid=0\\b").containsMatchIn(via)) {
+                val msg = runCatching { TempRoot.start(ctx) }.getOrNull()
+                if (TempRoot.active()) return@withContext true
+                Log.d("root check: the adb shell has su, but temp root did not start: ${msg ?: "unknown reason"}")
+            }
+        }
+        probe(true)
     }
 
     /** Runs one command as root. Uses temp root when it is active, else the root manager. */

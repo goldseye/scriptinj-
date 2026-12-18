@@ -89,7 +89,7 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
         status = "asking the root manager"
         scope.launch {
             try {
-                val ok = withContext(Dispatchers.IO) { runCatching { Root.probe(true) }.getOrDefault(false) }
+                val ok = withContext(Dispatchers.IO) { runCatching { Root.check(ctx) }.getOrDefault(false) }
                 if (ok) {
                     failed = false
                     status = "root ready, tap arm to start"
@@ -111,7 +111,7 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
         try {
             if (Root.status.value != Root.St.READY) {
                 status = "asking the root manager, accept the prompt on screen"
-                val ok = withContext(Dispatchers.IO) { runCatching { Root.probe(true) }.getOrDefault(false) }
+                val ok = withContext(Dispatchers.IO) { runCatching { Root.check(ctx) }.getOrDefault(false) }
                 if (!ok) {
                     val live = withContext(Dispatchers.IO) { runCatching { Runtime.wirelessOnly(ctx) }.getOrDefault(false) }
                     if (live) {

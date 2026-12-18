@@ -84,7 +84,7 @@ import kotlin.coroutines.coroutineContext
 import java.io.File
 import java.security.MessageDigest
 
-private enum class Pg { HOME, PICK, SCRIPTS, DEF, LOG, WORK, LIVE, INJECT, DLLS, ADB }
+private enum class Pg { HOME, PICK, SCRIPTS, DEF, LOG, WORK, LIVE, INJECT, DLLS, ADB, ROOT }
 
 // Sounds.rememberTap is a plain function, not an extension, so this makes it
 // chainable. Every control in the app goes through it.
@@ -324,7 +324,7 @@ fun App(ctx: Context) {
     LaunchedEffect(Unit) { load() }
     // Ask the root manager once at start. A granted app answers with no prompt;
     // a headset without root answers at once and patch mode stays in use.
-    LaunchedEffect(Unit) { runCatching { Root.probe(true) } }
+    LaunchedEffect(Unit) { runCatching { Root.check(ctx) } }
     LaunchedEffect(Unit) { runCatching { TempRoot.refresh(ctx) } }
     // Root-only buttons stay hidden while no root is found. The button is on
     // by default without root, turns off as soon as root is ready, and comes
@@ -503,6 +503,7 @@ fun App(ctx: Context) {
                                                 6 -> scr = Pg.LOG
                                                 8 -> scr = Pg.DLLS
                                                 9 -> scr = Pg.ADB
+                                                10 -> scr = Pg.ROOT
                                                 else -> {
                                                     // Inject opens without a link because its patched-copy
                                                     // path needs neither wireless nor root.
@@ -743,6 +744,11 @@ fun App(ctx: Context) {
                                             scr = Pg.PICK
                                         }
                                     )
+
+                                    Pg.ROOT -> RootPage(
+                                        onBack = { scr = Pg.HOME },
+                                        onOpenSettings = { armNote = ""; settings = true }
+                                    )
                                 }
                             }
                         }
@@ -846,7 +852,7 @@ fun App(ctx: Context) {
                             onGrantRoot = {
                                 work.launch {
                                     armNote = "asking the root manager"
-                                    val ok = runCatching { Root.probe(true) }.getOrDefault(false)
+                                    val ok = runCatching { Root.check(ctx) }.getOrDefault(false)
                                     armNote = if (ok) "root ready, live attach works without wireless" else Root.label()
                                     say(if (ok) "root ready" else Root.label(), ok)
                                 }
@@ -1274,6 +1280,8 @@ private fun Home(connected: Boolean, root: Root.St, hideRoot: Boolean, defaultNa
         Tile(1, Ic.SHIELD, "patch a game", "rebuild, sign and install a copy with scripts and dll mods inside. no root needed.", true, appear, 0, onTile)
         Spacer(Modifier.height(9.dp))
         Tile(2, Ic.LINK, "go live", "attach live with root, or pair wireless debugging and swap scripts in a patched copy.", true, appear, 40, onTile)
+        Spacer(Modifier.height(9.dp))
+        Tile(10, Ic.GEAR, "root headset", "temporary root until restart for Quest 3 and Quest 3S on a supported build. needs wireless debugging. shows your build first.", true, appear, 60, onTile)
         if (!hideRoot) {
             Spacer(Modifier.height(9.dp))
             Tile(4, Ic.PLAY, "spawn and hide", "launch the game and attach before it loads. needs root.", liveReady, appear, 80, onTile)
@@ -2324,8 +2332,9 @@ private fun Help(onClose: () -> Unit) {
         Text("go live", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Text(
             "the game is left alone. the script is attached to the running process. the first time, allow the " +
-                "superuser prompt on screen. after that the app runs the injector straight from root, so no wireless " +
-                "debugging link is needed. scripts can be sent, swapped and stopped while it plays. without root, " +
+                "superuser prompt on screen, or get temporary root on the root headset screen. after that the app runs " +
+                "the injector straight from root, so no wireless debugging link is needed. scripts can be sent, swapped " +
+                "and stopped while it plays. without root, " +
                 "link wireless debugging and use a patched copy: tapping a script swaps it in the running game live. " +
                 "hide root features in settings hides the root-only buttons while no root is found.",
             color = pal.muted,
@@ -2364,6 +2373,19 @@ private fun Help(onClose: () -> Unit) {
                 "if pairing fails, close the pair dialog and open it again for a new code and port. a headset reboot " +
                 "can clear its trusted keys; pair again when the headset rejects the key. once paired it reconnects " +
                 "on its own.",
+            color = pal.muted,
+            fontSize = 12.sp
+        )
+        Spacer(Modifier.height(14.dp))
+        Text("root headset", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Text(
+            "gives this app temporary root until the headset restarts. it runs the same kernel race payload as ReLapse " +
+                "(uar466) over the app's wireless debugging shell, and only on Quest 3 build 53145330037100520 or Quest 3S " +
+                "build 4183210024500610 with kernel 5.10.252. any other build or kernel is refused. one try per boot: " +
+                "if it fails, restart the headset and try again. nothing is flashed and no boot or system partition is " +
+                "written. when root comes up, temp root starts by itself through the rooted adb shell, so live attach " +
+                "and root features work. never press install or flash in a Magisk app and never add Magisk modules. " +
+                "keep auto update off so the headset stays on a supported build.",
             color = pal.muted,
             fontSize = 12.sp
         )

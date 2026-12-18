@@ -378,7 +378,7 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
         if (!hideRoot) {
             RootBanner(root) {
                 scope.launch {
-                    val ok = withContext(Dispatchers.IO) { runCatching { Root.probe(true) }.getOrDefault(false) }
+                    val ok = withContext(Dispatchers.IO) { runCatching { Root.check(ctx) }.getOrDefault(false) }
                     if (ok) {
                         failed = false
                         status = "root ready, pick a target and a script"
