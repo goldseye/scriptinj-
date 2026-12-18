@@ -46,9 +46,9 @@ const GE_PLAY = "$PLAY";
 const GE_DOLLAR = String.fromCharCode(36);
 const GE_MODS = [${nativeMods.joinToString(", ") { "\"$it\"" }}];
 const GE_MODS_WAIT = ["libil2cpp.so", "libunity.so", "libmono.so", "libmonobdwgc-2.0.so"];
-const GE_NOISE = /frida|ocularmigraine|golds\.script\.inj|gum-js|gumjs|gum-js-loop|\bgmain\b|pool-frida|\bgdbus\b|linjector|unityext|gadget|libhook|\.ge-live\.js|re\.frida|\.g(?:maps|numa|cmd|comm|status|stat|tstatus|tcomm|pstatus|tcp6?|unix|minfo|mounts)(?:-[0-9]+)*\b|\.gps\d+\.tmp\b|ge-upload|ge-part|ge-next|ge-run|ge-tr-|\/data\/local\/tmp|\/data\/adb|debug_ramdisk|magisk|kernelsu|\bksu\b|\.fs\b|\.fi\b|libgemod_/i;
+const GE_NOISE = /frida|ocularmigraine|golds\.script\.inj|gum-js|gumjs|gum-js-loop|\bgmain\b|pool-frida|\bgdbus\b|linjector|unityext|gadget|libhook|\.ge-live\.js|\.ge-menu\.json|re\.frida|\.g(?:maps|numa|cmd|comm|status|stat|tstatus|tcomm|pstatus|tcp6?|unix|minfo|mounts)(?:-[0-9]+)*\b|\.gps\d+\.tmp\b|ge-upload|ge-part|ge-next|ge-run|ge-tr-|\/data\/local\/tmp|\/data\/adb|debug_ramdisk|magisk|kernelsu|\bksu\b|\.fs\b|\.fi\b|libgemod_/i;
 const GE_THREAD_NOISE = /frida|gum|linjector|gadget|gmain|pool-frida|gdbus|unityext|libhook/i;
-const GE_HIDE_PATH = /frida|ocularmigraine|golds\.script\.inj|gum-js|gumjs|linjector|unityext|libhook|gadget|\.ge-live\.js|ge-upload-|ge-part-|ge-next-|ge-run-|ge-tr-|\.g(?:maps|numa|cmd|comm|status|stat|tstatus|tcomm|pstatus|tcp6?|unix|minfo|mounts)(?:-[0-9]+)*\b|\.gps\d+\.tmp\b|(?:^|\/)(?:\.fs|\.fi|\.s\.js|\.fi\.log|\.gm|\.sp\.js|\.sp\.log|re\.frida(?:\.server)?)(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:x?bin|sbin)\/(?:su|daemonsu|busybox)(?:\/|\b)|(?:^|\/)system\/bin\/failsafe\/su(?:\/|\b)|(?:^|\/)system\/sd\/xbin\/su(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:app|priv-app)\/[^\/]*(?:superuser|supersu|magisk|kernelsu|kingroot|rootcloak)[^\/]*\.apk(?:\/|\b)|(?:^|\/)sbin\/su(?:\/|\b)|(?:^|\/)su\/bin\/su(?:\/|\b)|(?:^|\/)debug_ramdisk(?:\/|\b)|(?:^|\/)data\/local\/(?:x?bin\/)?su(?:\/|\b)|(?:^|\/)data\/local\/x?bin\/daemonsu(?:\/|\b)|(?:^|\/)system\/(?:app|priv-app)\/Superuser\.apk(?:\/|\b)|(?:^|\/)data\/adb(?:\/|\b)|(?:^|\/)data\/local\/tmp(?:\/|\b)|(?:^|\/)dev\/\.?magisk(?:\/|\b)|(?:^|\/)[^\/]*magisk[^\/]*(?:\/|\b)|(?:^|\/)[^\/]*(?:kernelsu|ksud|\.ksu)[^\/]*(?:\/|\b)|libgemod_/i;
+const GE_HIDE_PATH = /frida|ocularmigraine|golds\.script\.inj|gum-js|gumjs|linjector|unityext|libhook|gadget|\.ge-live\.js|\.ge-menu\.json|ge-upload-|ge-part-|ge-next-|ge-run-|ge-tr-|\.g(?:maps|numa|cmd|comm|status|stat|tstatus|tcomm|pstatus|tcp6?|unix|minfo|mounts)(?:-[0-9]+)*\b|\.gps\d+\.tmp\b|(?:^|\/)(?:\.fs|\.fi|\.s\.js|\.fi\.log|\.gm|\.sp\.js|\.sp\.log|re\.frida(?:\.server)?)(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:x?bin|sbin)\/(?:su|daemonsu|busybox)(?:\/|\b)|(?:^|\/)system\/bin\/failsafe\/su(?:\/|\b)|(?:^|\/)system\/sd\/xbin\/su(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:app|priv-app)\/[^\/]*(?:superuser|supersu|magisk|kernelsu|kingroot|rootcloak)[^\/]*\.apk(?:\/|\b)|(?:^|\/)sbin\/su(?:\/|\b)|(?:^|\/)su\/bin\/su(?:\/|\b)|(?:^|\/)debug_ramdisk(?:\/|\b)|(?:^|\/)data\/local\/(?:x?bin\/)?su(?:\/|\b)|(?:^|\/)data\/local\/x?bin\/daemonsu(?:\/|\b)|(?:^|\/)system\/(?:app|priv-app)\/Superuser\.apk(?:\/|\b)|(?:^|\/)data\/adb(?:\/|\b)|(?:^|\/)data\/local\/tmp(?:\/|\b)|(?:^|\/)dev\/\.?magisk(?:\/|\b)|(?:^|\/)[^\/]*magisk[^\/]*(?:\/|\b)|(?:^|\/)[^\/]*(?:kernelsu|ksud|\.ksu)[^\/]*(?:\/|\b)|libgemod_/i;
 const GE_HIDE_NAME = /^(su|daemonsu|busybox|magisk|magiskhide|magiskd|magiskinit|magiskpolicy|resetprop|ksud|kernelsu|superuser\.apk|.*frida.*|.*unityext.*|ocularmigraine.*|golds\.script\.inj|\.magisk.*|\.ksu.*|ge-tr-.*|\.ge-.*|re\.frida.*|\.g(?:maps|numa|cmd|comm|status|stat|tstatus|tcomm|pstatus|tcp6?|unix|minfo|mounts)(?:-[0-9]+)*|\.gps\d+\.tmp|\.fi|\.fs|\.s\.js|\.fi\.log|\.gm|\.sp\.js|\.sp\.log|libgemod_.*)$/i;
 const GE_ROOT_PKGS = [
   'com.topjohnwu.magisk', 'io.github.huskydg.magisk', 'io.github.vvb2060.magisk',
@@ -867,10 +867,10 @@ function geInstallHooks() {
 function geJavaFileHooks() {
   const File = Java.use('java.io.File');
   const hide = function (p) {
-    try { return typeof p === 'string' && geHidePath(p); } catch (e) { return false; }
+    try { if (geIsInternal()) return false; return typeof p === 'string' && geHidePath(p); } catch (e) { return false; }
   };
   const hideName = function (n) {
-    try { return typeof n === 'string' && GE_HIDE_PATH.test(n); } catch (e) { return false; }
+    try { if (geIsInternal()) return false; return typeof n === 'string' && GE_HIDE_PATH.test(n); } catch (e) { return false; }
   };
   File.exists.implementation = function () {
     let p = '';
@@ -1027,7 +1027,7 @@ function geJavaFileHooks() {
   try {
     const Files = Java.use('java.nio.file.Files');
     const hideP = function (p) {
-      try { return p !== null && geHidePath(String(p.toString())); } catch (e) { return false; }
+      try { if (geIsInternal()) return false; return p !== null && geHidePath(String(p.toString())); } catch (e) { return false; }
     };
     const lo = '[Ljava.nio.file.LinkOption;';
     try {
@@ -1067,7 +1067,7 @@ function geJavaPsHook() {
   const ISR = Java.use('java.io.InputStreamReader');
   const JFile = Java.use('java.io.File');
   const FOS = Java.use('java.io.FileOutputStream');
-  const scrubRe = /frida|gum-js|gumjs|linjector|unityext|libhook|gadget|re\.frida|\.fs\b|\.fi\b|\.gm\b|\.gps\b|\.gcmd|\.gminfo|\.gmounts|geps|ge-run-|ge-upload-|ge-part-|ge-tr-|magisk|kernelsu|\bksu\b|\bsu\b|kingroot|kingo\.root|superuser|rootcloak|substrate|apatch|hidemyroot|luckypatcher|lackypatch|ksuwebui|\/data\/local\/tmp|\/data\/adb|\.gmaps|\.gnuma|\.gstatus|\.gtcp|\.gunix|\.g(?:stat|tstatus|tcomm|pstatus)(?:-[0-9]+)*\b/i;
+  const scrubRe = /frida|gum-js|gumjs|linjector|unityext|libhook|gadget|re\.frida|\.fs\b|\.fi\b|\.gm\b|\.gps\b|\.gcmd|\.gminfo|\.gmounts|geps|ge-run-|ge-upload-|ge-part-|ge-tr-|magisk|kernelsu|\bksu\b|\bsu\b|kingroot|kingo\.root|superuser|rootcloak|substrate|apatch|hidemyroot|luckypatcher|lackypatch|ksuwebui|\/data\/local\/tmp|\/data\/adb|\.ge-menu\.json|\.gmaps|\.gnuma|\.gstatus|\.gtcp|\.gunix|\.g(?:stat|tstatus|tcomm|pstatus)(?:-[0-9]+)*\b/i;
   const isRootCmd = function (s) {
     return /\b(su|daemonsu|busybox|magisk|magiskhide|ksud|resetprop|superuser)\b/i.test(s);
   };

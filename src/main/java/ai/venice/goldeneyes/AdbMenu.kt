@@ -170,7 +170,7 @@ object AdbMenu {
         val t = 1
         return listOf(
             sec(t, "LONG ARMS"),
-            modT(t, LONG_ARMS, "Long Arms", "stretches your real hand transforms away from your head. no headlock, works in any Unity game.", AdbInput.NONE),
+            modT(t, LONG_ARMS, "Long Arms", "calls the game's own arm-length method (PlayerArms) when it exists, else stretches the real hand transforms. no headlock.", AdbInput.NONE),
             modC(t, C_ARM, "Arm length", "slider: how far your hands reach.", ARM_LABELS, ARM_VALUES, 4),
             gameAct(t, RESET_ARMS, "Reset Arms", "puts arm length back to 1x and restores both hands."),
             info(t, "ar_i_note", "How it works")
@@ -325,8 +325,10 @@ object AdbMenu {
         bump()
         AdbMenuService.start(c)
         val ok = runCatching { AdbSh.connect(c, ask) }.getOrDefault(false)
-        if (ok) kickSync()
-        else notice(AdbSh.state.value.note)
+        if (ok) {
+            AdbSh.exec(HEADLOCK_OFF)
+            kickSync()
+        } else notice(AdbSh.state.value.note)
         return ok
     }
 
@@ -360,6 +362,7 @@ object AdbMenu {
         // Only props the user actually set are re-sent on connect. Defaults are
         // never pushed, so a reconnect never resets refresh rate, recording or IPD.
         if (ok && enabled) {
+            AdbSh.exec(HEADLOCK_OFF)
             reapplyProps()
             kickSync()
         }
@@ -585,7 +588,8 @@ object AdbMenu {
 
     private suspend fun autoAttach(ctx: Context, pkg: String) {
         if (now() - attachTryAt < 15000) return
-        if (Root.status.value != Root.St.READY && !TempRoot.active()) {
+        if (!Root.ready()) runCatching { TempRoot.refresh(ctx) }
+        if (!Root.ready()) {
             if (attachNote.isBlank()) attachNote = "auto attach needs root. patch a game with goldeneyes.js or attach live."
             return
         }
@@ -795,9 +799,9 @@ object AdbMenu {
         }
         "st_i_config" -> configNote.ifBlank { "not sent yet" }
         "st_i_count" -> "$featureCount features"
-        "st_i_build" -> "Goldeneyes ADB menu 2.1.0"
+        "st_i_build" -> "Goldeneyes ADB menu 2.2.2"
         "pl_i_targets" -> "shown in the in-game Players tab"
-        "ar_i_note" -> "stretches the real hand transforms. no headlock. restores on off or panic."
+        "ar_i_note" -> "game arm-length method first (PlayerArms), then hand stretch. restores on off or panic."
         else -> ""
     }
 

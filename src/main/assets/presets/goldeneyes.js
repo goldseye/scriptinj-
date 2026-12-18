@@ -1,10 +1,12 @@
 // ============================================================================
-//  GOLDENEYES MENU v3.0  —  goldeneyes.js
+//  GOLDENEYES MENU v3.1  —  goldeneyes.js
 //  Universal in-game menu for Unity IL2CPP games (Meta Quest).
 //
 //  This is the in-game half of the Goldeneyes ADB menu. It never uses the
 //  Oculus headlock prop, so head tracking and hand tracking stay normal.
-//  Everything is done on the real player rig and the real hand transforms.
+//  Flight moves the player rig root, never the camera. Long arms calls the
+//  game's own arm length method (PlayerArms) when it exists, then falls back
+//  to stretching the real hand transforms.
 //
 //  Features: velocity flight (right hand / left hand / head direction),
 //  orbit, teleport up / forward / through walls, noclip, long arms with a
@@ -25,7 +27,7 @@
   'use strict';
   if (globalThis.__GOLDENEYES_MENU) { try { globalThis.__GOLDENEYES_MENU.dispose(); } catch (e) {} }
 
-  const VERSION = 'v3.0';
+  const VERSION = 'v3.1';
   const PW = 0.46, PH = 0.37, VIS = 6, STEP = 0.036;
   const ROW_W = PW - 0.06, ROW_H = 0.030, ROW0_Y = 0.077;
   const TAB_W = (PW - 0.06 - 4 * 0.004) / 5;
@@ -73,7 +75,7 @@
     cfgPaths: null, cfgPath: '', cfgRaw: '', cfgAt: 0, cfgLoads: 0, cfgCmdN: 0, cfgErrAt: 0,
     root: null, rootAt: 0, rb: null, rbAt: 0, hands: null, handsAt: 0,
     orbitC: null, noclipCols: [], noclipKey: '', wall: null,
-    armSync: {}, armOn: false, handErrAt: 0,
+    armSync: {}, armOn: false, handErrAt: 0, armApi: null, armSearched: false, armApplied: 0, armOkAt: 0, armFailAt: 0,
     tgts: [], tgtAt: 0, cand: null, imgCheckAt: 0, rbCache: {}, pullAt: 0, pullBurstUntil: 0, pullN: 0,
     flip: null, flipSaveRot: null, spin: null,
     status: '', statusAt: 0, errAt: 0, input: 'none', tickId: 0, lastTick: 0,
@@ -142,6 +144,7 @@
       objInit: nf('il2cpp_runtime_object_init', 'void', ['pointer']),
       mRet: nf('il2cpp_method_get_return_type', 'pointer', ['pointer']),
       mParam: nf('il2cpp_method_get_param', 'pointer', ['pointer', 'uint32']),
+      mFlags: nf('il2cpp_method_get_flags', 'uint32', ['pointer', 'pointer']),
       tType: nf('il2cpp_type_get_type', 'int32', ['pointer']),
       tClass: nf('il2cpp_class_from_il2cpp_type', 'pointer', ['pointer'])
     };
@@ -549,26 +552,56 @@
       S.camT = t;
       return t;
     }
+    // Finds the player rig root above the camera. It must never return the
+    // camera itself or a tracked head node: writing those each frame fights
+    // head tracking and feels like a headlock while flying.
     function localRoot() {
       const c = camT();
       if (!c) return null;
+      const chain = [];
       let cur = c;
       for (let i = 0; i < 24; i++) {
         const p = G.callSafe(m.parent, cur, []);
         if (!p || p.isNull() || LAST_THREW) break;
+        let kids = 0;
         if (m.childCount) {
           const cc = G.callSafe(m.childCount, p, []);
-          if (cc && !cc.isNull() && !LAST_THREW && G.int(cc) > 64) break;
+          if (cc && !cc.isNull() && !LAST_THREW) kids = G.int(cc);
         }
+        let nm = '';
+        try { nm = nameOfT(p); } catch (e) { nm = ''; }
+        chain.push({ t: p, kids: kids, nm: nm });
         cur = p;
       }
-      return cur;
+      if (!chain.length) return null;
+      const bad = /^(?:head|main ?camera|camera|eye|neck|face|tracked.*|world.*|scene.*|map|level.*|environment.*|game)$/i;
+      // Prefer a named player rig above the camera (XR Origin, Player, Rig...).
+      for (let i = chain.length - 1; i >= 0; i--) {
+        const nm = chain[i].nm;
+        if (!nm || bad.test(nm)) continue;
+        if (/player|origin|rig|avatar|character/i.test(nm)) return chain[i].t;
+      }
+      // No named rig: stop directly below the first container with many children.
+      for (let i = 0; i < chain.length; i++) {
+        if (chain[i].kids > 64) {
+          if (i === 0) return null;
+          const t = chain[i - 1].t;
+          const nm = chain[i - 1].nm;
+          if (t.equals(c) || (nm && bad.test(nm))) return null;
+          return t;
+        }
+      }
+      // Small hierarchy: use the parent unless it looks like a head or world node.
+      const p0 = chain[0];
+      if (p0 && !p0.t.equals(c) && !(p0.nm && bad.test(p0.nm))) return p0.t;
+      return null;
     }
     function ensureRoot(force) {
       const now = Date.now();
       if (!force && S.root && now - S.rootAt < 900) return S.root;
       let next = null;
       try { next = localRoot(); } catch (e) { next = null; }
+      try { const cam = camT(); if (next && cam && next.equals(cam)) next = null; } catch (e) {}
       if (next && next.isNull()) next = null;
       if (!next || S.root !== next) { S.rbAt = 0; }
       S.root = next;
@@ -687,40 +720,46 @@
       return out;
     }
     function readCfgText() {
-      try {
-        if (!S.cfgPaths) S.cfgPaths = cfgPaths();
-        const paths = S.cfgPath ? [S.cfgPath] : S.cfgPaths;
-        for (let i = 0; i < paths.length; i++) {
-          const p = paths[i];
-          try {
-            const F_ = juse('java.io.File');
-            const f = F_.$new(p);
-            if (!f.exists() || !f.isFile()) continue;
-            const len = Number(f.length());
-            if (!(len > 0) || len > 200000) continue;
-            if (S.cfgPath !== p) S.cfgPath = p;
-            const FIS = juse('java.io.FileInputStream');
-            const BS = juse('java.io.ByteArrayOutputStream');
-            const input = FIS.$new(f);
-            const buf = Java.array('byte', new Array(4096).fill(0));
-            const out = BS.$new();
-            let total = 0;
-            while (total < 200000) {
-              const r = input.read(buf);
-              if (r <= 0) break;
-              out.write(buf, 0, r);
-              total += r;
-            }
-            input.close();
-            const bytes = out.toByteArray();
-            const n = Math.min(bytes.length, 200000);
-            let s = '';
-            for (let k = 0; k < n; k++) s += String.fromCharCode(bytes[k] & 0xff);
-            return s;
-          } catch (e) {}
-        }
-      } catch (e) {}
-      return null;
+      const run = function () {
+        try {
+          if (!S.cfgPaths) S.cfgPaths = cfgPaths();
+          const paths = S.cfgPath ? [S.cfgPath] : S.cfgPaths;
+          for (let i = 0; i < paths.length; i++) {
+            const p = paths[i];
+            try {
+              const F_ = juse('java.io.File');
+              const f = F_.$new(p);
+              if (!f.exists() || !f.isFile()) continue;
+              const len = Number(f.length());
+              if (!(len > 0) || len > 200000) continue;
+              if (S.cfgPath !== p) S.cfgPath = p;
+              const FIS = juse('java.io.FileInputStream');
+              const BS = juse('java.io.ByteArrayOutputStream');
+              const input = FIS.$new(f);
+              const buf = Java.array('byte', new Array(4096).fill(0));
+              const out = BS.$new();
+              let total = 0;
+              while (total < 200000) {
+                const r = input.read(buf);
+                if (r <= 0) break;
+                out.write(buf, 0, r);
+                total += r;
+              }
+              input.close();
+              const bytes = out.toByteArray();
+              const n = Math.min(bytes.length, 200000);
+              let s = '';
+              for (let k = 0; k < n; k++) s += String.fromCharCode(bytes[k] & 0xff);
+              return s;
+            } catch (e) {}
+          }
+        } catch (e) {}
+        return null;
+      };
+      // The guard hides .ge-menu.json from the game. Run this read as guard
+      // internal I/O so the menu itself can still open its own config.
+      try { if (typeof geWithInternal === 'function') return geWithInternal(run); } catch (e) {}
+      return run();
     }
     function applyCfg(cfg, first) {
       if (!cfg || typeof cfg !== 'object') return;
@@ -917,7 +956,134 @@
     }
 
     // --------------------------------------------------------------- arms
-    function restoreArms() {
+    function armFloatArg(mm) {
+      try {
+        const t = paramType(mm, 0);
+        return t === 0x0c || t === 0x0d;
+      } catch (e) { return false; }
+    }
+    function armIsStatic(mm) {
+      try {
+        if (!F.mFlags) return true;
+        const buf = Memory.alloc(4);
+        const fl = F.mFlags(mm, buf) >>> 0;
+        return (fl & 0x0010) !== 0;
+      } catch (e) { return true; }
+    }
+    function scanArmSetter(k) {
+      if (!k) return null;
+      const names = ['set_armLength', 'SetArmLength', 'set_ArmLength', 'set_armReach', 'SetArmReach', 'set_ArmsLength'];
+      for (let i = 0; i < names.length; i++) {
+        const mm = G.meth(k, names[i], 1);
+        if (mm && !mm.isNull() && armFloatArg(mm)) return mm;
+      }
+      if (!F.meths || !F.mName || !F.mPar) return null;
+      const it = Memory.alloc(Process.pointerSize);
+      it.writePointer(ptr(0));
+      for (let i = 0; i < 512; i++) {
+        let mm;
+        try { mm = F.meths(k, it); } catch (e) { break; }
+        if (!mm || mm.isNull()) break;
+        const np = F.mName(mm);
+        if (!np || np.isNull()) continue;
+        let nm = '';
+        try { nm = np.readUtf8String() || ''; } catch (e) { continue; }
+        if (!/^set_?arm_?s?_?(?:length|reach|scale)$/i.test(nm)) continue;
+        let argc = 0;
+        try { argc = F.mPar(mm) >>> 0; } catch (e) { continue; }
+        if (argc === 1 && armFloatArg(mm)) return mm;
+      }
+      return null;
+    }
+    function armAddClass(out, seen, k) {
+      if (!k || k.isNull()) return;
+      const key = k.toString();
+      if (seen.has(key)) return;
+      seen.add(key); out.push(k);
+    }
+    function directArmClasses() {
+      const out = [];
+      const seen = new Set();
+      const names = ['PlayerArms', 'PlayerArm', 'Arms', 'ArmController', 'ArmLength', 'ArmsController'];
+      const nss = ['', 'Yeeps', 'Game', 'Player', 'Characters'];
+      for (let i = 0; i < names.length; i++) for (let j = 0; j < nss.length; j++) armAddClass(out, seen, cls(nss[j], names[i]));
+      const fb = ['PlayerArms', 'Player', 'PlayerController', 'PlayerCharacter'];
+      for (let i = 0; i < fb.length; i++) armAddClass(out, seen, cls('', fb[i]));
+      return out;
+    }
+    function scannedArmClasses() {
+      const out = [];
+      if (!F.imgCount || !F.imgClass || !F.kName) return out;
+      const seen = new Set();
+      let total = 0;
+      for (let ii = 0; ii < IMGS.length && out.length < 4; ii++) {
+        let n = 0;
+        try { n = F.imgCount(IMGS[ii]) >>> 0; } catch (e) { n = 0; }
+        const lim = Math.min(n, 30000);
+        for (let i = 0; i < lim && total < 40000 && out.length < 4; i++) {
+          total++;
+          let k = null;
+          try { k = F.imgClass(IMGS[ii], i); } catch (e) { continue; }
+          if (!k || k.isNull()) continue;
+          let nm = '';
+          try { const sp = F.kName(k); if (sp && !sp.isNull()) nm = sp.readUtf8String() || ''; } catch (e) { continue; }
+          if (/^(?:player)?arms?(?:controller|manager|length)?$/i.test(nm)) armAddClass(out, seen, k);
+        }
+      }
+      return out;
+    }
+    function armApi() {
+      if (S.armSearched) return S.armApi;
+      S.armSearched = true;
+      S.armApi = null;
+      try {
+        const pick = function (list) {
+          for (let i = 0; i < list.length; i++) {
+            const mm = scanArmSetter(list[i]);
+            if (mm) return { k: list[i], m: mm, cls: clsLabel(list[i]), static: armIsStatic(mm) };
+          }
+          return null;
+        };
+        S.armApi = pick(directArmClasses());
+        if (!S.armApi) S.armApi = pick(scannedArmClasses());
+      } catch (e) { S.armApi = null; }
+      try { send('[goldeneyes] arms: ' + (S.armApi ? 'game method ' + S.armApi.cls : 'hand stretch fallback')); } catch (e) {}
+      return S.armApi;
+    }
+    function armLocalObject(k) {
+      const root = ensureRoot();
+      const arr = instancesOf(k);
+      if (root) {
+        for (let i = 0; i < arr.length && i < 24; i++) {
+          const t = tfAny(arr[i]);
+          if (t && isUnder(t, root)) return arr[i];
+        }
+      }
+      // Not parented under the rig: ask for the singleton / local instance.
+      const getters = ['get_Instance', 'get_instance', 'get_LocalPlayer', 'get_localPlayer', 'get_Local', 'get_Player', 'get_Arms', 'get_PlayerArms', 'get_Current'];
+      for (let i = 0; i < getters.length; i++) {
+        const mm = G.meth(k, getters[i], 0);
+        if (!mm || mm.isNull()) continue;
+        const r = G.callSafe(mm, null, []);
+        if (r && !r.isNull() && !LAST_THREW) return r;
+      }
+      if (arr.length && /arm/i.test(clsLabel(k))) return arr[0];
+      return null;
+    }
+    function invokeArm(reach) {
+      const api = S.armApi || armApi();
+      if (!api) return false;
+      let obj = null;
+      if (!api.static) {
+        obj = armLocalObject(api.k);
+        if (!obj) return false;
+      }
+      G.callSafe(api.m, obj, [G.f32(reach)]);
+      if (LAST_THREW) return false;
+      S.armApplied = reach;
+      return true;
+    }
+    function restoreArmsStretch() {
       const keys = Object.keys(S.armSync);
       for (let i = 0; i < keys.length; i++) {
         const rec = S.armSync[keys[i]];
@@ -929,20 +1095,52 @@
         } catch (e) {}
       }
       S.armSync = {};
+    }
+    function restoreArms() {
+      if (S.armOkAt) {
+        invokeArm(1);
+        S.armOkAt = 0;
+        S.armApplied = 1;
+      }
+      restoreArmsStretch();
       S.armOn = false;
     }
     function tickArms() {
       const on = !!S.tog.long_arms;
       const reach = Number(S.val.c_arm) || 2;
-      if (!on || reach <= 1.001) {
-        if (S.armOn || Object.keys(S.armSync).length) restoreArms();
+      if (on && reach > 1.001) {
+        const now = Date.now();
+        const api = armApi();
+        if (api && now - (S.armFailAt || 0) > 2500) {
+          if (!(S.armOkAt && S.armApplied === reach && now - S.armOkAt < 700)) {
+            if (invokeArm(reach)) {
+              S.armOkAt = now;
+              restoreArmsStretch();
+              S.armOn = true;
+              return;
+            }
+            S.armFailAt = now;
+          } else {
+            S.armOn = true;
+            return;
+          }
+        }
+      } else {
+        if (S.armOkAt) {
+          invokeArm(1);
+          S.armOkAt = 0;
+          S.armApplied = 1;
+          S.armOn = false;
+        }
+        if (S.armOn || Object.keys(S.armSync).length) restoreArmsStretch();
         return;
       }
+      // Fallback: stretch the real hand transforms when the game has no arm API.
       const root = ensureRoot(); const cam = camT();
       if (!root || !cam) return;
       const rk = root.toString();
       if (S.armRoot !== rk) {
-        if (S.armRoot) restoreArms();
+        if (S.armRoot) restoreArmsStretch();
         S.armRoot = rk;
       }
       const head = posOfT(cam);
@@ -1443,8 +1641,9 @@
           tglRow('LONG ARMS', 'long_arms'),
           sliderRow('ARM LENGTH', 'c_arm'),
           actRow('RESET ARMS', function () { S.tog.long_arms = false; restoreArms(); say('arms reset'); if (S.open) refresh(); }),
+          actRow('ARM SOURCE', function () { const a = armApi(); say(a ? 'game method: ' + a.cls : 'hand stretch fallback'); }),
           actRow('HANDS FOUND', function () { S.handsAt = 0; const hs = findHands(true); say('right ' + (hs.r ? 'ok' : 'no') + ', left ' + (hs.l ? 'ok' : 'no')); }),
-          actRow('HOW IT WORKS', function () { say('stretches real hands, no headlock'); })
+          actRow('HOW IT WORKS', function () { say('game arm length first, hand stretch fallback'); })
         ];
       }
       if (tab === 2) {
@@ -1474,7 +1673,7 @@
         actRow('60 HZ / OCULAR', function () { say('60 Hz, recording and Ocular Migraine are in the app page'); }),
         actRow('STATUS', function () {
           const hs = findHands();
-          say('rig ' + (ensureRoot() ? 'ok' : 'no') + ' hands ' + ((hs.r || hs.l) ? 'ok' : 'no') + ' targets ' + (S.tgts ? S.tgts.length : 0));
+          say('rig ' + (ensureRoot() ? 'ok' : 'no') + ' hands ' + ((hs.r || hs.l) ? 'ok' : 'no') + ' arms ' + (armApi() ? 'game' : 'stretch') + ' targets ' + (S.tgts ? S.tgts.length : 0));
         }),
         actRow('VERSION', function () { say('GOLDENEYES ' + VERSION); }, VERSION),
         actRow('UNLOAD MENU', function () { dispose(); }, '')

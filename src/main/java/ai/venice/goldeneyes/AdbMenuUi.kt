@@ -132,8 +132,8 @@ fun AdbMenuPage(onBack: () -> Unit, onPatch: () -> Unit = {}) {
             Column(Modifier.weight(1f)) {
                 Text("Goldeneyes ADB menu", color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "a refined debug menu that works in any Unity game. no headlock: the mods run inside the game " +
-                        "through goldeneyes.js, so head tracking and hands stay normal.",
+                    "a refined debug menu for Unity IL2CPP games. the mods run inside the game through goldeneyes.js, " +
+                        "so head tracking and hands stay normal, and stale headlock props are cleared on connect.",
                     color = pal.muted,
                     fontSize = 11.sp
                 )
@@ -229,7 +229,7 @@ fun AdbMenuPage(onBack: () -> Unit, onPatch: () -> Unit = {}) {
                     }
                 }
                 Spacer(Modifier.height(4.dp))
-                Text("default is A. in the game it opens the in-game Goldeneyes panel. an old menu left headlock on? tap Fix Stuck Headlock in Settings.", color = pal.muted, fontSize = 10.sp)
+                Text("default is A. in the game it opens the in-game Goldeneyes panel. headlock props are cleared when the shell connects; Fix Stuck Headlock in Settings clears them again.", color = pal.muted, fontSize = 10.sp)
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -240,8 +240,10 @@ fun AdbMenuPage(onBack: () -> Unit, onPatch: () -> Unit = {}) {
                 Text("what works where", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    "No headlock is used anywhere in this menu. Flight, orbit, teleport, long arms, pull, flips and chaos spin " +
-                        "are done by goldeneyes.js inside the running Unity game, so they work for any game, not just Gorilla Tag. " +
+                    "No headlock is used anywhere in this menu: stale headlock props are cleared when the shell connects. " +
+                        "Flight moves the player rig, not the camera. Long arms calls the game's own arm length method (PlayerArms) " +
+                        "when it exists, then falls back to stretching the hands. Orbit, teleport, pull, flips and chaos spin " +
+                        "are done by goldeneyes.js inside the running Unity game, so they work for any Unity IL2CPP game, not just Gorilla Tag. " +
                         "The script loads by itself when the app has root and a Unity game comes to the front, or when you patch a game " +
                         "with goldeneyes.js (use patch a game above, or the patch a game button on the dll loader screen). Without root, patch the game with this menu. " +
                         "If you already have a patched copy of that game without goldeneyes.js inside it, live attach is skipped for patched copies: patch it again with this menu. " +
