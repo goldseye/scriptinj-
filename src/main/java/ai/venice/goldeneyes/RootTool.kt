@@ -59,6 +59,8 @@ object RootTool {
     private const val PIDF = "/data/local/tmp/ge_root.pid"
     private const val MARK = "/data/local/tmp/.relapse.boot"
     private const val WINDOW_MS = 20 * 60_000L
+    private const val CRASH_WAIT_MS = 5 * 60_000L
+    private const val PERF_OFF = "cmd power set-fixed-performance-mode-enabled false 2>/dev/null"
     private const val PATH = "/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:" +
         "/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin"
 
@@ -227,6 +229,9 @@ object RootTool {
             "eureka" -> "Quest 3 (eureka)"
             else -> dev.ifBlank { "unknown device" }
         }
+        val crashedAt = ctx.getSharedPreferences(SAFE_PREFS, Context.MODE_PRIVATE).getLong("crashed_at", 0L)
+        val crashLeftMs = (CRASH_WAIT_MS - (System.currentTimeMillis() - crashedAt)).coerceAtLeast(0L)
+        val crashLeftMin = ((crashLeftMs + 59_999L) / 60_000L).toInt()
         val why = when {
             rooted -> "already rooted this boot"
             !vendorOk -> "this is not a Meta Quest headset (maker: ${vendor.ifBlank { "unknown" }}), so it is refused"
@@ -240,9 +245,10 @@ object RootTool {
             !powerKnown -> "could not read the battery and heat from the headset, so it is refused"
             !batteryOk -> "battery is at $batteryLevel%. charge the headset to at least $MIN_BATTERY% first"
             !thermalOk -> "the headset is at ${fmtTemp(batteryTempC)}°C. let it cool below $MAX_TEMP_C°C first"
+            crashLeftMin > 0 -> "the headset restarted during the last root run. wait $crashLeftMin more minute(s) for it to cool, then check again"
             else -> "ready to root this boot"
         }
-        val ok = rooted || (vendorOk && supported && buildOk && kernelOk && bootDone && bootIdOk && !bootUsed && batteryOk && thermalOk)
+        val ok = rooted || (vendorOk && supported && buildOk && kernelOk && bootDone && bootIdOk && !bootUsed && batteryOk && thermalOk && crashLeftMin == 0)
         return Check(
             linked = true, device = dev, model = m["M"].orEmpty(), build = build, kernel = kernel,
             android = m["A"].orEmpty(), deviceLabel = label, wanted = want, bootDone = bootDone,
@@ -348,6 +354,12 @@ object RootTool {
                     check = marked ?: state.value.check
                 )
             } finally {
+                // Clear the in-flight markers before saving the result, so a
+                // crash in between cannot overwrite a real saved result.
+                runCatching {
+                    app.getSharedPreferences(SAFE_PREFS, Context.MODE_PRIVATE).edit()
+                        .remove("run_boot").remove("run_at").apply()
+                }
                 val final = state.value
                 if (final.st == St.SUCCESS || final.st == St.FAILED || final.st == St.UNSUPPORTED || final.st == St.WAIT) {
                     val saved = runCatching {
@@ -388,6 +400,37 @@ object RootTool {
         return true
     }
 
+    /**
+     * Called on app start. If a root run was active when the app or the headset
+     * stopped, record it, so the user is told that a headset restart removed
+     * temp root instead of only seeing "no root".
+     */
+    fun recover(ctx: Context) {
+        val app = ctx.applicationContext
+        val p = app.getSharedPreferences(SAFE_PREFS, Context.MODE_PRIVATE)
+        val runAt = p.getLong("run_at", 0L)
+        val runBoot = p.getString("run_boot", null).orEmpty()
+        if ((runAt <= 0L && runBoot.isEmpty()) || running.get()) return
+        val bootWall = System.currentTimeMillis() - android.os.SystemClock.elapsedRealtime()
+        var restarted = runAt in 1L until (bootWall - 5000L)
+        if (!restarted && runBoot.isNotEmpty()) {
+            val nowBoot = runCatching { File("/proc/sys/kernel/random/boot_id").readText().trim() }.getOrNull().orEmpty()
+            if (nowBoot.isNotEmpty()) restarted = nowBoot != runBoot
+        }
+        val e = p.edit().remove("run_boot").remove("run_at")
+        if (restarted) e.putLong("crashed_at", System.currentTimeMillis())
+        e.apply()
+        val msg = if (restarted) {
+            "the headset restarted during the root run, so the run stopped. temp root lasts only until a restart, and there is no root on this boot yet. wait 5 minutes for the headset to cool, then check it and run root again."
+        } else {
+            "the root run stopped before it finished, because the app closed. temp root may be off. check the headset again before you try root."
+        }
+        val saved = runCatching {
+            LastRun.save(app, "root", if (restarted) "headset restarted during root" else "root run interrupted", false, msg)
+        }.getOrNull()
+        if (saved != null) lastRun.value = saved
+    }
+
     private suspend fun fail(msg: String, st: St = St.FAILED, start: Long = 0L, tail: List<String> = emptyList(), check: Check? = null) {
         state.value = Info(
             st, when (st) {
@@ -414,6 +457,7 @@ object RootTool {
         var local: File? = null
         var perfOn = false
         var pushed = false
+        var keepPayload = false
         try {
             if (!Wireless.live()) {
                 fail("wireless debugging is not linked. pair it in settings, then try again.", St.IDLE)
@@ -497,7 +541,7 @@ object RootTool {
             // A second copy in app-private storage keeps the one-try rule
             // even if the shell marker is removed before the next check.
             val localSaved = ctx.getSharedPreferences(SAFE_PREFS, Context.MODE_PRIVATE)
-                .edit().putString("boot", c1.bootId).commit()
+                .edit().putString("boot", c1.bootId).putString("run_boot", c1.bootId).putLong("run_at", System.currentTimeMillis()).commit()
             if (!localSaved) {
                 fail("could not save the one-try marker. nothing was started. restart the headset, then try again.", check = markedCheck)
                 return
@@ -611,34 +655,58 @@ object RootTool {
             }
 
             val spent = (System.currentTimeMillis() - start) / 1000
-            exec(cleanupCmd(), 15_000)
             if (success) {
+                // Do not kill the payload before the root shell is checked.
+                // The race can restart adb, so reconnect and wait longer, so a
+                // slow link does not look like "no root".
                 var rootUp = false
-                for (i in 0 until 6) {
+                for (i in 0 until 20) {
                     val idOut = exec("/system/bin/su -c id 2>&1", 8_000)
                     if (Regex("(^|\\s)uid=0\\b").containsMatchIn(idOut)) {
                         rootUp = true
                         break
                     }
-                    delay(500)
+                    if (i == 2 || i == 6 || i == 11 || i == 16) {
+                        state.value = Info(
+                            St.WORKING, "waiting for the root shell",
+                            "the race can restart wireless debugging. reconnecting...",
+                            (System.currentTimeMillis() - start) / 1000, lastTail, markedCheck,
+                            battery = lastBattery, tempC = lastTempC
+                        )
+                        try { Wireless.connect(ctx, 0) } catch (e: CancellationException) { throw e } catch (e: Throwable) {}
+                    }
+                    delay(1500)
                 }
                 if (!rootUp) {
-                    fail("the exploit finished, but su did not answer as root. restart the headset, then try again.", start = start, tail = lastTail, check = markedCheck)
+                    exec(cleanupCmd(), 15_000)
+                    fail(
+                        "the exploit finished, but the root shell did not answer. restart the headset, then try again.",
+                        start = start, tail = lastTail, check = markedCheck
+                    )
                     return
                 }
                 state.value = Info(
-                    St.WORKING, "root is live, starting temp root", "wiring the app's root shell", spent, lastTail, c1,
+                    St.WORKING, "root is live, starting temp root", "wiring the app's root shell", spent, lastTail, markedCheck,
                     battery = lastBattery, tempC = lastTempC
                 )
                 val trMsg = ensureTempRoot(ctx)
                 if (TempRoot.active()) {
+                    // Temp root is its own root process now, so the payload can be
+                    // stopped and removed. Read the check before cleanup, so the
+                    // result still shows the headset as rooted.
+                    val doneCheck = readCheck(ctx)
+                    exec(cleanupCmd(), 15_000)
                     state.value = Info(
                         St.SUCCESS, "root ready",
                         "root is live until this headset restarts, and temp root is on. live attach and every root feature " +
                             "work now. $trMsg",
-                        spent, lastTail, readCheck(ctx)
+                        spent, lastTail, doneCheck
                     )
                 } else {
+                    // Keep the payload and su alive so start temp root can work
+                    // again in this boot. Only restore performance mode.
+                    keepPayload = true
+                    exec(PERF_OFF, 8_000)
                     state.value = Info(
                         St.FAILED, "rooted, temp root off",
                         "the headset is rooted until restart, but temp root did not start: $trMsg. " +
@@ -647,6 +715,7 @@ object RootTool {
                     )
                 }
             } else {
+                exec(cleanupCmd(), 15_000)
                 val why = when {
                     failReason.isNotEmpty() -> failReason
                     safetyStop.isNotEmpty() -> safetyStop
@@ -660,7 +729,11 @@ object RootTool {
             }
         } finally {
             if (perfOn || pushed) {
-                runCatching { withContext(NonCancellable) { exec(cleanupCmd(), 15_000) } }
+                if (keepPayload) {
+                    runCatching { withContext(NonCancellable) { exec(PERF_OFF, 8_000) } }
+                } else {
+                    runCatching { withContext(NonCancellable) { exec(cleanupCmd(), 15_000) } }
+                }
             }
             runCatching { local?.delete() }
         }

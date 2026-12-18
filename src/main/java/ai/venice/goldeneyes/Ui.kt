@@ -332,6 +332,7 @@ fun App(ctx: Context) {
     LaunchedEffect(Unit) { load() }
     // Ask the root manager once at start. A granted app answers with no prompt;
     // a headset without root answers at once and patch mode stays in use.
+    LaunchedEffect(Unit) { runCatching { RootTool.recover(ctx) } }
     LaunchedEffect(Unit) { runCatching { Root.check(ctx) } }
     LaunchedEffect(Unit) { runCatching { TempRoot.refresh(ctx) } }
     // Root-only buttons stay hidden while no root is found. The button is on

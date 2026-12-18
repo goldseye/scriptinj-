@@ -196,7 +196,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                             "temp root is on" + (if (temp.source.isNotBlank()) " via ${temp.source}" else "") + ". live attach works now."
                         root == Root.St.READY -> "root is ready"
                         check?.rooted == true -> "this boot is rooted. tap start temp root to let the app use it."
-                        else -> "no root yet. after the root run, temp root starts by itself."
+                        else -> "no root yet. temp root lasts only until a headset restart. after the root run, temp root starts by itself."
                     },
                     color = pal.muted,
                     fontSize = 10.sp
@@ -420,7 +420,10 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                 }
             }
         }
-        val lastRoot = (rootLast ?: savedLast)?.takeIf { it.kind == "root" && (info.st == RootTool.St.IDLE || info.st == RootTool.St.READY) }
+        val lastRoot = (rootLast ?: savedLast)?.takeIf {
+            it.kind == "root" && (info.st == RootTool.St.IDLE || info.st == RootTool.St.READY ||
+                info.st == RootTool.St.WAIT || info.st == RootTool.St.UNSUPPORTED)
+        }
         if (lastRoot != null) {
             Spacer(Modifier.height(8.dp))
             RCard {
@@ -433,7 +436,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        if (lastRoot.ok) "root came up" else "root did not come up",
+                        if (lastRoot.ok) "root came up" else lastRoot.title.ifBlank { "root did not come up" },
                         color = if (lastRoot.ok) pal.good else pal.bad,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
