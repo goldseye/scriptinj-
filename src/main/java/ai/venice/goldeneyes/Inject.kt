@@ -120,7 +120,7 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
         val depth = Prefs.stealth(ctx)
         val base = withContext(Dispatchers.IO) {
             if (pkgName == "manual") {
-                guardScript(pkgName, ByteArray(0), delayMs, depth, false) + "\n" + body
+                guardScript(pkgName, ByteArray(0), delayMs, depth, false) + "\n" + tomahawkBypass(ctx) + "\n" + body
             } else {
                 guardFor(ctx, pkgName, apk, body, delayMs, depth, false)
             }

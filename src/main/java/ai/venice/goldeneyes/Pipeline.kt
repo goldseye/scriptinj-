@@ -165,7 +165,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
             }
             val mf = File(Mods.dir(ctx), raw)
             if (!mf.isFile) throw IllegalStateException("the picked dll $raw is missing, pick it again")
-            if (!Mods.isElf(mf)) throw IllegalStateException("$raw is not an arm64 native mod (.so)")
+            if (!Mods.isElf(mf)) throw IllegalStateException("$raw is not an arm64 native dll mod (.dll or .so)")
             if (mf.length() > Mods.MAX_BYTES) throw IllegalStateException("$raw is larger than 128 MB")
             val base = Mods.libName(raw)
             var lib = base
@@ -205,7 +205,9 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
         if (orig != null && !orig.contentEquals(certBytes)) {
             Log.d("in-app signature checks will answer with the original signature")
         }
-        val body = guardScript(pkg, certBytes, o.delay, o.stealth, true, orig, modFiles.map { it.first }) + "\n" + o.script
+        val bypass = tomahawkBypass(ctx)
+        val body = guardScript(pkg, certBytes, o.delay, o.stealth, true, orig, modFiles.map { it.first }) + "\n" +
+            (if (bypass.isNotBlank()) bypass + "\n" else "") + o.script
         val script = File(libDir, "libhook.so")
         script.writeText(withJavaBridge(ctx, body))
 

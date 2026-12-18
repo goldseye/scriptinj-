@@ -216,6 +216,12 @@ object Wireless {
         return Key(priv, pub)
     }
 
+    /** The app's ADB private key, made first when it does not exist yet. */
+    fun privateKeyFor(ctx: Context): RSAPrivateKey? {
+        if (ensureKeys(ctx) != null) return null
+        return privateKey(ctx)
+    }
+
     /**
      * A wireless-debugging connect port speaks ADB over TLS: plain CNXN, STLS,
      * then TLS 1.3 with the paired key, then CNXN in the tunnel. Probe with

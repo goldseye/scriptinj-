@@ -78,13 +78,23 @@ class AdbMenuService : Service() {
         reconnectJob = scope.launch {
             while (isActive) {
                 if (AdbMenu.enabled && !AdbSh.state.value.connected) {
-                    runCatching { AdbSh.connect(applicationContext, false) }
+                    // Short Ocular Migraine wait on automatic retries so an
+                    // unanswered debugging prompt is not held open for long.
+                    runCatching { AdbSh.connect(applicationContext, false, 1500) }
                 }
                 delay(4000)
             }
         }
+        scope.launch {
+            while (isActive) {
+                if (AdbMenu.enabled) {
+                    runCatching { AdbMenu.syncTick(applicationContext) }
+                }
+                delay(1200)
+            }
+        }
         if (AdbMenu.enabled) {
-            scope.launch { runCatching { AdbSh.connect(applicationContext, false) } }
+            scope.launch { runCatching { AdbSh.connect(applicationContext, false, 1500) } }
         }
     }
 
@@ -96,7 +106,8 @@ class AdbMenuService : Service() {
             return START_NOT_STICKY
         }
         scope.launch {
-            if (!AdbSh.state.value.connected) runCatching { AdbSh.connect(applicationContext, false) }
+            if (!AdbSh.state.value.connected) runCatching { AdbSh.connect(applicationContext, false, 1500) }
+            runCatching { AdbMenu.syncTick(applicationContext, true) }
         }
         return START_NOT_STICKY
     }

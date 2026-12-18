@@ -517,7 +517,7 @@ fun App(ctx: Context) {
                                     Pg.PICK -> Picker(
                                         apps = apps,
                                         error = scanError,
-                                        title = if (mode == 1) "patch which game?" else "spawn into which game?",
+                                        title = if (mode == 1) (if (pickScripts.isEmpty()) "patch which game with dll mods?" else "patch which game?") else "spawn into which game?",
                                         scripts = pickScripts,
                                         onScripts = { pickScripts = it },
                                         install = pickInstall,
@@ -528,6 +528,7 @@ fun App(ctx: Context) {
                                         onMods = { pickMods = it },
                                         initialQuery = pickFilter,
                                         hint = pickHint,
+                                        dllOnly = mode == 1 && pickScripts.isEmpty(),
                                         onBack = { pickFilter = ""; pickHint = ""; scr = Pg.HOME },
                                         onRefresh = { apps = null; load() },
                                         onPick = { t ->
@@ -718,26 +719,30 @@ fun App(ctx: Context) {
                                         picked = pickMods,
                                         onPicked = { pickMods = it },
                                         onSay = ::say,
-                                        onPreset = { p ->
-                                            mode = 1
-                                            pickScripts = listOf(p.script)
-                                            pickInstall = installAfter
-                                            pickFilter = p.match
-                                            pickHint = p.name
-                                            scr = Pg.PICK
-                                        },
                                         onPatch = {
+                                            val present = Mods.list(ctx).map { it.name }.toSet()
                                             mode = 1
                                             pickScripts = emptyList()
+                                            pickMods = pickMods.filter { it in present }
                                             pickInstall = installAfter
                                             pickFilter = ""
-                                            pickHint = ""
-                                            scr = Pg.PICK
+                                            pickHint = "dll loader: dll mods only"
+                                            if (pickMods.isEmpty()) say("pick at least one dll mod on the dll loader screen first", false) else scr = Pg.PICK
                                         },
                                         onBack = { scr = Pg.HOME }
                                     )
 
-                                    Pg.ADB -> AdbMenuPage(onBack = { scr = Pg.HOME })
+                                    Pg.ADB -> AdbMenuPage(
+                                        onBack = { scr = Pg.HOME },
+                                        onPatch = {
+                                            mode = 1
+                                            pickScripts = listOf("goldeneyes.js")
+                                            pickInstall = installAfter
+                                            pickFilter = ""
+                                            pickHint = ""
+                                            scr = Pg.PICK
+                                        }
+                                    )
                                 }
                             }
                         }
@@ -1279,9 +1284,9 @@ private fun Home(connected: Boolean, root: Root.St, hideRoot: Boolean, defaultNa
         Spacer(Modifier.height(18.dp))
         SectionLabel("scripts")
         Spacer(Modifier.height(8.dp))
-        Tile(9, Ic.TARGET, "Goldeneyes ADB menu", "toggable debug menu with keybinds that runs over ADB in every game. overlay is optional.", true, appear, 150, onTile)
+        Tile(9, Ic.TARGET, "Goldeneyes ADB menu", "refined debug menu with keybinds for any Unity game. no headlock. long arms, flight, teleport, flips, Ocular Migraine and 60 Hz tools.", true, appear, 150, onTile)
         Spacer(Modifier.height(9.dp))
-        Tile(8, Ic.BOX, "dll loader", "load native dll mods at game start, with a preset for every game script.", true, appear, 160, onTile)
+        Tile(8, Ic.BOX, "dll loader", "load native arm64 dll mods (.dll or .so files) at game start in a patched copy. dll mods only, no scripts. bypasses Tomahawk anti-cheat.", true, appear, 160, onTile)
         Spacer(Modifier.height(9.dp))
         Tile(3, Ic.CODE, "scripts", "write, paste, import and use your scripts.", true, appear, 200, onTile)
         Spacer(Modifier.height(9.dp))
@@ -1380,7 +1385,8 @@ private fun Picker(
     pickedMods: List<String> = emptyList(),
     onMods: (List<String>) -> Unit = {},
     initialQuery: String = "",
-    hint: String = ""
+    hint: String = "",
+    dllOnly: Boolean = false
 ) {
     val pal = LocalPal.current
     val ctx = LocalContext.current
@@ -1421,9 +1427,10 @@ private fun Picker(
         }
         Spacer(Modifier.height(10.dp))
         if (hint.isNotBlank()) {
-            Text("dll preset: $hint - pick the game below", color = pal.gold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text("$hint - pick the game below", color = pal.gold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(4.dp))
         }
+        if (!dllOnly) {
         val names = presetDir(ctx).listFiles()?.filter { it.isFile && it.name.endsWith(".js") }
             ?.sortedBy { it.name.lowercase() }?.map { it.name } ?: emptyList()
         // A name can stay picked after its file is gone. Show it as its own
@@ -1479,6 +1486,7 @@ private fun Picker(
                     }
                 }
             }
+        }
         }
         if (showInstall) {
             Spacer(Modifier.height(8.dp))
@@ -2304,12 +2312,11 @@ private fun Help(onClose: () -> Unit) {
         Spacer(Modifier.height(14.dp))
         Text("dll loader", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Text(
-            "loads native dll mods when a patched game starts, like MelonLoader does on PC. import .so files on the " +
-                "dll loader screen: each one goes into the patched copy as a native library and the guard loads it after " +
-                "the game engine is up. pick the dll mods in the patch picker, or tap a game preset to jump straight " +
-                "to the picker with that game's script and search filled in. managed .dll files need MelonLoader's " +
-                ".net runtime and are not loaded. dll mods only load in a patched copy; live attach and spawn do not load them. " +
-                "each load is logged in logcat as [ge] dll loaded or [ge] dll failed.",
+            "loads native dll mods when a patched game starts, like MelonLoader does on PC. a dll mod is a native arm64 " +
+                "library named .dll or .so. import dll files on the dll loader screen: each one goes into the patched copy as a native library and the guard loads it after " +
+                "the game engine is up. this screen loads dll mods only and never attaches a script. pick the dll mods in the patch picker. " +
+                "managed .net .dll files need MelonLoader's .net runtime and are refused with a clear message. dll mods only load in a patched copy; live attach and spawn do not load them. " +
+                "each load is logged in logcat as [ge] dll loaded or [ge] dll failed. the guard and tomahawk.js hide this app and bypass Tomahawk anti-cheat checks.",
             color = pal.muted,
             fontSize = 12.sp
         )

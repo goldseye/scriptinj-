@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /**
  * App page for the Goldeneyes ADB menu. Every feature can be switched and
@@ -51,7 +53,7 @@ import kotlinx.coroutines.launch
  * is optional: turn it on and off from this page.
  */
 @Composable
-fun AdbMenuPage(onBack: () -> Unit) {
+fun AdbMenuPage(onBack: () -> Unit, onPatch: () -> Unit = {}) {
     val ctx = LocalContext.current
     val pal = LocalPal.current
     val scope = rememberCoroutineScope()
@@ -75,7 +77,7 @@ fun AdbMenuPage(onBack: () -> Unit) {
     }
     LaunchedEffect(Unit) {
         while (true) {
-            delay(350)
+            delay(500)
             live++
         }
     }
@@ -130,7 +132,8 @@ fun AdbMenuPage(onBack: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 Text("Goldeneyes ADB menu", color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "toggles, keybinds and the open key. works over this app's own root or wireless ADB shell, no Ocular Migraine needed.",
+                    "a refined debug menu that works in any Unity game. no headlock: the mods run inside the game " +
+                        "through goldeneyes.js, so head tracking and hands stay normal.",
                     color = pal.muted,
                     fontSize = 11.sp
                 )
@@ -145,7 +148,7 @@ fun AdbMenuPage(onBack: () -> Unit) {
                     Text("menu power", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        if (enabled) "running. features and keybinds are live in every game." else "off. turn on to start the shell and keybinds.",
+                        if (enabled) "running. features are live in the running game, with no headlock." else "off. turn on to start the shell, find the game and load the menu.",
                         color = pal.muted,
                         fontSize = 10.sp
                     )
@@ -160,7 +163,7 @@ fun AdbMenuPage(onBack: () -> Unit) {
         Box2 {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("shell", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text("shell  ·  " + AdbMenu.shellModeLabel(), color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     Text(
                         if (shState.connected) "connected" else "offline",
                         color = if (shState.connected) pal.good else pal.muted,
@@ -171,11 +174,18 @@ fun AdbMenuPage(onBack: () -> Unit) {
                 Spacer(Modifier.height(2.dp))
                 Text(shState.note, color = pal.muted, fontSize = 10.sp)
                 Spacer(Modifier.height(2.dp))
-                Text("live: " + AdbMenu.firingNow(), color = pal.gold, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                Spacer(Modifier.height(4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Pill("reconnect", false, onClick = { AdbMenu.action(ctx, "st_reconnect") })
-                    Pill("relearn controllers", false, onClick = { AdbMenu.action(ctx, "st_relearn") })
+                Text(AdbMenu.activeSummary() + "  ·  " + AdbMenu.linkLabel(), color = pal.gold, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                Spacer(Modifier.height(2.dp))
+                Text("attached: " + AdbMenu.infoValue("st_i_attach"), color = pal.muted, fontSize = 10.sp)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Pill("reconnect", false, onClick = { AdbMenu.action(ctx, AdbMenu.ST_RECONNECT) })
+                    Pill("Ocular Migraine ADB", AdbSh.state.value.mode == AdbSh.Mode.OCULAR) {
+                        AdbMenu.action(ctx, AdbMenu.ST_OCULAR)
+                        status = "connecting to Ocular Migraine on port 5555..."
+                        statusBad = false
+                    }
+                    Pill("patch a game", false) { onPatch() }
                 }
             }
         }
@@ -191,8 +201,8 @@ fun AdbMenuPage(onBack: () -> Unit) {
                         Text(
                             when {
                                 !canOverlay -> "not allowed yet. tap grant, allow display over other apps, then come back."
-                                overlay -> "shown. press the open key in a game to hide it."
-                                else -> "hidden. press the open key in any game to show it. the page below works without the overlay."
+                                overlay -> "shown. it is a flat panel in your own app, never a headlock."
+                                else -> "hidden. the in-game world panel (open key in the game) has the gameplay features; the Display, Ocular Migraine and 60 Hz tools are on this page."
                             },
                             color = pal.muted,
                             fontSize = 10.sp
@@ -219,7 +229,7 @@ fun AdbMenuPage(onBack: () -> Unit) {
                     }
                 }
                 Spacer(Modifier.height(4.dp))
-                Text("default is A button. pressing it opens or closes Goldeneyes ADB menu in any game.", color = pal.muted, fontSize = 10.sp)
+                Text("default is A. in the game it opens the in-game Goldeneyes panel. an old menu left headlock on? tap Fix Stuck Headlock in Settings.", color = pal.muted, fontSize = 10.sp)
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -230,10 +240,15 @@ fun AdbMenuPage(onBack: () -> Unit) {
                 Text("what works where", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    "Every feature below is driven by this app's own ADB shell (root su or wireless debugging), so no other app is needed. " +
-                        "Movement, camera and player mods use the Oculus headlock: your head view is taken over while one of them fires, and that is what makes controller movement feel odd. " +
-                        "Gorilla Tag blocks ADB fly and ADB long arms. For Gorilla Tag use the gtagmenu.js script: it has real long arms with Arm Reach and wrist flight, with no headlock. " +
-                        "Long arms by IPD was removed from this menu on purpose because it only shrank the world view.",
+                    "No headlock is used anywhere in this menu. Flight, orbit, teleport, long arms, pull, flips and chaos spin " +
+                        "are done by goldeneyes.js inside the running Unity game, so they work for any game, not just Gorilla Tag. " +
+                        "The script loads by itself when the app has root and a Unity game comes to the front, or when you patch a game " +
+                        "with goldeneyes.js (use patch a game above, or the patch a game button on the dll loader screen). Without root, patch the game with this menu. " +
+                        "If you already have a patched copy of that game without goldeneyes.js inside it, live attach is skipped for patched copies: patch it again with this menu. " +
+                        "Pull is best effort: a server controlled player can snap back. " +
+                        "Ocular Migraine opens ADB on port 5555: open Ocular Migraine, tap Ocular Migraine ADB, and accept the headset prompt once. " +
+                        "For 60: tap 60 Hz Display on Quest 1 or 2. On Quest 3 or Pro tap 60 Hz Split (Swap x2): 120 Hz with swap interval 2 " +
+                        "records and runs at 60, the same trick as Ocular Migraine's swap interval. Recording FPS and eye are on the Display tab too.",
                     color = pal.muted,
                     fontSize = 10.sp
                 )
@@ -355,24 +370,7 @@ private fun AdbFeatureCard(
                         }
                     }
                     if (isMod && keyEdit == f.id) {
-                        Spacer(Modifier.height(8.dp))
-                        Text("choose a keybind for " + f.title, color = pal.muted, fontSize = 10.sp)
-                        Spacer(Modifier.height(4.dp))
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val cur = AdbMenu.keyOf(f)
-                            Pill(AdbInput.chip(AdbInput.NONE), cur == AdbInput.NONE, onClick = {
-                                AdbMenu.setKey(f, AdbInput.NONE)
-                                onKeyEdit(null)
-                                onAction("keybind for " + f.title + " cleared", false)
-                            })
-                            for (k in AdbInput.KEYS) {
-                                Pill(AdbInput.chip(k), cur == k, onClick = {
-                                    AdbMenu.setKey(f, k)
-                                    onKeyEdit(null)
-                                    onAction(f.title + " keybind set to " + AdbInput.label(k), false)
-                                })
-                            }
-                        }
+                        KeyChooser(f, onKeyEdit, onAction)
                     }
                 }
             }
@@ -387,11 +385,33 @@ private fun AdbFeatureCard(
                     Spacer(Modifier.height(2.dp))
                     Text(f.desc, color = pal.muted, fontSize = 10.sp)
                     Spacer(Modifier.height(6.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        f.labels.forEachIndexed { i, lab ->
-                            Pill(lab, cur == i, onClick = {
-                                if (isMod) AdbMenu.setModChoice(f, i) else AdbMenu.setPropChoice(f, i)
-                            })
+                    if (isMod && f.id != AdbMenu.C_DIR && f.labels.size > 1) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                f.labels.getOrNull(cur) ?: "",
+                                color = pal.gold,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.width(86.dp)
+                            )
+                            Slider(
+                                value = cur.toFloat(),
+                                onValueChange = { v ->
+                                    val i = v.roundToInt().coerceIn(0, f.labels.size - 1)
+                                    if (i != AdbMenu.choice(f.id, f.def)) AdbMenu.setModChoice(f, i)
+                                },
+                                valueRange = 0f..(f.labels.size - 1).toFloat(),
+                                steps = (f.labels.size - 2).coerceAtLeast(0),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    } else {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            f.labels.forEachIndexed { i, lab ->
+                                Pill(lab, cur == i, onClick = {
+                                    if (isMod) AdbMenu.setModChoice(f, i) else AdbMenu.setPropChoice(f, i)
+                                })
+                            }
                         }
                     }
                 }
@@ -400,23 +420,59 @@ private fun AdbFeatureCard(
         }
         AdbType.ACTION -> {
             Box2 {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(f.title, color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(2.dp))
-                        Text(f.desc, color = pal.muted, fontSize = 10.sp)
+                Column {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(f.title, color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(2.dp))
+                            Text(f.desc, color = pal.muted, fontSize = 10.sp)
+                        }
+                        if (f.inGame) {
+                            Spacer(Modifier.width(6.dp))
+                            Pill(
+                                "key " + AdbInput.chip(AdbMenu.keyOf(f)),
+                                keyEdit == f.id,
+                                onClick = { onKeyEdit(if (keyEdit == f.id) null else f.id) }
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Pill("run", false, onClick = {
+                            AdbMenu.action(ctx, f.id)
+                            onAction(f.title, false)
+                        })
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Pill("run", false, onClick = {
-                        AdbMenu.action(ctx, f.id)
-                        onAction(f.title, false)
-                    })
+                    if (f.inGame && keyEdit == f.id) {
+                        KeyChooser(f, onKeyEdit, onAction)
+                    }
                 }
             }
             Spacer(Modifier.height(5.dp))
+        }
+    }
+}
+
+@Composable
+private fun KeyChooser(f: AdbFeature, onKeyEdit: (String?) -> Unit, onAction: (String, Boolean) -> Unit) {
+    val pal = LocalPal.current
+    Spacer(Modifier.height(8.dp))
+    Text("choose a keybind for " + f.title, color = pal.muted, fontSize = 10.sp)
+    Spacer(Modifier.height(4.dp))
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val cur = AdbMenu.keyOf(f)
+        Pill(AdbInput.chip(AdbInput.NONE), cur == AdbInput.NONE, onClick = {
+            AdbMenu.setKey(f, AdbInput.NONE)
+            onKeyEdit(null)
+            onAction("keybind for " + f.title + " cleared", false)
+        })
+        for (k in AdbInput.KEYS) {
+            Pill(AdbInput.chip(k), cur == k, onClick = {
+                AdbMenu.setKey(f, k)
+                onKeyEdit(null)
+                onAction(f.title + " keybind set to " + AdbInput.label(k), false)
+            })
         }
     }
 }

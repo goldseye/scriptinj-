@@ -46,10 +46,10 @@ const GE_PLAY = "$PLAY";
 const GE_DOLLAR = String.fromCharCode(36);
 const GE_MODS = [${nativeMods.joinToString(", ") { "\"$it\"" }}];
 const GE_MODS_WAIT = ["libil2cpp.so", "libunity.so", "libmono.so", "libmonobdwgc-2.0.so"];
-const GE_NOISE = /frida|gum-js|gumjs|linjector|unityext|gadget|libhook|\.ge-live\.js|re\.frida|\.gmaps|\.gcmd|\.gstatus|\.gtcp|\.gunix|ge-upload|ge-part|ge-next|ge-run|ge-tr-|\/data\/local\/tmp|\/data\/adb|debug_ramdisk|magisk|kernelsu|\bksu\b|\.fs\b|\.fi\b|libgemod_/i;
+const GE_NOISE = /frida|ocularmigraine|golds\.script\.inj|gum-js|gumjs|linjector|unityext|gadget|libhook|\.ge-live\.js|re\.frida|\.gmaps|\.gcmd|\.gstatus|\.gtcp|\.gunix|ge-upload|ge-part|ge-next|ge-run|ge-tr-|\/data\/local\/tmp|\/data\/adb|debug_ramdisk|magisk|kernelsu|\bksu\b|\.fs\b|\.fi\b|libgemod_/i;
 const GE_THREAD_NOISE = /frida|gum|linjector|gadget|gmain|pool-frida|gdbus|unityext|libhook/i;
-const GE_HIDE_PATH = /frida|gum-js|gumjs|linjector|unityext|libhook|gadget|\.ge-live\.js|ge-upload-|ge-part-|ge-next-|ge-run-|\.gmaps|\.gcmd|\.gcomm|\.gstatus|\.gtcp6?|\.gunix|\.gminfo|\.gmounts|\.gps\d+\.tmp\b|(?:^|\/)(?:\.fs|\.fi|\.s\.js|\.fi\.log|\.gm|\.sp\.js|\.sp\.log|re\.frida(?:\.server)?)(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:x?bin|sbin)\/(?:su|daemonsu|busybox)(?:\/|\b)|(?:^|\/)system\/bin\/failsafe\/su(?:\/|\b)|(?:^|\/)system\/sd\/xbin\/su(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:app|priv-app)\/[^\/]*(?:superuser|supersu|magisk|kernelsu|kingroot|rootcloak)[^\/]*\.apk(?:\/|\b)|(?:^|\/)sbin\/su(?:\/|\b)|(?:^|\/)su\/bin\/su(?:\/|\b)|(?:^|\/)debug_ramdisk(?:\/|\b)|(?:^|\/)data\/local\/(?:x?bin\/)?su(?:\/|\b)|(?:^|\/)data\/local\/x?bin\/daemonsu(?:\/|\b)|(?:^|\/)system\/(?:app|priv-app)\/Superuser\.apk(?:\/|\b)|(?:^|\/)data\/adb(?:\/|\b)|(?:^|\/)data\/local\/tmp(?:\/|\b)|(?:^|\/)dev\/\.?magisk(?:\/|\b)|(?:^|\/)[^\/]*magisk[^\/]*(?:\/|\b)|(?:^|\/)[^\/]*(?:kernelsu|ksud|\.ksu)[^\/]*(?:\/|\b)|libgemod_/i;
-const GE_HIDE_NAME = /^(su|daemonsu|busybox|magisk|magiskhide|magiskd|magiskinit|magiskpolicy|resetprop|ksud|kernelsu|superuser\.apk|frida-server|frida-inject|\.magisk.*|\.ksu.*|ge-tr-.*|\.ge-.*|re\.frida.*|\.gmaps|\.gstatus|\.gtcp.*|\.gunix|\.gminfo|\.gmounts|\.gps\d+\.tmp|\.ge-live\.js|\.gcmd|\.gcomm|libgemod_.*)$/i;
+const GE_HIDE_PATH = /frida|ocularmigraine|golds\.script\.inj|gum-js|gumjs|linjector|unityext|libhook|gadget|\.ge-live\.js|ge-upload-|ge-part-|ge-next-|ge-run-|\.gmaps|\.gcmd|\.gcomm|\.gstatus|\.gtcp6?|\.gunix|\.gminfo|\.gmounts|\.gps\d+\.tmp\b|(?:^|\/)(?:\.fs|\.fi|\.s\.js|\.fi\.log|\.gm|\.sp\.js|\.sp\.log|re\.frida(?:\.server)?)(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:x?bin|sbin)\/(?:su|daemonsu|busybox)(?:\/|\b)|(?:^|\/)system\/bin\/failsafe\/su(?:\/|\b)|(?:^|\/)system\/sd\/xbin\/su(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:app|priv-app)\/[^\/]*(?:superuser|supersu|magisk|kernelsu|kingroot|rootcloak)[^\/]*\.apk(?:\/|\b)|(?:^|\/)sbin\/su(?:\/|\b)|(?:^|\/)su\/bin\/su(?:\/|\b)|(?:^|\/)debug_ramdisk(?:\/|\b)|(?:^|\/)data\/local\/(?:x?bin\/)?su(?:\/|\b)|(?:^|\/)data\/local\/x?bin\/daemonsu(?:\/|\b)|(?:^|\/)system\/(?:app|priv-app)\/Superuser\.apk(?:\/|\b)|(?:^|\/)data\/adb(?:\/|\b)|(?:^|\/)data\/local\/tmp(?:\/|\b)|(?:^|\/)dev\/\.?magisk(?:\/|\b)|(?:^|\/)[^\/]*magisk[^\/]*(?:\/|\b)|(?:^|\/)[^\/]*(?:kernelsu|ksud|\.ksu)[^\/]*(?:\/|\b)|libgemod_/i;
+const GE_HIDE_NAME = /^(su|daemonsu|busybox|magisk|magiskhide|magiskd|magiskinit|magiskpolicy|resetprop|ksud|kernelsu|superuser\.apk|frida-server|frida-inject|ocularmigraine.*|golds\.script\.inj|\.magisk.*|\.ksu.*|ge-tr-.*|\.ge-.*|re\.frida.*|\.gmaps|\.gstatus|\.gtcp.*|\.gunix|\.gminfo|\.gmounts|\.gps\d+\.tmp|\.ge-live\.js|\.gcmd|\.gcomm|libgemod_.*)$/i;
 const GE_ROOT_PKGS = [
   'com.topjohnwu.magisk', 'io.github.huskydg.magisk', 'io.github.vvb2060.magisk',
   'com.noshufou.android.su', 'com.noshufou.android.su.elite', 'eu.chainfire.supersu',
@@ -64,6 +64,14 @@ const GE_ROOT_PKGS = [
   'com.superuser', 'com.kingroot.kingo', 'com.topjohnwu.magisk.debug', 'io.github.a13e300.ksuwebui',
   'io.github.huskydg.magisk.debug', 'io.github.vvb2060.magisk.debug'
 ];
+// Patcher, mod menu helper and Frida packages are hidden from the game.
+const GE_HIDE_PKG = /^(golds\.script\.inj|ai\.venice\.goldeneyes|.*ocularmigraine.*|re\.frida.*|.*frida.*|com\.petermg\..*)$/i;
+function geHidePkg(n) {
+  try {
+    const s = String(n);
+    return GE_ROOT_PKGS.indexOf(s) >= 0 || GE_HIDE_PKG.test(s);
+  } catch (e) { return false; }
+}
 const GE_PROPS = {
   'ro.debuggable': '0',
   'ro.secure': '1',
@@ -977,7 +985,7 @@ function geJavaRootHooks() {
     const gp = APM.getPackageInfo.overload('java.lang.String', 'int');
     gp.implementation = function (name, flags) {
       const n = String(name);
-      if (GE_ROOT_PKGS.indexOf(n) >= 0) {
+      if (geHidePkg(n)) {
         const NF = Java.use(nfName);
         throw NF[GE_DOLLAR + 'new'](n);
       }
@@ -994,7 +1002,7 @@ function geJavaRootHooks() {
             const pi = list.get(i);
             let n = '';
             try { n = String(pi.packageName.value); } catch (e) {}
-            if (GE_ROOT_PKGS.indexOf(n) < 0) out.add(pi);
+            if (!geHidePkg(n)) out.add(pi);
           }
           return out;
         } catch (e) { return list; }
@@ -1006,7 +1014,7 @@ function geJavaRootHooks() {
       const gp2 = APM.getPackageInfo.overload('java.lang.String', fl);
       gp2.implementation = function (name, flags) {
         const n = String(name);
-        if (GE_ROOT_PKGS.indexOf(n) >= 0) {
+        if (geHidePkg(n)) {
           const NF = Java.use(nfName);
           throw NF[GE_DOLLAR + 'new'](n);
         }
@@ -1019,7 +1027,7 @@ function geJavaRootHooks() {
       gv.implementation = function (vp, flags) {
         let n = '';
         try { n = String(vp.getPackageName()); } catch (e) {}
-        if (GE_ROOT_PKGS.indexOf(n) >= 0) {
+        if (geHidePkg(n)) {
           const NF = Java.use(nfName);
           throw NF[GE_DOLLAR + 'new'](n);
         }
@@ -1032,7 +1040,7 @@ function geJavaRootHooks() {
       gv2.implementation = function (vp, flags) {
         let n = '';
         try { n = String(vp.getPackageName()); } catch (e) {}
-        if (GE_ROOT_PKGS.indexOf(n) >= 0) {
+        if (geHidePkg(n)) {
           const NF = Java.use(nfName);
           throw NF[GE_DOLLAR + 'new'](n);
         }
@@ -1043,7 +1051,7 @@ function geJavaRootHooks() {
       const gai = APM.getApplicationInfo.overload('java.lang.String', 'int');
       gai.implementation = function (name, flags) {
         const n = String(name);
-        if (GE_ROOT_PKGS.indexOf(n) >= 0) {
+        if (geHidePkg(n)) {
           const NF = Java.use(nfName);
           throw NF[GE_DOLLAR + 'new'](n);
         }
@@ -1055,7 +1063,7 @@ function geJavaRootHooks() {
       const gai2 = APM.getApplicationInfo.overload('java.lang.String', fl);
       gai2.implementation = function (name, flags) {
         const n = String(name);
-        if (GE_ROOT_PKGS.indexOf(n) >= 0) {
+        if (geHidePkg(n)) {
           const NF = Java.use(nfName);
           throw NF[GE_DOLLAR + 'new'](n);
         }
@@ -1074,7 +1082,7 @@ function geJavaRootHooks() {
             const pi = list.get(i);
             let n = '';
             try { n = String(pi.packageName.value); } catch (e) {}
-            if (GE_ROOT_PKGS.indexOf(n) < 0) out.add(pi);
+            if (!geHidePkg(n)) out.add(pi);
           }
           return out;
         } catch (e) { return list; }
@@ -1088,7 +1096,7 @@ function geJavaRootHooks() {
           const ai = list.get(i);
           let n = '';
           try { n = String(ai.packageName.value); } catch (e) {}
-          if (GE_ROOT_PKGS.indexOf(n) < 0) out.add(ai);
+          if (!geHidePkg(n)) out.add(ai);
         }
         return out;
       } catch (e) { return list; }
@@ -1106,6 +1114,73 @@ function geJavaRootHooks() {
       ga2.implementation = function (flags) {
         const list = ga2.call(this, flags);
         try { return filterApps(list); } catch (e) { return list; }
+      };
+    } catch (e) {}
+  } catch (e) {}
+}
+
+// Filters hidden packages out of ActivityManager process, task and service lists.
+function geJavaActivityHooks() {
+  const filterList = function (list, nameOf) {
+    try {
+      if (list === null || list === undefined) return list;
+      const ArrayList = Java.use('java.util.ArrayList');
+      const out = ArrayList[GE_DOLLAR + 'new']();
+      for (let i = 0; i < list.size(); i++) {
+        const item = list.get(i);
+        let n = '';
+        try { n = String(nameOf(item) || ''); } catch (e) {}
+        if (!geHidePkg(n)) out.add(item);
+      }
+      return out;
+    } catch (e) { return list; }
+  };
+  try {
+    const AM = Java.use('android.app.ActivityManager');
+    try {
+      const m = AM.getRunningAppProcesses.overload();
+      m.implementation = function () {
+        const list = m.call(this);
+        return filterList(list, function (p) { return p.processName.value; });
+      };
+    } catch (e) {}
+    try {
+      const m = AM.getRunningTasks.overload('int');
+      m.implementation = function (max) {
+        const list = m.call(this, max);
+        return filterList(list, function (t) {
+          try {
+            if (t.topActivity.value) return t.topActivity.value.getPackageName();
+            if (t.baseActivity.value) return t.baseActivity.value.getPackageName();
+          } catch (e) {}
+          return '';
+        });
+      };
+    } catch (e) {}
+    try {
+      const m = AM.getRunningServices.overload('int');
+      m.implementation = function (max) {
+        const list = m.call(this, max);
+        return filterList(list, function (s) {
+          try {
+            if (s.service.value) return s.service.value.getPackageName();
+            if (s.process.value) return s.process.value;
+          } catch (e) {}
+          return '';
+        });
+      };
+    } catch (e) {}
+    try {
+      const m = AM.getRecentTasks.overload('int', 'int');
+      m.implementation = function (max, flags) {
+        const list = m.call(this, max, flags);
+        return filterList(list, function (t) {
+          try {
+            if (t.topActivity.value) return t.topActivity.value.getPackageName();
+            if (t.baseIntent.value) return t.baseIntent.value.getComponent().getPackageName();
+          } catch (e) {}
+          return '';
+        });
       };
     } catch (e) {}
   } catch (e) {}
@@ -1257,7 +1332,7 @@ function geJavaCertHooks() {
             let text = existing;
             if (text === null || text === undefined || text.length < need) text = Java.array('char', hex.split(''));
             else for (let i = 0; i < need; i++) text[i] = hex.charAt(i);
-            if (outLen !== null && outLen !== undefined && outLen.length > 0) outLen[0] = need / 2;
+            if (outLen !== null && outLen !== undefined && outLen.length > 0) outLen[0] = need;
             return text;
           }
         } catch (e) {}
@@ -1342,6 +1417,7 @@ function geJavaHooks() {
       try { if (GE_JAVA) geJavaCertHooks(); } catch (e) {}
       try { if (GE_JAVA) geJavaPsHook(); } catch (e) {}
       try { if (GE_JAVA) geJavaRootHooks(); } catch (e) {}
+      try { if (GE_JAVA) geJavaActivityHooks(); } catch (e) {}
       try { geJavaBuildHooks(); } catch (e) {}
       try { geJavaSettingsHooks(); } catch (e) {}
     });

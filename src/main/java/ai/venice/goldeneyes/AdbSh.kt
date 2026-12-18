@@ -8,6 +8,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
+import java.io.File
 import java.io.InputStreamReader
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executors
@@ -15,15 +16,16 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Shell backend for the Goldeneyes ADB menu. It uses the app's own root
- * shell or its own wireless debugging link, so no external ADB helper app
- * (and no Ocular Migraine style permission keeper) is needed.
+ * shell, its own wireless debugging link, or the localhost:5555 ADB port that
+ * Ocular Migraine opens, so no other helper is needed.
  *
- * Root and wireless links get a persistent shell: commands are written to
- * stdin and a dedicated reader streams `getevent` output. When only a one
- * shot root command is possible, commands still run but keybinds are off.
+ * Root, wireless and Ocular Migraine links get a persistent shell: commands
+ * are written to stdin and a dedicated reader streams `getevent` output. When
+ * only a one shot root command is possible, commands still run but keybinds
+ * are off.
  */
 object AdbSh {
-    enum class Mode { NONE, SU, WIRELESS, SLOW }
+    enum class Mode { NONE, SU, WIRELESS, OCULAR, SLOW }
     data class St(val connected: Boolean, val mode: Mode, val note: String)
 
     val state = MutableStateFlow(St(false, Mode.NONE, "offline"))
@@ -33,6 +35,7 @@ object AdbSh {
 
     private val gate = Mutex()
     @Volatile private var conn: Channel? = null
+    @Volatile private var plain: AdbLink? = null
     @Volatile private var mode = Mode.NONE
     @Volatile private var appCtx: Context? = null
 
@@ -112,15 +115,21 @@ object AdbSh {
     private fun lost() {
         if (mode == Mode.NONE) return
         val c = conn
+        val p = plain
         mode = Mode.NONE
         conn = null
+        plain = null
         stopEventReader()
         c?.close()
+        runCatching { p?.close() }
         setState(St(false, Mode.NONE, "link lost, retrying"))
     }
 
-    /** Connects over root su or the wireless debugging link. Call from a background thread. */
-    suspend fun connect(ctx: Context, ask: Boolean = false): Boolean = gate.withLock {
+    /**
+     * Connects over root su, the wireless debugging link, or the Ocular
+     * Migraine localhost:5555 port. Call from a background thread.
+     */
+    suspend fun connect(ctx: Context, ask: Boolean = false, ocularWaitMs: Int = 5000): Boolean = gate.withLock {
         withContext(Dispatchers.IO) {
             appCtx = ctx.applicationContext
             if (mode != Mode.NONE && state.value.connected) return@withContext true
@@ -129,7 +138,7 @@ object AdbSh {
 
             // 1. A real root shell: persistent sh over su.
             if (rootOk && Root.suReady()) {
-                val p = Root.stream("sh")
+                val p = runCatching { Root.stream("sh") }.getOrNull()
                 if (p != null) {
                     try { Thread.sleep(140) } catch (e: InterruptedException) {}
                     if (p.isAlive) {
@@ -155,7 +164,7 @@ object AdbSh {
 
             // 2. Wireless debugging: interactive shell over the paired link.
             if (Wireless.live()) {
-                val raw = Wireless.rawShell("")
+                val raw = runCatching { Wireless.rawShell("") }.getOrNull()
                 if (raw != null) {
                     conn = Channel(
                         { bytes -> raw.write(bytes) },
@@ -168,7 +177,38 @@ object AdbSh {
                 }
             }
 
-            // 3. One shot root (temp root, or su without a persistent sh).
+            // 3. Ocular Migraine: it runs `adb tcpip 5555`, so adbd listens on
+            //    localhost:5555 with plain ADB. The first time the headset asks
+            //    on screen to allow this app's ADB key.
+            var ocularErr = ""
+            val key = runCatching { Wireless.privateKeyFor(ctx) }.getOrNull()
+            if (key != null) {
+                val link = try {
+                    AdbLink.connectPlain("127.0.0.1", 5555, key, 1200, 1000, ocularWaitMs)
+                } catch (e: Exception) {
+                    ocularErr = e.message ?: "Ocular Migraine ADB did not answer"
+                    null
+                }
+                if (link != null) {
+                    val raw = runCatching { link.rawShell("") }.getOrNull()
+                    if (raw != null) {
+                        plain = link
+                        conn = Channel(
+                            { bytes -> raw.write(bytes) },
+                            { lost() },
+                            { runCatching { raw.close() } }
+                        )
+                        mode = Mode.OCULAR
+                        ctx.getSharedPreferences("ge_adb_shell", Context.MODE_PRIVATE).edit().putBoolean("ocular_ok", true).apply()
+                        setState(St(true, Mode.OCULAR, "ocular migraine adb (localhost:5555)"))
+                        return@withContext true
+                    }
+                    runCatching { link.close() }
+                    ocularErr = "Ocular Migraine ADB opened but the shell did not start"
+                }
+            }
+
+            // 4. One shot root (temp root, or su without a persistent sh).
             if (rootOk || Root.suReady()) {
                 mode = Mode.SLOW
                 setState(St(true, Mode.SLOW, "one shot root: props work, keybinds need root or wireless debugging"))
@@ -176,7 +216,11 @@ object AdbSh {
             }
 
             mode = Mode.NONE
-            setState(St(false, Mode.NONE, "no shell: turn on root or pair wireless debugging"))
+            val note = if (ocularErr.isNotBlank() && !ocularErr.contains("did not answer in time") &&
+                !ocularErr.contains("Connection refused") && !ocularErr.contains("failed to connect")
+            ) ocularErr
+            else "no shell: turn on root, pair wireless debugging, or open Ocular Migraine"
+            setState(St(false, Mode.NONE, note))
             false
         }
     }
@@ -185,9 +229,12 @@ object AdbSh {
         synchronized(this) { readerGen++ }
         closeReaderHandles()
         val c = conn
+        val p = plain
         conn = null
+        plain = null
         mode = Mode.NONE
         c?.close()
+        runCatching { p?.close() }
         setState(St(false, Mode.NONE, "off"))
     }
 
@@ -203,22 +250,28 @@ object AdbSh {
                 withContext(Dispatchers.IO) {
                     val m = mode
                     val c = conn
+                    val p = plain
                     mode = Mode.NONE
                     conn = null
+                    plain = null
                     stopEventReader()
                     c?.close()
                     if (cmd.isNotBlank() && m != Mode.NONE) {
                         val t = Thread({
-                            if (m == Mode.SU || m == Mode.SLOW) {
-                                runCatching { runBlocking { Root.exec(cmd) } }
-                            } else if (m == Mode.WIRELESS) {
-                                val r = runCatching { runBlocking { Wireless.exec(cmd) } }
-                                if (r.isFailure) runCatching { runBlocking { Root.exec(cmd) } }
+                            when (m) {
+                                Mode.SU, Mode.SLOW -> runCatching { runBlocking { Root.exec(cmd) } }
+                                Mode.WIRELESS -> {
+                                    val r = runCatching { runBlocking { Wireless.exec(cmd) } }
+                                    if (r.isFailure) runCatching { runBlocking { Root.exec(cmd) } }
+                                }
+                                Mode.OCULAR -> runCatching { p?.shell(cmd, 8000) }
+                                else -> {}
                             }
                         }, "ge-adb-clean").apply { isDaemon = true }
                         t.start()
                         runCatching { t.join(1800) }
                     }
+                    runCatching { p?.close() }
                     setState(St(false, Mode.NONE, "off"))
                 }
             }
@@ -229,7 +282,7 @@ object AdbSh {
     fun exec(cmd: String) {
         if (cmd.isBlank()) return
         when (mode) {
-            Mode.SU, Mode.WIRELESS -> conn?.send(cmd)
+            Mode.SU, Mode.WIRELESS, Mode.OCULAR -> conn?.send(cmd)
             Mode.SLOW -> slowExec(cmd)
             Mode.NONE -> {}
         }
@@ -239,9 +292,55 @@ object AdbSh {
     fun move(cmd: String) {
         if (cmd.isBlank()) return
         when (mode) {
-            Mode.SU, Mode.WIRELESS -> conn?.move(cmd)
+            Mode.SU, Mode.WIRELESS, Mode.OCULAR -> conn?.move(cmd)
             Mode.SLOW -> slowExec(cmd, dropIfBusy = true)
             Mode.NONE -> {}
+        }
+    }
+
+    /** Runs one command and returns its output. Never holds the writer queue. */
+    suspend fun query(cmd: String, timeoutMs: Long = 8000): String = withContext(Dispatchers.IO) {
+        if (cmd.isBlank()) return@withContext ""
+        when (mode) {
+            Mode.SU, Mode.SLOW -> runCatching { Root.exec(cmd, timeoutMs).out }.getOrDefault("")
+            Mode.WIRELESS -> runCatching { Wireless.exec(cmd) }.getOrDefault("")
+            Mode.OCULAR -> runCatching { plain?.shell(cmd, timeoutMs)?.output ?: "" }.getOrDefault("")
+            Mode.NONE -> ""
+        }
+    }
+
+    /**
+     * Writes a text file on the headset. Used for the live menu config that
+     * the in-game script reads from its own app data folder.
+     */
+    suspend fun writeRemote(path: String, text: String): Boolean = withContext(Dispatchers.IO) {
+        val q = Wireless.shellQuote(path)
+        val dir = path.substringBeforeLast('/', "")
+        val dirQ = Wireless.shellQuote(dir)
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        when (mode) {
+            Mode.SU, Mode.SLOW -> {
+                val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                val cmd = "mkdir -p $dirQ 2>/dev/null; printf %s '$b64' | base64 -d > $q 2>/dev/null; chmod 644 $q 2>/dev/null; echo y"
+                runCatching { Root.exec(cmd).out.contains("y") }.getOrDefault(false)
+            }
+            Mode.WIRELESS -> runCatching { Wireless.pushText(path, text).startsWith("pushed") }.getOrDefault(false)
+            Mode.OCULAR -> {
+                val link = plain ?: return@withContext false
+                var tmp: File? = null
+                try {
+                    runCatching { link.shell("mkdir -p $dirQ", 5000) }
+                    tmp = File.createTempFile("ge-cfg", ".json")
+                    tmp.writeBytes(bytes)
+                    link.push(tmp, path)
+                    true
+                } catch (e: Exception) {
+                    false
+                } finally {
+                    runCatching { tmp?.delete() }
+                }
+            }
+            Mode.NONE -> false
         }
     }
 
@@ -264,7 +363,7 @@ object AdbSh {
             closeReaderHandles()
             val gen = readerGen
             val m = mode
-            if (m != Mode.SU && m != Mode.WIRELESS) return
+            if (m != Mode.SU && m != Mode.WIRELESS && m != Mode.OCULAR) return
             Thread({
                 try {
                     if (m == Mode.SU) {
@@ -279,7 +378,9 @@ object AdbSh {
                         }
                         runCatching { p.destroy() }
                     } else {
-                        val raw = Wireless.rawShell(cmd) ?: return@Thread
+                        val raw = if (m == Mode.OCULAR) runCatching { plain?.rawShell(cmd) }.getOrNull()
+                        else Wireless.rawShell(cmd)
+                        if (raw == null) return@Thread
                         readerRaw = raw
                         if (gen != readerGen) { runCatching { raw.close() }; return@Thread }
                         val buf = ByteArray(4096)

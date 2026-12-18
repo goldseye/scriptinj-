@@ -40,6 +40,12 @@ fun hexToBytes(h: String): ByteArray? {
 
 fun certFile(ctx: Context, pkg: String): File = File(ctx.filesDir, "origcert-$pkg.hex")
 
+// The Tomahawk anti-cheat bypass, loaded on top of the guard for every
+// guarded script (live attach, spawn, inject and patched copies). It is a
+// no-op when the guard already installed the same bypass.
+fun tomahawkBypass(ctx: Context): String =
+    runCatching { ctx.assets.open("presets/tomahawk.js").use { it.readBytes().toString(Charsets.UTF_8) } }.getOrDefault("")
+
 // Adds the hiding guard to every script. The store certificate is optional:
 // it is read from the game's apk the first time it is needed and cached, and
 // only the signature probe uses it. Missing certificate never drops hiding.
@@ -52,7 +58,8 @@ fun guardFor(ctx: Context, pkg: String, apk: String, script: String, delay: Int,
     } ?: runCatching {
         File(ctx.filesDir, "origcert.hex").readText()
     }.getOrNull()?.let { hexToBytes(it) }
-    return guardScript(pkg, found ?: ByteArray(0), delay, stealth, fullJava, found) + "\n" + script
+    val bypass = tomahawkBypass(ctx)
+    return guardScript(pkg, found ?: ByteArray(0), delay, stealth, fullJava, found) + "\n" + (if (bypass.isNotBlank()) bypass + "\n" else "") + script
 }
 
 // True when the installed copy is signed with our generated key.

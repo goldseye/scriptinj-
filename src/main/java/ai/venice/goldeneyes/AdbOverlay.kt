@@ -250,7 +250,7 @@ class AdbOverlay(private val ctx: Context, private val onClose: () -> Unit) {
                         if (isMod) AdbMenu.setMod(f, checked) else AdbMenu.setProp(f, checked)
                     }
                     row.addView(sw)
-                    if (isMod) switches[f.id] = sw
+                    switches[f.id] = sw
                     addCard(row)
                 }
                 AdbType.PROP_CHOICE, AdbType.MOD_CHOICE -> {
@@ -294,6 +294,28 @@ class AdbOverlay(private val ctx: Context, private val onClose: () -> Unit) {
                     col.addView(label(f.title, ink, 13f, true))
                     col.addView(label(f.desc, muted, 10f))
                     row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    if (f.inGame) {
+                        val chip = label("key " + AdbInput.chip(AdbMenu.keyOf(f)), gold, 11f, true).apply {
+                            typeface = Typeface.MONOSPACE
+                            setPadding(dp(8), dp(5), dp(8), dp(5))
+                            background = GradientDrawable().apply {
+                                cornerRadius = dp(8).toFloat()
+                                setColor(Color.TRANSPARENT)
+                                setStroke(dp(1), gold)
+                            }
+                            setOnClickListener {
+                                val keys = listOf(AdbInput.NONE) + AdbInput.KEYS
+                                val cur = AdbMenu.keyOf(f)
+                                val next = keys[(keys.indexOf(cur).coerceAtLeast(0) + 1) % keys.size]
+                                AdbMenu.setKey(f, next)
+                                text = "key " + AdbInput.chip(next)
+                            }
+                        }
+                        val clp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                        clp.marginEnd = dp(8)
+                        row.addView(chip, clp)
+                        keyChips[f.id] = chip
+                    }
                     row.addView(label("›", gold, 20f, true))
                     row.setOnClickListener {
                         AdbMenu.action(ctx, f.id)
@@ -309,12 +331,12 @@ class AdbOverlay(private val ctx: Context, private val onClose: () -> Unit) {
     private fun refreshLive() {
         updating = true
         try {
-            val st = AdbSh.state.value
-            footer.text = "shell: ${st.note}  ·  ${AdbMenu.activeSummary()}\nopen key: ${AdbInput.chip(AdbMenu.openKey)}  ·  " +
-                if (AdbMenu.headlockActive()) "headlock ON while a mod fires" else "headlock off"
+            footer.text = "shell: ${AdbMenu.shellModeLabel()}  ·  ${AdbMenu.activeSummary()}\n" +
+                "open key: ${AdbInput.chip(AdbMenu.openKey)}  ·  ${AdbMenu.linkLabel()}"
             for ((id, tv) in infoViews) tv.text = AdbMenu.infoValue(id)
             for ((id, sw) in switches) {
-                val on = AdbMenu.isOn(id)
+                val f = AdbMenu.TABS[tab].firstOrNull { it.id == id }
+                val on = if (f != null && f.type == AdbType.PROP_TOGGLE) AdbMenu.propOn(f) else AdbMenu.isOn(id)
                 if (sw.isChecked != on) sw.isChecked = on
             }
             for ((id, chip) in keyChips) {

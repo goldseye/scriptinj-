@@ -42,7 +42,7 @@ internal class ShellOut(val output: String, val errorOutput: String, val exitCod
  * checksums off.
  */
 internal class AdbLink private constructor(
-    private val sock: SSLSocket,
+    private val sock: Socket,
     private val maxData: Int
 ) : Closeable {
 
@@ -356,7 +356,7 @@ internal class AdbLink private constructor(
         }
     }
 
-    /** Error raised when the headset does not accept the paired key. */
+        /** Error raised when the headset does not accept the paired key. */
     class Refused(message: String, cause: Throwable? = null) : IOException(message, cause)
 
     companion object {
@@ -373,6 +373,72 @@ internal class AdbLink private constructor(
         private const val SYNC_CHUNK = 64 * 1024
         private const val BANNER = "host::features=shell_v2,cmd,stat_v2,fixed_push_mkdir\u0000"
         private val EMPTY = ByteArray(0)
+
+        /**
+         * Opens a plain ADB connection, such as the localhost:5555 port that
+         * Ocular Migraine opens with `adb tcpip 5555`. If the headset does not
+         * know the key yet it asks on screen; [authMs] is how long to keep
+         * signing its tokens while the user taps Allow.
+         */
+        fun connectPlain(
+            host: String,
+            port: Int,
+            priv: RSAPrivateKey,
+            connectMs: Int,
+            readMs: Int,
+            authMs: Int
+        ): AdbLink {
+            val plain = Socket()
+            try {
+                plain.tcpNoDelay = true
+                plain.connect(InetSocketAddress(host, port), connectMs)
+                plain.soTimeout = readMs
+                val out = DataOutputStream(plain.getOutputStream())
+                val din = DataInputStream(plain.getInputStream())
+                writeRaw(out, CMD_CNXN, VERSION, MAX_PAYLOAD, BANNER.toByteArray(Charsets.UTF_8))
+                val start = System.currentTimeMillis()
+                var max = 256 * 1024
+                val sig = java.security.Signature.getInstance("SHA1withRSA")
+                var signed = 0
+                while (true) {
+                    val elapsed = System.currentTimeMillis() - start
+                    if (elapsed > authMs) {
+                        throw IOException(
+                            if (signed > 0) "the headset did not allow the key: accept the USB debugging prompt on screen or allow this app in the root manager"
+                            else "the adb port did not answer in time"
+                        )
+                    }
+                    val f = try {
+                        readFrame(din, MAX_PAYLOAD)
+                    } catch (e: SocketTimeoutException) {
+                        continue
+                    }
+                    when (f.cmd) {
+                        CMD_CNXN -> {
+                            if (f.arg1 in 4096..MAX_PAYLOAD) max = f.arg1
+                            break
+                        }
+                        CMD_AUTH -> {
+                            if (f.arg0 == 1 && f.data.isNotEmpty()) {
+                                sig.initSign(priv)
+                                sig.update(f.data)
+                                val signature = sig.sign()
+                                writeRaw(out, CMD_AUTH, 2, 0, signature)
+                                signed++
+                            }
+                        }
+                        else -> throw IOException("unexpected adb reply 0x${Integer.toHexString(f.cmd)}")
+                    }
+                }
+                plain.soTimeout = 0
+                val link = AdbLink(plain, max)
+                link.startReader()
+                return link
+            } catch (e: Exception) {
+                runCatching { plain.close() }
+                throw e
+            }
+        }
 
         /**
          * Opens ADB over TLS to a wireless debugging connect port.
