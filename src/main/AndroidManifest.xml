@@ -59,6 +59,15 @@
                 android:value="Goldeneyes temporary root run for the current boot" />
         </service>
 
+        <service
+            android:name=".StockGuardService"
+            android:foregroundServiceType="specialUse"
+            android:exported="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Goldeneyes stock Gilla root guard while temporary root is ready" />
+        </service>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.files"

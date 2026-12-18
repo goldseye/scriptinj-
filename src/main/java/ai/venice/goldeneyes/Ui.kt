@@ -273,6 +273,7 @@ fun App(ctx: Context) {
     val link by Wireless.state.collectAsState()
     val root by Root.status.collectAsState()
     val temp by TempRoot.state.collectAsState()
+    val stockGuardOn by StockGuard.enabledFlow.collectAsState()
     val logs by Log.lines.collectAsState()
     val scope = rememberCoroutineScope()
     // Pairing has to outlive the sheet, and a remembered scope dies with the
@@ -335,6 +336,11 @@ fun App(ctx: Context) {
     LaunchedEffect(Unit) { runCatching { RootTool.recover(ctx) } }
     LaunchedEffect(Unit) { runCatching { Root.check(ctx) } }
     LaunchedEffect(Unit) { runCatching { TempRoot.refresh(ctx) } }
+    // While root is ready, the stock Gilla guard watches for Gilla and loads
+    // the guard before Gilla's first root check. It starts on the root screen.
+    LaunchedEffect(root, temp.st, stockGuardOn) {
+        if (stockGuardOn && Root.ready()) StockGuard.start(ctx) else StockGuard.stopService(ctx)
+    }
     // Root-only buttons stay hidden while no root is found. The button is on
     // by default without root, turns off as soon as root is ready, and comes
     // back on if root goes away. A manual pick stays as it is.
@@ -1412,7 +1418,7 @@ private fun Home(connected: Boolean, root: Root.St, hideRoot: Boolean, defaultNa
         Tile(10, Ic.GEAR, "root headset", "temporary root until restart for Quest 3 and Quest 3S on a supported build. needs wireless debugging. shows your build first.", true, appear, 60, onTile)
         if (!hideRoot) {
             Spacer(Modifier.height(9.dp))
-            Tile(4, Ic.PLAY, "spawn and hide", "launch the game and attach before it loads. needs root.", liveReady, appear, 80, onTile)
+            Tile(4, Ic.PLAY, "spawn and hide", "launch a stock game under the guard before its first check. needs root.", liveReady, appear, 80, onTile)
         }
         Spacer(Modifier.height(9.dp))
         Tile(7, Ic.TARGET, "inject", "attach to any running app, chain scripts, or build a patched copy.", true, appear, 120, onTile)
@@ -2460,7 +2466,7 @@ private fun Help(onClose: () -> Unit) {
             "root headset" to ("gives this app temporary root until the headset restarts. it runs the ReLapse one.sh root script, the same method as the ReLapse app, with the uar466 kernel race payload over the app's wireless debugging shell, and only on a Meta Quest 3 build 53145330037100520 or Quest 3S build 4183210024500610 with one of the known 5.10.252 kernels. any other maker, device, build or kernel is refused.\n\n" +
                 "before it starts, the app checks that the battery is at least ${RootTool.MIN_BATTERY}% and the headset is below ${RootTool.MAX_TEMP_C}°C. if either reading is missing, it refuses to run. it waits for a quiet CPU, checks the one.sh script hash, and lets one.sh check the payload hash after it unpacks it and write the one-try marker, with a second copy in app storage so it cannot run twice in one boot. if it fails, restart the headset and try again. nothing is flashed and no boot or system partition is written. the working card shows the battery and heat from the start of the run, and stop run asks for a second tap: it kills the runner and payload, cleans up and uses up the boot's try. when root comes up, temp root starts by itself through the rooted adb shell, so live attach and root features work. a headset restart removes temp root, and the last run card says so if the headset restarted during a run.\n\n" +
                 "never press install or flash in a Magisk app and never add Magisk modules. keep auto update off with the button on the root headset page so the headset stays on a supported build. the home screen keeps the last run result. no tool can promise zero risk: a kernel race can still crash the headset, but a crash only needs a restart."),
-            "guard and stealth" to ("the hiding guard always runs. it scrubs thread names and the memory map, redirects proc reads, hides root traces (su, Magisk, root apps, mount tables, SELinux permissive mode and root property output) and strips helper lines from process and file probes. a patched copy loads the guard before the game starts, so use it for games that check root at launch. stealth picks extra hiding depth. the delay is how long after launch the certificate check waits.\n\n" +
+            "guard and stealth" to ("the hiding guard always runs. it scrubs thread names and the memory map, redirects proc reads, hides root traces (su, Magisk, root apps, mount tables, SELinux permissive mode and root property output) and strips helper lines from process and file probes. a patched copy loads the guard before the game starts. stock Gilla needs no patch: the stock Gilla guard on the root screen runs stock Gilla under Frida spawn, so the guard loads before Gilla's first instruction and its first root check. if root comes up while Gilla is already running, the guard restarts Gilla the same way. spawn and hide does this for any stock game, and live attach is too late for launch checks. stealth picks extra hiding depth. the delay is how long after launch the certificate check waits.\n\n" +
                 "in a patched copy the guard answers in-app signing certificate checks with the original signature, for every game, and the versionCode stays the store value, so java signature checks see the original certificate. the private signing key is never inside an apk and cannot be read. checks that read the apk file directly, native checks, and server checks like Meta sign-in can still refuse a patched copy. live attach leaves the signature alone.")
         )
     }

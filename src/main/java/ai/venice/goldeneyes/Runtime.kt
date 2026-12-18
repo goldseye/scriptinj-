@@ -4,6 +4,8 @@ import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -26,6 +28,8 @@ object Runtime {
     @Volatile private var rootMode = false
     @Volatile private var localRoot = false
     @Volatile private var appCtx: Context? = null
+    /** Serializes injector starts so only one helper is launched at a time. */
+    internal val launchGate = Mutex()
 
     /** Restores the saved backend choice. */
     fun restore(ctx: Context) {
@@ -237,11 +241,11 @@ object Runtime {
         return m
     }
 
-    suspend fun attach(pid: String, script: String): String {
-        if (!linked()) return "no link to the device"
-        if (!pid.matches(Regex("[0-9]{1,7}")) || (pid.toIntOrNull() ?: 0) <= 0) return "invalid process id"
-        val ctx = appCtx ?: return "the app is not ready"
-        if (!executable(INJECT)) return "the injector is not on the device, tap arm first"
+    suspend fun attach(pid: String, script: String): String = launchGate.withLock {
+        if (!linked()) return@withLock "no link to the device"
+        if (!pid.matches(Regex("[0-9]{1,7}")) || (pid.toIntOrNull() ?: 0) <= 0) return@withLock "invalid process id"
+        val ctx = appCtx ?: return@withLock "the app is not ready"
+        if (!executable(INJECT)) return@withLock "the injector is not on the device, tap arm first"
         detach()
         var old = injectorPid()
         var wait = 0
@@ -250,9 +254,9 @@ object Runtime {
             old = injectorPid()
             wait++
         }
-        if (old.isNotBlank()) return "the old injector did not stop"
+        if (old.isNotBlank()) return@withLock "the old injector did not stop"
         val pushed = pushText(ctx, SCRIPT, script)
-        if (!pushed.startsWith("pushed")) return pushed
+        if (!pushed.startsWith("pushed")) return@withLock pushed
         launchInjector(pid, SCRIPT, LOG)
         var alive = ""
         var n = 0
@@ -263,9 +267,9 @@ object Runtime {
         }
         val out = logOf(LOG).trim()
         if (alive.isBlank()) {
-            return "injector exited after ${n * 400}ms: ${out.ifBlank { "no output" }}"
+            return@withLock "injector exited after ${n * 400}ms: ${out.ifBlank { "no output" }}"
         }
-        return if (out.isBlank()) "attached to pid $pid, injector $alive"
+        return@withLock if (out.isBlank()) "attached to pid $pid, injector $alive"
         else "attached to pid $pid, injector $alive: ${out.take(200)}"
     }
 
@@ -279,6 +283,29 @@ object Runtime {
                 " > " + sq(logPath) + " 2>&1 &"
         )
     }
+
+    /**
+     * Starts a stock app under Frida spawn with a script already on the device.
+     * On Android, frida-inject -f takes the package name: it stops the app if
+     * it is running, starts it frozen, loads the script, then resumes it. The
+     * script runs before the app's first instruction, so the guard is in place
+     * before any launch-time check.
+     */
+    suspend fun spawnWithScript(pkg: String, scriptPath: String, logPath: String) {
+        if (!Wireless.validPackageName(pkg)) return
+        sh("rm -f " + sq(logPath) + "; echo")
+        sh(
+            "setsid '$INJECT' -f " + sq(pkg) + " -s " + sq(scriptPath) +
+                " > " + sq(logPath) + " 2>&1 < /dev/null &"
+        )
+    }
+
+    /** Stops only the injector running the given script, so other sessions stay alive. */
+    suspend fun killInjectorWithScript(scriptPath: String): String = sh(
+        "for F in \$(pidof .fi 2>/dev/null); do " +
+            "if tr '\\0' ' ' < /proc/\$F/cmdline 2>/dev/null | grep -qF " + sq(scriptPath) +
+            "; then kill -9 \$F 2>/dev/null; fi; done; echo"
+    )
 
     suspend fun logOf(path: String): String = sh("cat " + sq(path) + " 2>/dev/null")
 

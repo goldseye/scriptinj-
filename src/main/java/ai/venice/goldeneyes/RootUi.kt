@@ -64,6 +64,8 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
     val rootLast by RootTool.lastRun.collectAsState()
     val root by Root.status.collectAsState()
     val temp by TempRoot.state.collectAsState()
+    val stockGuard by StockGuard.state.collectAsState()
+    val stockGuardOn by StockGuard.enabledFlow.collectAsState()
     val link by Wireless.state.collectAsState()
     var check by remember { mutableStateOf(info.check) }
     var busy by remember { mutableStateOf(false) }
@@ -419,6 +421,51 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                 }
             }
         }
+        // Stock Gilla guard: no patch, guard loaded by Frida spawn before its first check.
+        Spacer(Modifier.height(8.dp))
+        RCard {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("stock Gilla guard", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "guards stock Gilla without a patched copy. it starts Gilla under Frida spawn, so the guard is in place before Gilla's first root check.",
+                            color = pal.muted,
+                            fontSize = 10.sp
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Pill("stock guard: " + (if (stockGuardOn) "on" else "off"), stockGuardOn) {
+                        StockGuard.setEnabled(ctx, !stockGuardOn)
+                        if (!stockGuardOn) sayRoot("stock Gilla guard is on", false)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                val sgText = when {
+                    !stockGuardOn -> "off. turn on to guard stock Gilla as soon as root is ready."
+                    !rooted -> "on. it starts when root is ready."
+                    stockGuard.guarded -> "on. Gilla is guarded" +
+                        (if (stockGuard.pid.isNotBlank()) " (pid ${stockGuard.pid})" else "") +
+                        (if (stockGuard.mode == "spawn") " from launch, before its first check." else " while running.")
+                    else -> "on. " + stockGuard.note
+                }
+                Text(sgText, color = if (stockGuard.guarded) pal.good else pal.muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                if (stockGuardOn && rooted) {
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Pill("launch Gilla under the guard", false) {
+                            scope.launch {
+                                val msg = runCatching { StockGuard.launchGuarded(ctx) }
+                                    .getOrElse { it.message ?: "Gilla did not start" }
+                                sayRoot(msg, msg.startsWith("Gilla is"))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
         val lastRoot = (rootLast ?: savedLast)?.takeIf {
             it.kind == "root" && (info.st == RootTool.St.IDLE || info.st == RootTool.St.READY ||
                 info.st == RootTool.St.WAIT || info.st == RootTool.St.UNSUPPORTED)

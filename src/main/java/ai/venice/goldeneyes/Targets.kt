@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.zip.ZipFile
@@ -43,9 +44,10 @@ fun listApps(ctx: Context): List<Target> {
 }
 
 /**
- * Launches the game and attaches while it is still loading, so the guard is in
- * place before the first anti cheat sweep. Earlier than attaching to a game that
- * is already up, and it draws no overlay.
+ * Launches the game under Frida spawn and loads the guard before the game's
+ * first instruction, so root and anti-cheat checks never run unguarded. The
+ * script loads synchronously before frida-inject resumes the app, and it draws
+ * no overlay. The whole guard stays on the stock app; no patched copy is used.
  */
 suspend fun spawnAndHide(ctx: Context, t: Target, script: String, stealth: Int, delay: Int): String =
     withContext(Dispatchers.IO) {
@@ -53,38 +55,46 @@ suspend fun spawnAndHide(ctx: Context, t: Target, script: String, stealth: Int, 
         val armed = Runtime.ensure(ctx)
         if (!armed.startsWith("ready")) return@withContext armed
 
-        // one agent at a time, or the old attach keeps a stale process alive
-        Runtime.detach()
-        var old = Runtime.injectorPid()
-        var wait = 0
-        while (old.isNotEmpty() && wait < 15) {
-            delay(100)
-            old = Runtime.injectorPid()
-            wait++
-        }
-        if (old.isNotEmpty()) return@withContext "the old injector did not stop"
+        Runtime.launchGate.withLock {
+            // one agent at a time, or the old attach keeps a stale process alive
+            Runtime.detach()
+            var old = Runtime.injectorPid()
+            var wait = 0
+            while (old.isNotEmpty() && wait < 15) {
+                delay(100)
+                old = Runtime.injectorPid()
+                wait++
+            }
+            if (old.isNotEmpty()) return@withLock "the old injector did not stop"
 
-        val body = guardFor(ctx, t.pkg, t.apk, script, delay, stealth, false)
-        val pushed = Runtime.pushText(ctx, SP_SCRIPT, withJavaBridge(ctx, body))
-        if (!pushed.startsWith("pushed")) return@withContext pushed
+            val body = guardFor(ctx, t.pkg, t.apk, script, delay, stealth, true)
+            val pushed = Runtime.pushText(ctx, SP_SCRIPT, withJavaBridge(ctx, body))
+            if (!pushed.startsWith("pushed")) return@withLock pushed
 
-        Runtime.launch(t.pkg)
-        var pid = ""
-        var n = 0
-        while (pid.isBlank() && n < 40) {
-            delay(500)
-            pid = Runtime.pidOf(t.pkg)
-            n++
+            // Spawn mode stops the app if it is already open, starts it frozen,
+            // loads the guard and scripts, then resumes it. This closes the gap
+            // where a stock launch reached its first check before an attach.
+            Runtime.spawnWithScript(t.pkg, SP_SCRIPT, SP_LOG)
+            var alive = ""
+            var n = 0
+            while (alive.isBlank() && n < 25) {
+                delay(300)
+                alive = Runtime.injectorPid()
+                n++
+            }
+            val log = Runtime.logOf(SP_LOG).replace('\n', ' ').trim()
+            if (alive.isBlank()) {
+                return@withLock "injector failed" + if (log.isBlank()) "" else ": ${log.take(240)}" +
+                    " (without root use patch a game instead)"
+            }
+            var pid = ""
+            var w = 0
+            while (pid.isBlank() && w < 20) {
+                delay(250)
+                pid = Runtime.pidOf(t.pkg)
+                w++
+            }
+            "attached to ${t.label} before its first check" + if (pid.isNotBlank()) " (pid $pid)" else "" +
+                if (log.isBlank()) "" else " (${log.take(160)})"
         }
-        if (pid.isBlank()) return@withContext "the game did not start"
-
-        Runtime.launchInjector(pid, SP_SCRIPT, SP_LOG)
-        delay(1600)
-        val alive = Runtime.injectorPid()
-        val log = Runtime.logOf(SP_LOG).replace('\n', ' ')
-        if (alive.isBlank()) {
-            return@withContext "injector failed" + if (log.isBlank()) "" else ": ${log.take(240)}" +
-                " (without root use patch a game instead)"
-        }
-        "attached to ${t.label} at pid $pid" + if (log.isBlank()) "" else " (${log.take(160)})"
     }

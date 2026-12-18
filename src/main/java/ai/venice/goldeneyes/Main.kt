@@ -132,6 +132,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         Runtime.restore(this)
         TempRoot.restore(this)
+        runCatching { StockGuard.restore(this) }
         runCatching { AdbMenu.restore(this) }
         if (AdbMenu.enabled) runCatching { AdbMenuService.start(this) }
         runCatching { seedPresets(this) }
