@@ -1,12 +1,14 @@
 // ============================================================================
-//  GOLDENEYES MENU v3.1  —  goldeneyes.js
+//  GOLDENEYES MENU v3.2  —  goldeneyes.js
 //  Universal in-game menu for Unity IL2CPP games (Meta Quest).
 //
 //  This is the in-game half of the Goldeneyes ADB menu. It never uses the
 //  Oculus headlock prop, so head tracking and hand tracking stay normal.
-//  Flight moves the player rig root, never the camera. Long arms calls the
-//  game's own arm length method (PlayerArms) when it exists, then falls back
-//  to stretching the real hand transforms.
+//  In Gorilla Tag it never moves the rig or camera transforms: flight becomes
+//  body velocity along the right wrist (the gtagmenu.js WRIST FLY idea) and
+//  orbit, teleports, flips and spin stay off. Long arms tries the game's own
+//  arm length method (PlayerArms), then the real controller transform fields
+//  with a LateUpdate hook (the gtagmenu.js method), then hand stretch.
 //
 //  Features: velocity flight (right hand / left hand / head direction),
 //  orbit, teleport up / forward / through walls, noclip, long arms with a
@@ -27,7 +29,7 @@
   'use strict';
   if (globalThis.__GOLDENEYES_MENU) { try { globalThis.__GOLDENEYES_MENU.dispose(); } catch (e) {} }
 
-  const VERSION = 'v3.1';
+  const VERSION = 'v3.2';
   const PW = 0.46, PH = 0.37, VIS = 6, STEP = 0.036;
   const ROW_W = PW - 0.06, ROW_H = 0.030, ROW0_Y = 0.077;
   const TAB_W = (PW - 0.06 - 4 * 0.004) / 5;
@@ -75,7 +77,9 @@
     cfgPaths: null, cfgPath: '', cfgRaw: '', cfgAt: 0, cfgLoads: 0, cfgCmdN: 0, cfgErrAt: 0,
     root: null, rootAt: 0, rb: null, rbAt: 0, hands: null, handsAt: 0,
     orbitC: null, noclipCols: [], noclipKey: '', wall: null,
-    armSync: {}, armOn: false, handErrAt: 0, armApi: null, armSearched: false, armApplied: 0, armOkAt: 0, armFailAt: 0,
+    armSync: {}, armOn: false, handErrAt: 0, armApi: null, armSearched: false, armApplied: 0, armOkAt: 0, armFailAt: 0, armSource: '',
+    isGtag: false, gtFld: null, gtFldAt: 0, gtObj: null, gtObjAt: 0, gtArm: {}, gtArmOn: false, gtMaxOff: -1, gtBaseMax: 1,
+    gtHeadT: null, gtHook: null, gtHooked: false, gtHookAt: 0, gtFlyOn: false, gtFlyHeld: false,
     tgts: [], tgtAt: 0, cand: null, imgCheckAt: 0, rbCache: {}, pullAt: 0, pullBurstUntil: 0, pullN: 0,
     flip: null, flipSaveRot: null, spin: null,
     status: '', statusAt: 0, errAt: 0, input: 'none', tickId: 0, lastTick: 0,
@@ -354,6 +358,7 @@
       destroy: G.meth(UO, 'Destroy', 1),
       go: G.meth(CP, 'get_gameObject', 0),
       tr: G.meth(CP, 'get_transform', 0),
+      compC: G.meth(CP, 'GetComponent', 1),
       goTr: G.meth(GO, 'get_transform', 0),
       childCount: G.meth(TR, 'get_childCount', 0),
       child: G.meth(TR, 'GetChild', 1),
@@ -773,6 +778,8 @@
         if (typeof cfg.vals[k] === 'number' && isFinite(cfg.vals[k])) S.val[k] = cfg.vals[k];
       }
       S.val.c_dir = clampI(S.val.c_dir, 0, 2);
+      // Gorilla Tag owns its rig with physics; transform moves stay off there.
+      if (S.isGtag) { S.tog.orbit = false; S.tog.chaos_spin = false; }
       if (cfg.keys) for (let i = 0; i < KEY_KEYS.length; i++) {
         const k = KEY_KEYS[i];
         if (typeof cfg.keys[k] === 'number') S.key[k] = clampI(cfg.keys[k], 0, 11);
@@ -807,9 +814,158 @@
       applyCfg(cfg, first);
     }
 
+    // ------------------------------------------------- Gorilla Tag mode
+    // Gorilla Tag owns the rig with physics and gorilla hands. Moving the rig
+    // or camera transforms there fights head tracking (feels like a headlock),
+    // so on Gorilla Tag this script uses no transform flight: flight becomes
+    // body velocity along the right wrist (gtagmenu.js WRIST FLY) and long arms
+    // uses the real controller transforms (gtagmenu.js method).
+    function detectGtag() {
+      try {
+        const pk = (typeof GE_PKG === 'string' ? GE_PKG : '').toLowerCase();
+        if (/gorilla|gtag|anotheraxiom/.test(pk)) return true;
+      } catch (e) {}
+      try {
+        if (cls('GorillaLocomotion', 'Player') || cls('GorillaLocomotion', 'GTPlayer') ||
+            cls('', 'GorillaTagger') || cls('', 'VRRig')) return true;
+      } catch (e) {}
+      return false;
+    }
+    function fldOff(k, names) {
+      if (!k || !F.fFrom || !F.fOff) return -1;
+      for (let i = 0; i < names.length; i++) {
+        let f = null;
+        try { f = F.fFrom(k, cstr(names[i])); } catch (e) { f = null; }
+        if (!f || f.isNull()) continue;
+        let o = 0;
+        try { o = F.fOff(f) | 0; } catch (e) { o = 0; }
+        if (o > 0) return o;
+      }
+      return -1;
+    }
+    function gtFields() {
+      if (S.gtFld) return S.gtFld;
+      const now = Date.now();
+      if (S.gtFldAt && now - S.gtFldAt < 3000) return null;
+      S.gtFldAt = now;
+      const list = [['GorillaLocomotion', 'GTPlayer'], ['GorillaLocomotion', 'Player'], ['', 'GorillaPlayer'], ['GorillaGame', 'GorillaPlayer'], ['', 'Player'], ['', 'PlayerController']];
+      for (let i = 0; i < list.length; i++) {
+        const k = cls(list[i][0], list[i][1]);
+        if (!k || k.isNull()) continue;
+        const lc = fldOff(k, ['leftControllerTransform', 'LeftControllerTransform']);
+        const rc = fldOff(k, ['rightControllerTransform', 'RightControllerTransform']);
+        if (lc <= 0 && rc <= 0) continue;
+        S.gtFld = {
+          k: k, lc: lc, rc: rc,
+          hc: fldOff(k, ['headCollider', 'HeadCollider']),
+          max: fldOff(k, ['maxArmLength', 'MaxArmLength']),
+          rb: fldOff(k, ['rb', 'Rigidbody', 'bodyRb'])
+        };
+        try { send('[goldeneyes] controller arm fields on ' + clsLabel(k) + ' (lc=' + lc + ' rc=' + rc + ' max=' + S.gtFld.max + ')'); } catch (e) {}
+        return S.gtFld;
+      }
+      return null;
+    }
+    function ptrAt(obj, off) {
+      if (!obj || off <= 0) return null;
+      try { const p = obj.add(off).readPointer(); return p && !p.isNull() ? p : null; } catch (e) { return null; }
+    }
+    function gtPlayerObj(force) {
+      const now = Date.now();
+      if (!force && S.gtObj && !S.gtObj.isNull() && now - S.gtObjAt < 3000) return S.gtObj;
+      S.gtObjAt = now;
+      let k = S.gtFld ? S.gtFld.k : null;
+      if (!k) {
+        const list = [['GorillaLocomotion', 'GTPlayer'], ['GorillaLocomotion', 'Player'], ['', 'GorillaPlayer'], ['GorillaGame', 'GorillaPlayer']];
+        for (let i = 0; i < list.length && !k; i++) k = cls(list[i][0], list[i][1]);
+      }
+      if (!k) { S.gtObj = null; return null; }
+      let p = null;
+      // Static Instance field.
+      if (F.fFrom && F.fStatic) {
+        const buf = Memory.alloc(Process.pointerSize);
+        const names = ['Instance', 'instance'];
+        for (let i = 0; i < names.length && !p; i++) {
+          let f = null;
+          try { f = F.fFrom(k, cstr(names[i])); } catch (e) { f = null; }
+          if (!f || f.isNull()) continue;
+          try { F.fStatic(f, buf); p = buf.readPointer(); } catch (e) { p = null; }
+          if (p && p.isNull()) p = null;
+        }
+      }
+      // Static getter.
+      if (!p) {
+        const getts = ['get_Instance', 'get_instance'];
+        for (let i = 0; i < getts.length && !p; i++) {
+          const mm = G.meth(k, getts[i], 0);
+          if (!mm || mm.isNull()) continue;
+          const r = G.callSafe(mm, null, []);
+          if (r && !r.isNull() && !LAST_THREW) p = r;
+        }
+      }
+      if (!p) { const arr = instancesOf(k); if (arr.length) p = arr[0]; }
+      S.gtObj = p && !p.isNull() ? p : null;
+      return S.gtObj;
+    }
+    function rbOn(o) {
+      if (!o || !RB) return null;
+      const mm = m.compC || G.meth(CP, 'GetComponent', 1);
+      if (!mm) return null;
+      let rb = G.callSafe(mm, o, [G.type(RB)]);
+      if (rb && !rb.isNull() && !LAST_THREW) return rb;
+      let cur = tfAny(o);
+      for (let i = 0; i < 5 && cur && !cur.isNull(); i++) {
+        rb = G.callSafe(mm, cur, [G.type(RB)]);
+        if (rb && !rb.isNull() && !LAST_THREW) return rb;
+        const p = G.callSafe(m.parent, cur, []);
+        cur = p && !p.isNull() && !LAST_THREW ? p : null;
+      }
+      return null;
+    }
+    function gtRb() {
+      const f = gtFields();
+      const p = gtPlayerObj();
+      if (f && p && f.rb > 0) { const rb = ptrAt(p, f.rb); if (rb) return rb; }
+      const rb = p ? rbOn(p) : null;
+      if (rb) return rb;
+      return playerRb();
+    }
+    function gtWristDir() {
+      const f = gtFields();
+      const p = gtPlayerObj();
+      if (!f || !p) return null;
+      const rcTr = f.rc > 0 ? ptrAt(p, f.rc) : null;
+      if (rcTr) {
+        const d = fwdOf(rcTr);
+        if (isFinite(d.x) && isFinite(d.y) && isFinite(d.z) && Math.hypot(d.x, d.y, d.z) > 0.01) return d;
+      }
+      const hs = findHands();
+      if (hs.r) {
+        const d = fwdOf(hs.r);
+        if (isFinite(d.x) && isFinite(d.y) && isFinite(d.z) && Math.hypot(d.x, d.y, d.z) > 0.01) return d;
+      }
+      return null;
+    }
+    function gtWristFly() {
+      if (!S.isGtag || !S.tog.vel_fly || S.open || !S.gtFlyOn) return;
+      const rb = gtRb();
+      if (!rb || !m.vel) return;
+      let d = gtWristDir();
+      if (!d) { const c = camT(); if (c) d = fwdOf(c); }
+      if (!d) return;
+      const len = Math.hypot(d.x, d.y, d.z);
+      if (!isFinite(len) || len < 0.01) return;
+      const sp = Math.max(0.5, Number(S.val.c_speed) || 8);
+      G.callSafe(m.vel, rb, [G.vec((d.x / len) * sp, (d.y / len) * sp, (d.z / len) * sp)]);
+    }
+    function gtZeroVel() {
+      const rb = gtRb();
+      if (rb && m.vel) G.callSafe(m.vel, rb, [G.vec(0, 0, 0)]);
+    }
+
     // ------------------------------------------------------------ movement
     function tickFly(dt) {
-      if (!S.tog.vel_fly || S.open) return;
+      if (S.isGtag || !S.tog.vel_fly || S.open) return;
       const k = S.key.vel_fly;
       if (k > 0 && !heldCode(k)) return;
       const root = ensureRoot();
@@ -837,7 +993,7 @@
       if (!LAST_THREW) zeroVel(false);
     }
     function tickOrbit(dt) {
-      if (!S.tog.orbit || S.open) { S.orbitC = null; return; }
+      if (!S.tog.orbit || S.open || S.isGtag) { S.orbitC = null; return; }
       const root = ensureRoot(); const cam = camT();
       if (!root || !cam) return;
       const cp = posOfT(cam);
@@ -913,6 +1069,7 @@
       if (S.wall && now >= S.wall.at) restoreWall();
     }
     function tpMove(dx, dy, dz, wall) {
+      if (S.isGtag) { say('Gorilla Tag: teleports off, use gtagmenu wrist fly'); return false; }
       const root = ensureRoot(true);
       if (!root) { say('no player rig'); return false; }
       const p = posOfT(root);
@@ -951,6 +1108,7 @@
       restoreWall();
       restoreNoclip();
       zeroVel(true);
+      if (S.isGtag) { S.gtFlyOn = false; S.gtFlyHeld = false; try { gtZeroVel(); } catch (e) {} }
       say('movement reset');
       if (S.open) refresh();
     }
@@ -1045,9 +1203,9 @@
           return null;
         };
         S.armApi = pick(directArmClasses());
-        if (!S.armApi) S.armApi = pick(scannedArmClasses());
+        if (!S.armApi && !S.isGtag) S.armApi = pick(scannedArmClasses());
       } catch (e) { S.armApi = null; }
-      try { send('[goldeneyes] arms: ' + (S.armApi ? 'game method ' + S.armApi.cls : 'hand stretch fallback')); } catch (e) {}
+      try { send('[goldeneyes] arms: ' + (S.armApi ? 'game method ' + S.armApi.cls : (gtFields() ? 'controller fields ' + clsLabel(S.gtFld.k) : 'hand stretch fallback'))); } catch (e) {}
       return S.armApi;
     }
     function armLocalObject(k) {
@@ -1103,28 +1261,202 @@
         S.armApplied = 1;
       }
       restoreArmsStretch();
+      if (S.gtArmOn || Object.keys(S.gtArm).length || S.gtMaxOff > 0) restoreGtArms();
       S.armOn = false;
+      S.armSource = '';
+    }
+    // Real controller transforms (the gtagmenu.js long arms method): stretch
+    // left/right controller transforms away from the head and raise the game's
+    // arm length clamp. Called every tick and from the Player.LateUpdate hook.
+    function gtArmTick(reach) {
+      if (!S.tog.long_arms) return false;
+      const f = gtFields();
+      const p = gtPlayerObj();
+      if (!f || !p) return false;
+      const lc = f.lc > 0 ? ptrAt(p, f.lc) : null;
+      const rc = f.rc > 0 ? ptrAt(p, f.rc) : null;
+      if (!lc && !rc) return false;
+      const hc = f.hc > 0 ? ptrAt(p, f.hc) : null;
+      let headT = hc ? tfAny(hc) : null;
+      if (!headT) { if (!S.gtHeadT || S.gtHeadT.isNull()) S.gtHeadT = camT(); headT = S.gtHeadT; }
+      if (!headT) return false;
+      const head = posOfT(headT);
+      if (!isFinite(head.x) || !isFinite(head.y) || !isFinite(head.z)) return false;
+      if (!S.gtArmOn) {
+        S.gtArmOn = true;
+        S.gtArm = {};
+        S.gtMaxOff = -1;
+        if (f.max > 0) {
+          try {
+            const v = p.add(f.max).readFloat();
+            S.gtBaseMax = (isFinite(v) && v > 0.05 && v < 100) ? v : 1;
+            S.gtMaxOff = f.max;
+          } catch (e) { S.gtMaxOff = -1; }
+        }
+      }
+      // Raise the game's arm length clamp so stretched reach is not cut off.
+      if (S.gtMaxOff > 0) { try { p.add(S.gtMaxOff).writeFloat(S.gtBaseMax * reach); } catch (e) {} }
+      const trs = [lc, rc];
+      let moved = 0;
+      for (let i = 0; i < 2; i++) {
+        const tr = trs[i];
+        if (!tr) continue;
+        const cur = posOfT(tr);
+        const key = tr.toString();
+        const rec = S.gtArm[key];
+        let rel = null;
+        if (rec && Math.abs(cur.x - rec.lx) < 0.0015 && Math.abs(cur.y - rec.ly) < 0.0015 && Math.abs(cur.z - rec.lz) < 0.0015) {
+          // Tracking has not overwritten our write yet: reuse the raw offset (no compounding).
+          rel = rec.rel;
+        } else {
+          rel = { x: cur.x - head.x, y: cur.y - head.y, z: cur.z - head.z };
+        }
+        const tx = head.x + rel.x * reach, ty = head.y + rel.y * reach, tz = head.z + rel.z * reach;
+        G.callSafe(m.setPos, tr, [G.vec(tx, ty, tz)]);
+        if (!LAST_THREW) {
+          S.gtArm[key] = { t: tr, rel: rel, lx: tx, ly: ty, lz: tz, orig: rec ? rec.orig : { x: cur.x, y: cur.y, z: cur.z } };
+          moved++;
+        }
+      }
+      return moved > 0;
+    }
+    function restoreGtArms() {
+      const p = gtPlayerObj();
+      if (p && S.gtMaxOff > 0) {
+        try { p.add(S.gtMaxOff).writeFloat(S.gtBaseMax || 1); } catch (e) {}
+      }
+      // Put the hands back if the game has not overwritten our write yet.
+      const keys = Object.keys(S.gtArm);
+      for (let i = 0; i < keys.length; i++) {
+        const rec = S.gtArm[keys[i]];
+        if (!rec || !rec.t || !rec.orig) continue;
+        try {
+          const cur = posOfT(rec.t);
+          if (Math.abs(cur.x - rec.lx) < 0.002 && Math.abs(cur.y - rec.ly) < 0.002 && Math.abs(cur.z - rec.lz) < 0.002) {
+            G.callSafe(m.setPos, rec.t, [G.vec(rec.orig.x, rec.orig.y, rec.orig.z)]);
+          }
+        } catch (e) {}
+      }
+      S.gtArm = {};
+      S.gtMaxOff = -1;
+      S.gtArmOn = false;
+    }
+    // Frame sync: run controller arms and Gorilla Tag wrist fly inside the
+    // game's own Player LateUpdate / Update (gtagmenu.js does the same).
+    function installGtHook() {
+      if (S.gtHooked || typeof Interceptor === 'undefined') return;
+      const now = Date.now();
+      if (S.gtHookAt && now - S.gtHookAt < 2000) return;
+      S.gtHookAt = now;
+      const f = gtFields();
+      let k = f ? f.k : null;
+      if (!k) {
+        const list = [['GorillaLocomotion', 'GTPlayer'], ['GorillaLocomotion', 'Player'], ['', 'GorillaPlayer']];
+        for (let i = 0; i < list.length && !k; i++) k = cls(list[i][0], list[i][1]);
+      }
+      if (!k) return;
+      let mm = null;
+      try { mm = G.meth(k, 'LateUpdate', 0); } catch (e) { mm = null; }
+      if (!mm || mm.isNull()) { try { mm = G.meth(k, 'Update', 0); } catch (e) { mm = null; } }
+      if (!mm || mm.isNull()) return;
+      let mp = null;
+      try { mp = mm.readPointer(); } catch (e) { mp = null; }
+      if (!mp || mp.isNull()) return;
+      try {
+        if (typeof Process.findRangeByAddress === 'function') {
+          const range = Process.findRangeByAddress(mp);
+          if (!range || !/x/.test(range.protection || '')) return;
+        }
+      } catch (e) {}
+      try {
+        S.gtHook = Interceptor.attach(mp, {
+          onEnter: function () {
+            if (S.dead) return;
+            try { if (S.tog.long_arms) gtArmTick(Number(S.val.c_arm) || 2); } catch (e) {}
+            try { if (S.isGtag && S.tog.vel_fly && !S.open) gtWristFly(); } catch (e) {}
+          }
+        });
+        S.gtHooked = true;
+        try { send('[goldeneyes] frame hook on ' + clsLabel(k) + ' (controller arms + wrist fly)'); } catch (e) {}
+      } catch (e) { S.gtHook = null; }
+    }
+    function armSrcShort() {
+      if (S.armSource === 'api') return 'game';
+      if (S.armSource === 'fields') return 'fields';
+      if (S.armSource === 'stretch') return 'stretch';
+      if (S.armApi) return 'game';
+      try { if (gtFields()) return 'fields'; } catch (e) {}
+      return 'stretch';
     }
     function tickArms() {
+      if (!S.gtHooked && (S.isGtag || S.tog.long_arms)) { try { installGtHook(); } catch (e) {} }
       const on = !!S.tog.long_arms;
       const reach = Number(S.val.c_arm) || 2;
       if (on && reach > 1.001) {
         const now = Date.now();
         const api = armApi();
-        if (api && now - (S.armFailAt || 0) > 2500) {
-          if (!(S.armOkAt && S.armApplied === reach && now - S.armOkAt < 700)) {
+        if (api) {
+          if (S.armOkAt && S.armApplied === reach && now - S.armOkAt < 700) { S.armOn = true; S.armSource = 'api'; return; }
+          if (now - (S.armFailAt || 0) > 2500) {
             if (invokeArm(reach)) {
               S.armOkAt = now;
-              restoreArmsStretch();
               S.armOn = true;
+              S.armSource = 'api';
+              restoreArmsStretch();
+              if (S.gtArmOn) restoreGtArms();
               return;
             }
             S.armFailAt = now;
-          } else {
-            S.armOn = true;
-            return;
+            S.armOkAt = 0;
           }
+          if (S.armOkAt) { S.armOn = true; S.armSource = 'api'; return; }
+        } else if (S.armOkAt) { S.armOkAt = 0; }
+        // Second path: real controller transforms (Gorilla Tag / gtagmenu way).
+        if (gtArmTick(reach)) {
+          restoreArmsStretch();
+          S.armOn = true;
+          S.armSource = 'fields';
+          return;
         }
+        if (S.gtArmOn) restoreGtArms();
+        // Last path: stretch the real hand transforms.
+        const root = ensureRoot(); const cam = camT();
+        if (!root || !cam) return;
+        const rk = root.toString();
+        if (S.armRoot !== rk) {
+          if (S.armRoot) restoreArmsStretch();
+          S.armRoot = rk;
+        }
+        const head = posOfT(cam);
+        const hs = findHands();
+        const list = [hs.l, hs.r];
+        let moved = 0;
+        for (let i = 0; i < 2; i++) {
+          const tr = list[i];
+          if (!tr) continue;
+          const cur = posOfT(tr);
+          const key = tr.toString();
+          let rec = S.armSync[key];
+          if (!rec) {
+            rec = { t: tr, orig: { x: cur.x, y: cur.y, z: cur.z }, rel: null, lx: 0, ly: 0, lz: 0 };
+            S.armSync[key] = rec;
+          }
+          let rel;
+          if (rec.rel && Math.abs(cur.x - rec.lx) < 0.0015 && Math.abs(cur.y - rec.ly) < 0.0015 && Math.abs(cur.z - rec.lz) < 0.0015) {
+            // Tracking has not overwritten our write yet: reuse the raw offset (no compounding).
+            rel = rec.rel;
+          } else {
+            rel = { x: cur.x - head.x, y: cur.y - head.y, z: cur.z - head.z };
+            rec.rel = rel;
+          }
+          const tx = head.x + rel.x * reach;
+          const ty = head.y + rel.y * reach;
+          const tz = head.z + rel.z * reach;
+          G.callSafe(m.setPos, tr, [G.vec(tx, ty, tz)]);
+          if (!LAST_THREW) { rec.lx = tx; rec.ly = ty; rec.lz = tz; moved++; }
+        }
+        S.armOn = moved > 0;
+        S.armSource = moved > 0 ? 'stretch' : '';
       } else {
         if (S.armOkAt) {
           invokeArm(1);
@@ -1133,45 +1465,10 @@
           S.armOn = false;
         }
         if (S.armOn || Object.keys(S.armSync).length) restoreArmsStretch();
-        return;
+        if (S.gtArmOn || Object.keys(S.gtArm).length || S.gtMaxOff > 0) restoreGtArms();
+        S.armOn = false;
+        S.armSource = '';
       }
-      // Fallback: stretch the real hand transforms when the game has no arm API.
-      const root = ensureRoot(); const cam = camT();
-      if (!root || !cam) return;
-      const rk = root.toString();
-      if (S.armRoot !== rk) {
-        if (S.armRoot) restoreArmsStretch();
-        S.armRoot = rk;
-      }
-      const head = posOfT(cam);
-      const hs = findHands();
-      const list = [hs.l, hs.r];
-      let moved = 0;
-      for (let i = 0; i < 2; i++) {
-        const tr = list[i];
-        if (!tr) continue;
-        const cur = posOfT(tr);
-        const key = tr.toString();
-        let rec = S.armSync[key];
-        if (!rec) {
-          rec = { t: tr, orig: { x: cur.x, y: cur.y, z: cur.z }, rel: null, lx: 0, ly: 0, lz: 0 };
-          S.armSync[key] = rec;
-        }
-        let rel;
-        if (rec.rel && Math.abs(cur.x - rec.lx) < 0.0015 && Math.abs(cur.y - rec.ly) < 0.0015 && Math.abs(cur.z - rec.lz) < 0.0015) {
-          // Tracking has not overwritten our write yet: reuse the raw offset (no compounding).
-          rel = rec.rel;
-        } else {
-          rel = { x: cur.x - head.x, y: cur.y - head.y, z: cur.z - head.z };
-          rec.rel = rel;
-        }
-        const tx = head.x + rel.x * reach;
-        const ty = head.y + rel.y * reach;
-        const tz = head.z + rel.z * reach;
-        G.callSafe(m.setPos, tr, [G.vec(tx, ty, tz)]);
-        if (!LAST_THREW) { rec.lx = tx; rec.ly = ty; rec.lz = tz; moved++; }
-      }
-      S.armOn = moved > 0;
     }
 
     // ------------------------------------------------------------- targets
@@ -1338,6 +1635,7 @@
       } catch (e) { return false; }
     }
     function startFlip(sign) {
+      if (S.isGtag) { say('Gorilla Tag: flips off, head stays free'); return; }
       const root = ensureRoot(); const cam = camT();
       if (!root || !cam) { say('no player rig'); return; }
       if (!m.rot || !m.setRot) { say('rotation not found'); return; }
@@ -1406,7 +1704,7 @@
       }
     }
     function tickSpin(dt) {
-      if (!S.tog.chaos_spin || S.open) { if (S.spin) stopSpin(true); return; }
+      if (S.isGtag || !S.tog.chaos_spin || S.open) { if (S.spin) stopSpin(true); return; }
       const root = ensureRoot(); const cam = camT();
       if (!root || !cam || !m.setRot || !m.rot || !m.rotateAround) return;
       if (!S.spin || S.spin.root.toString() !== root.toString()) {
@@ -1622,6 +1920,16 @@
     function keyTagFor(id) { const t = keyTag(S.key[id]); return t === '-' ? '' : '[' + t + ']'; }
     function rowsFor(tab) {
       if (tab === 0) {
+        if (S.isGtag) {
+          return [
+            tglRow('WRIST FLY', 'vel_fly'),
+            sliderRow('FLY SPEED', 'c_speed'),
+            actRow('GT MODE', function () { say('Gorilla Tag: body velocity only, head stays free'); }),
+            tglRow('NOCLIP', 'noclip'),
+            actRow('RESET MOVEMENT', resetMove),
+            actRow('FULL GT MENU', function () { say('gtagmenu.js has wrist fly, long arms, rig and player mods'); })
+          ];
+        }
         return [
           tglRow('VELOCITY FLIGHT', 'vel_fly'),
           cycleRow('FLY DIRECTION', 'c_dir', null),
@@ -1641,9 +1949,15 @@
           tglRow('LONG ARMS', 'long_arms'),
           sliderRow('ARM LENGTH', 'c_arm'),
           actRow('RESET ARMS', function () { S.tog.long_arms = false; restoreArms(); say('arms reset'); if (S.open) refresh(); }),
-          actRow('ARM SOURCE', function () { const a = armApi(); say(a ? 'game method: ' + a.cls : 'hand stretch fallback'); }),
+          actRow('ARM SOURCE', function () {
+            const a = armApi();
+            if (a) { say('game method: ' + a.cls); return; }
+            const gf = gtFields();
+            if (gf) { say('controller fields: ' + clsLabel(gf.k)); return; }
+            say('hand stretch fallback');
+          }),
           actRow('HANDS FOUND', function () { S.handsAt = 0; const hs = findHands(true); say('right ' + (hs.r ? 'ok' : 'no') + ', left ' + (hs.l ? 'ok' : 'no')); }),
-          actRow('HOW IT WORKS', function () { say('game arm length first, hand stretch fallback'); })
+          actRow('HOW IT WORKS', function () { say('game method, then controller fields, then hand stretch'); })
         ];
       }
       if (tab === 2) {
@@ -1673,7 +1987,7 @@
         actRow('60 HZ / OCULAR', function () { say('60 Hz, recording and Ocular Migraine are in the app page'); }),
         actRow('STATUS', function () {
           const hs = findHands();
-          say('rig ' + (ensureRoot() ? 'ok' : 'no') + ' hands ' + ((hs.r || hs.l) ? 'ok' : 'no') + ' arms ' + (armApi() ? 'game' : 'stretch') + ' targets ' + (S.tgts ? S.tgts.length : 0));
+          say('rig ' + (ensureRoot() ? 'ok' : 'no') + ' hands ' + ((hs.r || hs.l) ? 'ok' : 'no') + ' arms ' + armSrcShort() + ' tgts ' + (S.tgts ? S.tgts.length : 0));
         }),
         actRow('VERSION', function () { say('GOLDENEYES ' + VERSION); }, VERSION),
         actRow('UNLOAD MENU', function () { dispose(); }, '')
@@ -1700,7 +2014,7 @@
       if (!S.panel || S.dead) return;
       clearTracked();
       addText('GOLDENEYES', 46, COL.accent, -PW / 2 + 0.03, 0.155, 0.004, 3, 0, 0.0032);
-      addText('ADB MENU ' + VERSION + '  -  no headlock', 22, COL.dim, PW / 2 - 0.03, 0.155, 0.004, 5, 2, 0.0014);
+      addText(S.isGtag ? ('ADB MENU ' + VERSION + '  -  GT wrist fly') : ('ADB MENU ' + VERSION + '  -  no headlock'), 22, COL.dim, PW / 2 - 0.03, 0.155, 0.004, 5, 2, 0.0014);
       for (let i = 0; i < TAB_NAMES.length; i++) {
         (function (idx) {
           tabBtn(TAB_NAMES[idx], -PW / 2 + 0.03 + TAB_W / 2 + idx * (TAB_W + 0.004), 0.117, idx === S.tab, function () {
@@ -1773,7 +2087,14 @@
 
     // -------------------------------------------------------------- actions
     function toggle(id) {
+      if (S.isGtag && (id === 'orbit' || id === 'chaos_spin')) {
+        S.tog[id] = false;
+        say('Gorilla Tag: ' + id.replace(/_/g, ' ') + ' off, use gtagmenu.js');
+        if (S.open) refresh();
+        return;
+      }
       S.tog[id] = !S.tog[id];
+      if (id === 'vel_fly' && !S.tog.vel_fly && S.isGtag) { S.gtFlyOn = false; S.gtFlyHeld = false; try { gtZeroVel(); } catch (e) {} }
       if (id === 'long_arms' && !S.tog.long_arms) restoreArms();
       if (id === 'noclip' && !S.tog.noclip) restoreNoclip();
       if (id === 'chaos_spin' && !S.tog.chaos_spin) stopSpin(true);
@@ -1804,6 +2125,8 @@
       try { restoreWall(); } catch (e) {}
       try { restoreNoclip(); } catch (e) {}
       try { zeroVel(true); } catch (e) {}
+      if (S.isGtag) { try { gtZeroVel(); } catch (e) {} }
+      S.gtFlyOn = false; S.gtFlyHeld = false;
       say('panic: all mods off');
       if (S.open) refresh();
     }
@@ -1913,14 +2236,26 @@
         const ids = ['tp_up', 'tp_fwd', 'tp_wall', 'backflip', 'frontflip', 'pull_all', 'reset_move', 'reset_arms', 'reset_rot', 'orbit', 'noclip', 'long_arms', 'chaos_spin'];
         for (let i = 0; i < ids.length; i++) S.keys['a_' + ids[i]] = true;
       }
-      tickFly(dt);
-      tickOrbit(dt);
+      if (S.isGtag) {
+        // Gorilla Tag: no transform flight. Wrist fly sets body velocity
+        // (gtagmenu.js style) so the head and camera stay fully free.
+        const fk = S.key.vel_fly;
+        const keyOk = fk <= 0 || heldCode(fk);
+        S.gtFlyOn = !!S.tog.vel_fly && !S.open && keyOk;
+        if (S.gtFlyOn) { try { gtWristFly(); } catch (e) { reportErr(e); } }
+        else if (S.gtFlyHeld) { try { gtZeroVel(); } catch (e) {} }
+        S.gtFlyHeld = S.gtFlyOn;
+      } else {
+        S.gtFlyOn = false;
+        tickFly(dt);
+        tickOrbit(dt);
+        tickFlip(now);
+        tickSpin(dt);
+      }
       tickArms();
       tickNoclip(now);
       tickWall(now);
       tickPull(now);
-      tickFlip(now);
-      tickSpin(dt);
     }
     function tick() {
       if (S.dead) return;
@@ -1940,6 +2275,8 @@
       if (S.dead) return;
       S.dead = true;
       try { clearInterval(S.tickId); } catch (e) {}
+      try { if (S.gtHook) S.gtHook.detach(); } catch (e) {}
+      S.gtHook = null; S.gtHooked = false;
       try { panic(); } catch (e) {}
       try { clearTracked(); } catch (e) {}
       try { if (S.bg) kill1(S.bg); } catch (e) {}
@@ -1949,6 +2286,14 @@
       try { send('[goldeneyes] unloaded'); } catch (e) {}
     }
 
+    try {
+      S.isGtag = detectGtag();
+      if (S.isGtag) {
+        gtFields();
+        gtPlayerObj();
+        try { send('[goldeneyes] Gorilla Tag mode: no transform flight, wrist fly via body velocity, controller arms'); } catch (e2) {}
+      }
+    } catch (e) {}
     bindKeys();
     globalThis.__GOLDENEYES_MENU = { dispose: dispose, panic: panic, state: S };
     S.panel = empty('goldeneyes_root');
@@ -1963,7 +2308,7 @@
     S.tickId = setInterval(tick, 33);
     let imgN = 0, candN = 0;
     try { imgN = IMGS.length; candN = candidates().length; } catch (e) {}
-    try { send('[goldeneyes] ' + VERSION + ' up, input=' + S.input + ' images=' + imgN + ' classes=' + candN + ' cfg=' + (S.cfgPath || 'waiting')); } catch (e) {}
+    try { send('[goldeneyes] ' + VERSION + ' up, input=' + S.input + ' images=' + imgN + ' classes=' + candN + ' cfg=' + (S.cfgPath || 'waiting') + ' gt=' + (S.isGtag ? 'yes' : 'no')); } catch (e) {}
   }
 
   boot();

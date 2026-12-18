@@ -740,7 +740,7 @@ fun App(ctx: Context) {
                                             pickScripts = listOf("goldeneyes.js")
                                             pickInstall = installAfter
                                             pickFilter = ""
-                                            pickHint = ""
+                                            pickHint = "Gorilla Tag: ADB menu auto-loads gtagmenu.js (wrist fly + long arms); goldeneyes.js GT mode works too"
                                             scr = Pg.PICK
                                         }
                                     )

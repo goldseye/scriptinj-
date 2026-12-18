@@ -1,10 +1,13 @@
 // ============================================================================
-//  GOLDENEYES GTAG MENU v2.2  —  gtagmenu.js
+//  GOLDENEYES GTAG MENU v2.3  —  gtagmenu.js
 //  Yeeps-style world panel layout: 6 category tiles and a SETTINGS bar,
 //  hand/head pointer, RT/A click, X/Start open, scroll rows, sliders, panic,
 //  unload. Classes and hooks are resolved at runtime.
 //  Moves: WRIST FLY follows the right wrist, LONG ARMS stretches the real
 //  controller transforms away from the head (no headlock), both frame synced.
+//  The Goldeneyes ADB menu loads this script on Gorilla Tag and drives it
+//  through .ge-menu.json: Velocity Flight -> WRIST FLY, Long Arms -> LONG ARMS,
+//  Noclip -> NOCLIP, Arm length / Flight speed -> sliders, plus unload and resets.
 // ============================================================================
 
 (function () {
@@ -13,7 +16,7 @@
 
   const PW = 0.40, PH = 0.30, ROW_H = 0.026, ROW_GAP = 0.002;
   const ROWS = 5, VIEW_H = ROWS * ROW_H + (ROWS - 1) * ROW_GAP;
-  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v2.2';
+  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v2.3';
   const TOUCH_R = 0.85, TOUCH_CD = 450, AIM_DEG = 13, AIM_MAX = 30, AIM_CD = 350;
   const CHAR_SIZE = 0.0028, LIST_W = PW - 0.06;
   const PTR64 = Process.pointerSize === 8;
@@ -476,7 +479,8 @@
     localPtr: null, target: null, pCache: [], pAt: 0, grav: {}, memo: {},
     tick: null, keys: {}, rigNodes: [], rigRends: [], ghostOwner: '', ghostAt: 0,
     platAt: 0, teleAt: 0, cd: {}, cAt: 0, aimAt: 0, aimLatch: false,
-    panelScale: 1, footTx: null, footDefault: '', footShown: ''
+    panelScale: 1, footTx: null, footDefault: '', footShown: '',
+    flySpeed: 0, cfgPaths: null, cfgPath: '', cfgRaw: '', cfgAt: 0, cfgLoads: 0, cfgCmdN: 0
   };
   const T = () => THEMES[S.theme];
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -1061,7 +1065,7 @@
     const w = wristDir();
     const c = w ? null : camT();
     const f = w || (c ? fwdOf(c) : { x: 0, y: 0, z: 1 });
-    const sp = 3.2 * Math.max(1, S.speed || 1);
+    const sp = S.flySpeed > 0 ? S.flySpeed : 3.2 * Math.max(1, S.speed || 1);
     G.callSafe(m.vel, b.rb, [G.vec(f.x * sp, f.y * sp, f.z * sp)]);
   }
   function installArmHook() {
@@ -1367,7 +1371,7 @@
         else say('fly: point right wrist');
       } },
       { t: 'sld', label: 'SPEED x' + S.speed.toFixed(1), key: 'speed', val: (S.speed - 1) / 3,
-        act: (f) => { S.speed = 1 + f * 3; }, fmt: (f) => 'SPEED x' + (1 + f * 3).toFixed(1) },
+        act: (f) => { S.speed = 1 + f * 3; S.flySpeed = 0; }, fmt: (f) => 'SPEED x' + (1 + f * 3).toFixed(1) },
       { t: 'sld', label: 'JUMP x' + S.jump.toFixed(1), key: 'jump', val: (S.jump - 1) / 3,
         act: (f) => { S.jump = 1 + f * 3; }, fmt: (f) => 'JUMP x' + (1 + f * 3).toFixed(1) },
       { t: 'tog', label: 'NOCLIP', id: 'noclip', act: (on) => { if (!on) noclip(false); } },
@@ -1438,9 +1442,9 @@
         if (!on) restoreArm(true);
         else say('long arms x' + S.armReach.toFixed(1));
       } },
-      { t: 'sld', label: 'ARM REACH x' + S.armReach.toFixed(1), key: 'armreach', val: (S.armReach - 1) / 2,
-        act: (f) => { S.armReach = 1 + f * 2; S.armSync = {}; },
-        fmt: (f) => 'ARM REACH x' + (1 + f * 2).toFixed(1) },
+      { t: 'sld', label: 'ARM REACH x' + S.armReach.toFixed(1), key: 'armreach', val: (S.armReach - 1) / 4,
+        act: (f) => { S.armReach = 1 + f * 4; S.armSync = {}; },
+        fmt: (f) => 'ARM REACH x' + (1 + f * 4).toFixed(1) },
       { label: 'RESET ARMS', act: () => { S.armReach = 1; restoreArm(true); say('arms normal'); refresh(); } },
       { t: 'tog', label: 'GHOST RIG', id: 'ghost', act: (on) => {
         if (on && !hideRig(true)) S.toggles.ghost = false;
@@ -1627,6 +1631,8 @@
   function tick() {
     if (S.dead) return;
     const now = Date.now();
+    try { tickConfig(now); } catch (e) {}
+    if (S.dead) return;
     S.localPtr = gtPlayer();
     if (!S.armHooked) installArmHook();
     mods(now);
@@ -1684,6 +1690,118 @@
     if (!held('lstick') || !held('rstick')) S.keys.panic = false;
   }
 
+  // ------------------------------------------------------------- app config
+  // The Goldeneyes ADB menu writes .ge-menu.json. Map its switches onto this
+  // menu (Velocity Flight -> WRIST FLY, Long Arms -> LONG ARMS, Noclip -> NOCLIP)
+  // and honour unload / reset commands so Turn Off stops the script cleanly.
+  const CFG_JC = {};
+  function cfgJuse(n) {
+    if (!CFG_JC[n]) CFG_JC[n] = Java.use(n);
+    return CFG_JC[n];
+  }
+  function cfgPaths() {
+    const out = [];
+    try {
+      const AT = cfgJuse('android.app.ActivityThread');
+      const app = AT.currentApplication();
+      if (app !== null && app !== undefined) {
+        const d = app.getExternalFilesDir(null);
+        if (d !== null && d !== undefined) out.push(String(d.getAbsolutePath()) + '/.ge-menu.json');
+      }
+    } catch (e) {}
+    try {
+      const pk = (typeof GE_PKG === 'string' && GE_PKG) ? GE_PKG : '';
+      if (pk) out.push('/sdcard/Android/data/' + pk + '/files/.ge-menu.json');
+      if (pk !== 'golds.script.inj') out.push('/sdcard/Android/data/golds.script.inj/files/.ge-menu.json');
+    } catch (e) {}
+    return out;
+  }
+  function cfgRead() {
+    const run = function () {
+      try {
+        if (!S.cfgPaths) S.cfgPaths = cfgPaths();
+        const paths = S.cfgPath ? [S.cfgPath] : S.cfgPaths;
+        for (let i = 0; i < paths.length; i++) {
+          const p = paths[i];
+          try {
+            const FN = cfgJuse('java.io.File');
+            const f = FN.$new(p);
+            if (!f.exists() || !f.isFile()) continue;
+            const len = Number(f.length());
+            if (!(len > 0) || len > 200000) continue;
+            if (S.cfgPath !== p) S.cfgPath = p;
+            const FIS = cfgJuse('java.io.FileInputStream');
+            const BS = cfgJuse('java.io.ByteArrayOutputStream');
+            const input = FIS.$new(f);
+            const buf = Java.array('byte', new Array(4096).fill(0));
+            const out = BS.$new();
+            let total = 0;
+            while (total < 200000) {
+              const r = input.read(buf);
+              if (r <= 0) break;
+              out.write(buf, 0, r);
+              total += r;
+            }
+            input.close();
+            const bytes = out.toByteArray();
+            const n = Math.min(bytes.length, 200000);
+            let s = '';
+            for (let k = 0; k < n; k++) s += String.fromCharCode(bytes[k] & 0xff);
+            return s;
+          } catch (e) {}
+        }
+      } catch (e) {}
+      return null;
+    };
+    // The guard hides .ge-menu.json from the game; read it as guard internal I/O.
+    try { if (typeof geWithInternal === 'function') return geWithInternal(run); } catch (e) {}
+    return run();
+  }
+  function applyCfg(cfg, first) {
+    if (!cfg || typeof cfg !== 'object') return;
+    const md = cfg.mods || {};
+    const vals = cfg.vals || {};
+    const setTog = function (key, on) {
+      if (!!S.toggles[key] === on) return;
+      S.toggles[key] = on;
+      if (!on && key === 'fly') { try { const b = body(); if (b && b.rb) G.callSafe(m.vel, b.rb, [G.vec(0, 0, 0)]); } catch (e) {} }
+      if (!on && key === 'longarms') { try { restoreArm(true); } catch (e) {} }
+      if (!on && key === 'noclip') { try { noclip(false); } catch (e) {} }
+    };
+    if (typeof md.vel_fly === 'boolean') setTog('fly', md.vel_fly);
+    if (typeof md.long_arms === 'boolean') setTog('longarms', md.long_arms);
+    if (typeof md.noclip === 'boolean') setTog('noclip', md.noclip);
+    if (typeof vals.c_arm === 'number' && isFinite(vals.c_arm)) S.armReach = clamp(vals.c_arm, 1, 5);
+    if (typeof vals.c_speed === 'number' && isFinite(vals.c_speed)) S.flySpeed = clamp(vals.c_speed, 1, 40);
+    const cm = cfg.cmd;
+    if (cm && typeof cm.n === 'number') {
+      if (first) S.cfgCmdN = cm.n;
+      else if (cm.n !== S.cfgCmdN) {
+        S.cfgCmdN = cm.n;
+        const id = String(cm.id || '');
+        if (id === 'unload') { try { dispose(); } catch (e) {} return; }
+        if (id === 'reset_move') { setTog('fly', false); setTog('noclip', false); S.toggles.plat = false; try { dropPlatforms(); } catch (e) {} }
+        if (id === 'reset_arms') { setTog('longarms', false); S.armReach = 1; try { restoreArm(true); } catch (e) {} }
+        if (id === 'reset_rot') { try { G.callSafe(m.ts, null, [G.f32(1)]); } catch (e) {} }
+      }
+    }
+    if (S.open) { try { refresh(); } catch (e) {} }
+  }
+  function tickConfig(now) {
+    const gap = S.cfgRaw ? 420 : 700;
+    if (now - S.cfgAt < gap) return;
+    S.cfgAt = now;
+    const raw = cfgRead();
+    if (!raw || raw === S.cfgRaw) return;
+    let cfg = null;
+    try { cfg = JSON.parse(raw); } catch (e) { return; }
+    if (!cfg || typeof cfg !== 'object') return;
+    S.cfgRaw = raw;
+    const first = S.cfgLoads === 0;
+    S.cfgLoads++;
+    applyCfg(cfg, first);
+  }
+
   // --------------------------------------------------------------------- boot
   function dispose() {
     S.dead = true;
@@ -1709,8 +1827,9 @@
   G.callSafe(m.setParent, S.bg.t, [S.panel.t, G.b8(false)]);
   G.callSafe(m.setLpos, S.bg.t, [G.vec(0, 0, 0)]);
   setActive(S.panel, false);
+  try { tickConfig(Date.now()); } catch (e) {}
   S.tick = setInterval(tick, 33);
-  send('[gt] GOLDENEYES ' + VERSION + ' up, input ' + BSRC + ' player=' + (GC.Player ? clsLabel(GC.Player) : 'missing'));
+  send('[gt] GOLDENEYES ' + VERSION + ' up, input ' + BSRC + ' player=' + (GC.Player ? clsLabel(GC.Player) : 'missing') + ' cfg=' + (S.cfgPath || 'waiting'));
   }
 
   boot();

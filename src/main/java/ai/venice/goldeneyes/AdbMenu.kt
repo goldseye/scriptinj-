@@ -150,10 +150,10 @@ object AdbMenu {
         val t = 0
         return listOf(
             sec(t, "FLIGHT"),
-            modT(t, VEL_FLY, "Velocity Flight", "fly where the chosen controller points. no headlock, head tracking stays normal.", AdbInput.RT),
+            modT(t, VEL_FLY, "Velocity Flight", "fly where the chosen controller points. in Gorilla Tag the ADB menu loads gtagmenu.js wrist fly (body velocity) instead, so your head stays free.", AdbInput.RT),
             modC(t, C_DIR, "Direction", "which hand steers velocity flight. head uses the camera.", DIR_LABELS, DIR_VALUES, 0),
             modC(t, C_SPEED, "Flight speed", "slider: how fast velocity flight carries you.", SPEED_LABELS, SPEED_VALUES, 6),
-            modT(t, ORBIT, "Orbit", "circles the spot where you turn it on. no headlock.", AdbInput.NONE),
+            modT(t, ORBIT, "Orbit", "circles the spot where you turn it on. no headlock. off in Gorilla Tag.", AdbInput.NONE),
             modC(t, C_ORBIT, "Orbit radius", "slider: how wide the orbit circle is.", ORBIT_LABELS, ORBIT_VALUES, 3),
             sec(t, "TELEPORT"),
             gameAct(t, TP_UP, "Teleport Up", "moves you straight up by the teleport amount.", AdbInput.LT),
@@ -170,7 +170,7 @@ object AdbMenu {
         val t = 1
         return listOf(
             sec(t, "LONG ARMS"),
-            modT(t, LONG_ARMS, "Long Arms", "calls the game's own arm-length method (PlayerArms) when it exists, else stretches the real hand transforms. no headlock.", AdbInput.NONE),
+            modT(t, LONG_ARMS, "Long Arms", "game arm-length method first, then the real controller transforms (Gorilla Tag / gtagmenu way, frame synced), then hand stretch. no headlock.", AdbInput.NONE),
             modC(t, C_ARM, "Arm length", "slider: how far your hands reach.", ARM_LABELS, ARM_VALUES, 4),
             gameAct(t, RESET_ARMS, "Reset Arms", "puts arm length back to 1x and restores both hands."),
             info(t, "ar_i_note", "How it works")
@@ -515,11 +515,22 @@ object AdbMenu {
         return ok
     }
 
-    private fun goldScript(ctx: Context): String {
-        val f = File(presetDir(ctx), "goldeneyes.js")
-        if (f.isFile) runCatching { f.readText() }.getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
-        return runCatching { ctx.assets.open("presets/goldeneyes.js").use { it.readBytes().toString(Charsets.UTF_8) } }.getOrDefault("")
+    /** Gorilla Tag and its modded copies. The ADB menu loads gtagmenu.js for these. */
+    fun isGorillaTagPkg(pkg: String): Boolean {
+        val p = pkg.lowercase(Locale.US)
+        if (p.isBlank()) return false
+        return p.contains("gorilla") || p.contains("gtag") || p.contains("anotheraxiom")
     }
+
+    private fun assetScript(ctx: Context, name: String): String {
+        val f = File(presetDir(ctx), name)
+        if (f.isFile) runCatching { f.readText() }.getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
+        return runCatching { ctx.assets.open("presets/$name").use { it.readBytes().toString(Charsets.UTF_8) } }.getOrDefault("")
+    }
+
+    private fun goldScript(ctx: Context): String = assetScript(ctx, "goldeneyes.js")
+
+    private fun gtagScript(ctx: Context): String = assetScript(ctx, "gtagmenu.js")
 
     private fun apkPath(ctx: Context, pkg: String): String = runCatching {
         ctx.packageManager.getApplicationInfo(pkg, 0).sourceDir ?: ""
@@ -572,6 +583,8 @@ object AdbMenu {
                 attachedPid = ""
                 attachNote = ""
                 configNote = ""
+                // Clear stale headlock props again as soon as Gorilla Tag comes to the front.
+                if (isGorillaTagPkg(fg)) runCatching { AdbSh.exec(HEADLOCK_OFF) }
             }
             gameFg = true
         } else {
@@ -579,6 +592,8 @@ object AdbMenu {
         }
         val pkg = lastGamePkg
         if (pkg.isBlank() || excludedPkg(c, pkg)) return
+        // Gorilla Tag loads gtagmenu.js, which reads the same .ge-menu.json
+        // (Velocity Flight -> WRIST FLY, Long Arms -> LONG ARMS, Noclip -> NOCLIP).
         val json = configJson()
         if (!shuttingDown && (json != lastPushedJson || pkg != lastPushedPkg)) {
             runCatching { pushConfig(c, pkg, json) }
@@ -589,12 +604,17 @@ object AdbMenu {
     private suspend fun autoAttach(ctx: Context, pkg: String) {
         if (now() - attachTryAt < 15000) return
         if (!Root.ready()) runCatching { TempRoot.refresh(ctx) }
+        val gt = isGorillaTagPkg(pkg)
         if (!Root.ready()) {
-            if (attachNote.isBlank()) attachNote = "auto attach needs root. patch a game with goldeneyes.js or attach live."
+            if (attachNote.isBlank()) attachNote = if (gt)
+                "auto attach needs root. for Gorilla Tag, turn root on so gtagmenu.js wrist fly loads, or patch the game with this build."
+            else "auto attach needs root. patch a game with goldeneyes.js or attach live."
             return
         }
         if (patchedInstalled(ctx, pkg)) {
-            if (attachNote.isBlank()) attachNote = "patched copy: if it was patched with goldeneyes.js the menu runs inside it, otherwise patch it with the menu"
+            if (attachNote.isBlank()) attachNote = if (gt)
+                "patched Gorilla Tag: patch again with this build for GT mode (wrist fly velocity, no transform flight, long arms)"
+            else "patched copy: if it was patched with goldeneyes.js the menu runs inside it, otherwise patch it with the menu"
             return
         }
         val pid = Runtime.pidOf(pkg)
@@ -612,8 +632,9 @@ object AdbMenu {
             attachNote = "waiting for $pkg to load Unity"
             return
         }
-        val js = goldScript(ctx)
-        if (js.isBlank()) { attachNote = "goldeneyes.js is missing from this build"; return }
+        val scriptName = if (gt) "gtagmenu.js" else "goldeneyes.js"
+        val js = if (gt) gtagScript(ctx) else goldScript(ctx)
+        if (js.isBlank()) { attachNote = "$scriptName is missing from this build"; return }
         val ready = Runtime.ensure(ctx)
         if (!ready.startsWith("ready")) { attachNote = ready; return }
         val body = guardFor(ctx, pkg, apkPath(ctx, pkg), js, Prefs.delay(ctx), Prefs.stealth(ctx), true)
@@ -622,7 +643,12 @@ object AdbMenu {
         if (res.startsWith("attached")) {
             attachedPid = pid
             attachedPkg = pkg
-            notice("Goldeneyes menu attached to $pkg")
+            if (gt) {
+                attachNote = "attached gtagmenu.js - X/Start opens its panel; ADB switches drive wrist fly + long arms"
+                notice("Gorilla Tag: gtagmenu.js attached (wrist fly + long arms, no headlock)")
+            } else {
+                notice("Goldeneyes menu attached to $pkg")
+            }
             // Push again now that the script is running in the game.
             val json = configJson()
             runCatching { pushConfig(ctx, pkg, json) }
@@ -772,7 +798,9 @@ object AdbMenu {
     fun linkLabel(): String {
         val pkg = lastGamePkg
         val cfg = configNote.ifBlank { "no config sent yet" }
-        return if (pkg.isBlank()) "waiting for a game ($cfg)" else "game $pkg  -  $cfg"
+        if (pkg.isBlank()) return "waiting for a game ($cfg)"
+        val tag = if (isGorillaTagPkg(pkg)) " (Gorilla Tag: gtagmenu.js)" else ""
+        return "game $pkg$tag  -  $cfg"
     }
 
     fun shellModeLabel(): String = when (AdbSh.state.value.mode) {
@@ -790,18 +818,22 @@ object AdbMenu {
         }
         "st_i_ocular" -> if (AdbSh.state.value.mode == AdbSh.Mode.OCULAR) "connected on port 5555"
             else "not connected. open Ocular Migraine, then tap connect below."
-        "st_i_game" -> if (lastGamePkg.isBlank()) "none yet. start a game." else lastGamePkg
+        "st_i_game" -> when {
+            lastGamePkg.isBlank() -> "none yet. start a game."
+            isGorillaTagPkg(lastGamePkg) -> "$lastGamePkg (Gorilla Tag: gtagmenu.js wrist fly + long arms)"
+            else -> lastGamePkg
+        }
         "st_i_attach" -> when {
             attachNote.isNotBlank() -> attachNote.take(120)
             attachedPid.isNotBlank() -> "attached to $attachedPkg (pid $attachedPid)"
-            autoAttach -> "auto attach on: needs root, or patch a game with goldeneyes.js"
-            else -> "auto attach off: patch a game with goldeneyes.js"
+            autoAttach -> "auto attach on: goldeneyes.js for Unity games, gtagmenu.js for Gorilla Tag (needs root or patch)"
+            else -> "auto attach off: patch a game with the ADB menu (Gorilla Tag auto-loads gtagmenu.js when on)"
         }
         "st_i_config" -> configNote.ifBlank { "not sent yet" }
         "st_i_count" -> "$featureCount features"
-        "st_i_build" -> "Goldeneyes ADB menu 2.2.2"
+        "st_i_build" -> "Goldeneyes ADB menu 2.2.3"
         "pl_i_targets" -> "shown in the in-game Players tab"
-        "ar_i_note" -> "game arm-length method first (PlayerArms), then hand stretch. restores on off or panic."
+        "ar_i_note" -> "game method first, then real controller transforms (Gorilla Tag / gtagmenu way, frame synced), then hand stretch. restores on off or panic."
         else -> ""
     }
 

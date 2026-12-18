@@ -132,8 +132,8 @@ fun AdbMenuPage(onBack: () -> Unit, onPatch: () -> Unit = {}) {
             Column(Modifier.weight(1f)) {
                 Text("Goldeneyes ADB menu", color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "a refined debug menu for Unity IL2CPP games. the mods run inside the game through goldeneyes.js, " +
-                        "so head tracking and hands stay normal, and stale headlock props are cleared on connect.",
+                    "a refined debug menu for Unity IL2CPP games. the mods run inside the game, so head tracking and hands stay normal. " +
+                        "stale headlock props are cleared on connect and when Gorilla Tag comes to the front.",
                     color = pal.muted,
                     fontSize = 11.sp
                 )
@@ -229,7 +229,7 @@ fun AdbMenuPage(onBack: () -> Unit, onPatch: () -> Unit = {}) {
                     }
                 }
                 Spacer(Modifier.height(4.dp))
-                Text("default is A. in the game it opens the in-game Goldeneyes panel. headlock props are cleared when the shell connects; Fix Stuck Headlock in Settings clears them again.", color = pal.muted, fontSize = 10.sp)
+                Text("default is A. in the game it opens the in-game Goldeneyes panel. on Gorilla Tag the ADB menu loads gtagmenu.js instead: open it with X or Start (WRIST FLY + LONG ARMS). headlock props are cleared on connect and when Gorilla Tag opens; Fix Stuck Headlock clears them again.", color = pal.muted, fontSize = 10.sp)
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -240,12 +240,15 @@ fun AdbMenuPage(onBack: () -> Unit, onPatch: () -> Unit = {}) {
                 Text("what works where", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    "No headlock is used anywhere in this menu: stale headlock props are cleared when the shell connects. " +
-                        "Flight moves the player rig, not the camera. Long arms calls the game's own arm length method (PlayerArms) " +
-                        "when it exists, then falls back to stretching the hands. Orbit, teleport, pull, flips and chaos spin " +
-                        "are done by goldeneyes.js inside the running Unity game, so they work for any Unity IL2CPP game, not just Gorilla Tag. " +
-                        "The script loads by itself when the app has root and a Unity game comes to the front, or when you patch a game " +
-                        "with goldeneyes.js (use patch a game above, or the patch a game button on the dll loader screen). Without root, patch the game with this menu. " +
+                    "No headlock is used anywhere in this menu: stale headlock props are cleared when the shell connects and when Gorilla Tag comes to the front. " +
+                        "On Gorilla Tag the ADB menu attaches gtagmenu.js instead of goldeneyes.js: its WRIST FLY pushes your body with velocity (no transform flight, head free) " +
+                        "and its LONG ARMS stretches the real controllers. The Long Arms, Velocity Flight and Noclip switches on this page drive gtagmenu.js too; " +
+                        "open its own panel with X or Start for the rest. " +
+                        "In every other Unity game Flight moves the player rig, not the camera. Long arms tries the game's own arm length method (PlayerArms), " +
+                        "then the real controller transforms (Gorilla Tag / gtagmenu way, frame synced), then hand stretch. Orbit, teleport, flips and chaos spin " +
+                        "are turned off on Gorilla Tag, so nothing there fights head tracking. The script loads by itself when the app has root and a Unity game comes to the front " +
+                        "(gtagmenu.js for Gorilla Tag, goldeneyes.js for the rest), or when you patch a game " +
+                        "with goldeneyes.js (use patch a game above; you can also patch Gorilla Tag from its Scripts list entry with gtagmenu.js). Without root, patch the game with this menu. " +
                         "If you already have a patched copy of that game without goldeneyes.js inside it, live attach is skipped for patched copies: patch it again with this menu. " +
                         "Pull is best effort: a server controlled player can snap back. " +
                         "Ocular Migraine opens ADB on port 5555: open Ocular Migraine, tap Ocular Migraine ADB, and accept the headset prompt once. " +
