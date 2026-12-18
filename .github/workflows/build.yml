@@ -41,6 +41,7 @@ jobs:
         env:
           PIN: "17.31.1"
           WANT: ${{ vars.GADGET_SHA256 }}
+          WANT_INJECT: ${{ vars.INJECT_SHA256 || 'd81e95f874c84e00d3f1fc74af7c9f2b0f297ca66cba502681798ad8ba7e9ffb' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -74,12 +75,25 @@ jobs:
           fi
 
           if curl -fsSL -o i.xz \
+              "https://github.com/zer0def/undetected-frida/releases/download/$PIN/undetected-frida-inject-${PIN}-android-arm64.xz"; then
+            xz -dk i.xz
+            mv i src/main/assets/frida-inject
+            rm -f i.xz i
+            test -s src/main/assets/frida-inject
+            GOTI=$(sha256sum src/main/assets/frida-inject | cut -d' ' -f1)
+            echo "injector sha256 $GOTI"
+            if [ -n "${WANT_INJECT:-}" ] && [ "$GOTI" != "$WANT_INJECT" ]; then
+              echo "::error::injector hash mismatch, expected $WANT_INJECT got $GOTI"
+              exit 1
+            fi
+            echo "hidden injector and gadget from $PIN"
+          elif curl -fsSL -o i.xz \
               "https://github.com/frida/frida/releases/download/$PIN/frida-inject-${PIN}-android-arm64.xz"; then
             xz -dk i.xz
             mv i src/main/assets/frida-inject
             rm -f i.xz i
             test -s src/main/assets/frida-inject
-            echo "injector and gadget from $PIN"
+            echo "::warning::hidden injector missing at $PIN, using stock frida-inject"
           else
             rm -f i.xz
             echo "::warning::frida $PIN has no frida-inject asset"
