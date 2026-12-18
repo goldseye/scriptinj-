@@ -109,14 +109,14 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
             }
         }
         if (metaPlatform) {
-            Log.d("$pkg uses the Meta platform SDK; a re-signed copy can fail Meta sign-in")
-            emit(Progress(Stage.PREPARE, 0.06f, "Meta app: sign-in may reject a re-signed copy"))
+            Log.d("$pkg uses the Meta platform SDK; a patched copy has a new signing key, so Meta sign-in can be refused")
+            emit(Progress(Stage.PREPARE, 0.06f, "note: Meta app, Meta sign-in can be refused on a patched copy"))
         }
         if (!manifest.exists()) throw IllegalStateException("the apk has no manifest")
 
         emit(Progress(Stage.MANIFEST, 0.10f, "patching the manifest"))
         val patched = Axml.patch(manifest.readBytes())
-        patched.notes.forEach { Log.d(it) }
+        patched.notes.forEach { Log.d("manifest note: $it") }
         if (!patched.ok) {
             throw IllegalStateException("the manifest could not be patched: ${patched.notes.lastOrNull() ?: "unknown reason"}")
         }
@@ -266,7 +266,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
 
         val fail = downloadFail
         val metaNote =
-            if (metaPlatform) " (Meta sign-in may reject a re-signed copy; keep the store copy for online play)" else ""
+            if (metaPlatform) " (note: Meta sign-in can be refused on a patched copy because Meta checks the store signature; keep the store copy for online play)" else ""
         if (!o.install) {
             val doneNote = if (fail == null) "done, saved to Downloads$metaNote"
             else "built, but the Downloads copy failed: $fail$metaNote"

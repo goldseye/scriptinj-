@@ -102,15 +102,21 @@ object Installer {
         }
         if (!apk.isFile || !apk.canRead()) return "the patched apk is missing"
         return withContext(Dispatchers.IO) {
-            if (installedState(ctx, pkg) == true) {
-                onNote("deleting the old copy")
-                val why = removeOld(ctx, pkg, onNote)
+            val here = installedState(ctx, pkg) == true
+            // A copy on another account of the headset also blocks a re-signed
+            // install. With root or the wireless shell we can remove it there.
+            val linked = Root.ready() || Wireless.live()
+            if (here || linked) {
+                onNote(if (here) "deleting the old copy" else "checking the old copy on other accounts")
+                val why = removeOld(ctx, pkg, onNote, here)
                 if (why != null) return@withContext why
-                onNote("waiting until the old copy is gone")
-                if (!waitGone(ctx, pkg, GONE_TIMEOUT_MS)) {
-                    return@withContext "the old copy is still there after delete, the new copy was not installed"
+                if (here) {
+                    onNote("waiting until the old copy is gone")
+                    if (!waitGone(ctx, pkg, GONE_TIMEOUT_MS)) {
+                        return@withContext "the old copy is still there after delete, the new copy was not installed"
+                    }
+                    Log.d("the old copy of $pkg is gone")
                 }
-                Log.d("the old copy of $pkg is gone")
             } else {
                 onNote("no old copy, installing the patched one")
             }
@@ -126,29 +132,114 @@ object Installer {
         }
     }
 
-    /** Deletes the old package with root when possible, else through the system installer. */
+    /** Removes [pkg] for every account on the headset, through root or the wireless shell. */
+    suspend fun removeEverywhere(ctx: Context, pkg: String): String {
+        val name = pkg.trim()
+        if (!Wireless.validPackageName(name)) return "type the package name, like com.example.game"
+        if (name == ctx.packageName) return "refusing to remove this app"
+        if (!Root.ready() && !Wireless.live()) return "link wireless debugging or get root first, then try again"
+        return withContext(Dispatchers.IO) {
+            val holders = usersWith(name)
+            if (holders != null && holders.isEmpty()) return@withContext "$name is not installed on any account"
+            val c = removeAllUsers(name) {}
+            Log.d("remove everywhere $name: done=${c.done} why=${c.why}")
+            when {
+                c.done -> "removed $name for all accounts"
+                c.why != null -> "could not remove $name: ${c.why}"
+                else -> "could not remove $name for all accounts"
+            }
+        }
+    }
+
+    /** Runs cmd through root or the wireless adb shell. Null when neither is up. */
+    private suspend fun shell(cmd: String, timeoutMs: Long = 90_000): Triple<Int, String, String>? {
+        if (Root.ready()) {
+            val r = Root.exec(cmd, timeoutMs)
+            return Triple(r.code, r.out, "")
+        }
+        val r = Wireless.execResult(cmd) ?: return null
+        return Triple(r.code, r.out, r.err)
+    }
+
+    private fun looksLikeError(text: String): Boolean = text.lineSequence().any { raw ->
+        val l = raw.trim().lowercase()
+        l.startsWith("error") || l.startsWith("failure [") || l.contains("exception") ||
+            l.contains("permission denial") || l.contains("unknown option") || l.startsWith("usage")
+    }
+
+    /** All user ids on the headset, or null when the list cannot be read. */
+    private suspend fun userIds(): List<Int>? {
+        val r = shell("pm list users", 20_000) ?: return null
+        if (r.first != 0 || looksLikeError(r.third)) return null
+        val ids = Regex("UserInfo\\{(\\d+):").findAll(r.second).map { it.groupValues[1].toInt() }.toList()
+        return ids.ifEmpty { null }
+    }
+
+    /** The accounts that still have [pkg], or null when the list cannot be read. */
+    private suspend fun usersWith(pkg: String): List<Int>? {
+        val ids = userIds() ?: return null
+        val q = Wireless.shellQuote(pkg)
+        val out = ArrayList<Int>()
+        for (id in ids) {
+            val r = shell("pm list packages --user $id $q", 20_000) ?: return null
+            if (r.first != 0 || looksLikeError(r.third)) return null
+            val lines = r.second.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            if (lines.any { looksLikeError(it) }) return null
+            if (lines.any { it == "package:$pkg" }) out += id
+        }
+        return out
+    }
+
+    private data class Cleanup(val done: Boolean, val unknown: Boolean, val why: String?)
+
+    /**
+     * Removes [pkg] for every account on the headset. An old copy left on
+     * another account blocks a re-signed install with a package conflict, even
+     * after the game was uninstalled for the account in use.
+     */
+    private suspend fun removeAllUsers(
+        pkg: String,
+        onNote: suspend (String) -> Unit
+    ): Cleanup {
+        val holders = usersWith(pkg) ?: return Cleanup(false, true, "could not read the installed package list")
+        if (holders.isEmpty()) return Cleanup(true, false, null)
+        onNote("removing the old copy for all accounts")
+        val q = Wireless.shellQuote(pkg)
+        var last: String? = null
+        for (id in holders) {
+            val r = shell("pm uninstall --user $id $q") ?: return Cleanup(false, true, last)
+            val text = (r.second + "\n" + r.third).trim()
+            Log.d("uninstall $pkg for user $id: ${r.first} ${text.take(160)}")
+            val ok = r.first == 0 && !looksLikeError(text)
+            if (!ok) {
+                last = text.lines().lastOrNull { it.isNotBlank() && !it.trim().equals("Success", true) }
+                    ?.trim()?.take(180) ?: "pm uninstall returned ${r.first}"
+            }
+        }
+        val left = usersWith(pkg) ?: return Cleanup(false, true, last ?: "could not check the result")
+        if (left.isEmpty()) return Cleanup(true, false, null)
+        return Cleanup(false, false, last ?: "the old copy is still installed on another account")
+    }
+
+    /** Deletes the old package through the shell (all accounts) or the system installer. */
     private suspend fun removeOld(
         ctx: Context,
         pkg: String,
-        onNote: suspend (String) -> Unit
+        onNote: suspend (String) -> Unit,
+        here: Boolean
     ): String? {
-        if (Root.ready()) {
-            val cmd = "pm uninstall " + Wireless.shellQuote(pkg)
-            // Root.exec goes through temp root when it is active.
-            val r = Root.exec(cmd, 90_000)
-            val text = r.out.trim()
-            Log.d("root uninstall $pkg: ${r.code} ${text.take(200)}")
-            // The output text varies by ROM; the package list is the truth.
-            if (installedState(ctx, pkg) == false || text.contains("Success")) return null
-            // If the root shell could not run pm at all, try the system installer.
-            val noPm = r.code == 127 || text.contains("not found", ignoreCase = true) ||
-                text.contains("Unknown command", ignoreCase = true)
-            if (!noPm) {
-                val reason = text.lines().lastOrNull { it.isNotBlank() }?.trim()?.take(180)
-                return "could not delete the old copy" + if (reason.isNullOrBlank()) "" else ": $reason"
+        if (Root.ready() || Wireless.live()) {
+            val c = removeAllUsers(pkg, onNote)
+            if (c.done) return null
+            Log.d("remove for all accounts failed: ${c.why ?: "unknown reason"}")
+            if (installedState(ctx, pkg) == true) return uninstallViaInstaller(ctx, pkg, onNote)
+            if (!c.unknown) {
+                return "could not remove the old copy on another account" +
+                    if (c.why.isNullOrBlank()) "" else ": ${c.why}"
             }
+            return null
         }
-        return uninstallViaInstaller(ctx, pkg, onNote)
+        return if (here) uninstallViaInstaller(ctx, pkg, onNote) else null
     }
 
     /** Non-root delete: asks the system to uninstall, with its user confirmation. */
@@ -274,6 +365,10 @@ object Installer {
             }
             val (status, msg) = res
             if (status == PackageInstaller.STATUS_SUCCESS) return OK
+            if (status == PackageInstaller.STATUS_FAILURE_CONFLICT) {
+                return "install failed: signature clash: the old copy may still be installed on another account on this headset. " +
+                    "remove the game for all accounts in settings (or link wireless debugging or root), then try again"
+            }
             return "install failed: ${readable(status)}" + if (msg != null) " ($msg)" else ""
         } finally {
             runCatching { ctx.unregisterReceiver(receiver) }

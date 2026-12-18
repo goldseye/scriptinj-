@@ -758,6 +758,20 @@ fun App(ctx: Context) {
                                     armNote = "forgotten, pair again"
                                 }
                             },
+                            onRemoveAll = { pkg ->
+                                if (linkBusy.isEmpty()) {
+                                    linkBusy = "remove"
+                                    armNote = "removing $pkg for all accounts"
+                                    work.launch {
+                                        try {
+                                            armNote = runCatching { Installer.removeEverywhere(ctx, pkg) }
+                                                .getOrElse { it.message ?: "could not remove $pkg" }
+                                        } finally {
+                                            linkBusy = ""
+                                        }
+                                    }
+                                }
+                            },
                             onHideRoot = { hideRoot = it; Prefs.setHideRoot(ctx, it) },
                             onGrantRoot = {
                                 work.launch {
@@ -2159,7 +2173,9 @@ private fun Help(onClose: () -> Unit) {
             "pick an installed game, or type a package, process name or pid. tap scripts to chain them in tap " +
                 "order, and they are sent as one payload with one guard. auto watches the process and attaches " +
                 "again when the game restarts or the injector stops. it uses the same root access as live mode; " +
-                "allow the prompt once. build patched copy is the no-root path for an installed package.",
+                "allow the prompt once. build patched copy is the no-root path for an installed package. if the " +
+                "Files app says the app conflicts with an existing package, the old copy is still on another " +
+                "account of the headset: remove it for all accounts, or link wireless debugging and install from here.",
             color = pal.muted,
             fontSize = 12.sp
         )
@@ -2179,8 +2195,11 @@ private fun Help(onClose: () -> Unit) {
         Text(
             "wireless debugging is optional when the app has root. it lets the app reach the headset through " +
                 "its adb shell instead. to pair, turn wireless debugging on, open pair with code on the headset " +
-                "and leave the dialog up. type the six digits and the pair port in settings, then connect with " +
-                "the debug port shown on the wireless debugging screen. once paired it reconnects on its own.",
+                "and keep that dialog open. type the six digits and the pair port in settings, then connect with " +
+                "the debug port shown on the wireless debugging screen. leave a port blank and the app finds it. " +
+                "if pairing fails, close the pair dialog and open it again for a new code and port. a headset reboot " +
+                "can clear its trusted keys; pair again when the headset rejects the key. once paired it reconnects " +
+                "on its own.",
             color = pal.muted,
             fontSize = 12.sp
         )
@@ -2230,6 +2249,7 @@ private fun Settings(
     onPair: (String, Int, Int) -> Unit,
     onConnect: (Int) -> Unit,
     onForget: () -> Unit,
+    onRemoveAll: (String) -> Unit,
     onHideRoot: (Boolean) -> Unit,
     onGrantRoot: () -> Unit,
     onTempStart: () -> Unit,
@@ -2241,10 +2261,13 @@ private fun Settings(
     val codeSrc = rememberFieldSound()
     val pairSrc = rememberFieldSound()
     val debugSrc = rememberFieldSound()
+    val cleanSrc = rememberFieldSound()
     var lastTick by remember { mutableStateOf(-1) }
     var code by remember { mutableStateOf("") }
     var pairPort by remember { mutableStateOf("") }
     var debugPort by remember { mutableStateOf("") }
+    var cleanPkg by remember { mutableStateOf("") }
+    var cleanArmed by remember { mutableStateOf(false) }
     val locked = busy.isNotEmpty()
     var restoreArmed by remember { mutableStateOf(false) }
     LaunchedEffect(restoreArmed) {
@@ -2257,6 +2280,12 @@ private fun Settings(
         if (connected) {
             code = ""
             pairPort = ""
+        }
+    }
+    LaunchedEffect(cleanArmed) {
+        if (cleanArmed) {
+            delay(3000)
+            cleanArmed = false
         }
     }
 
@@ -2343,7 +2372,7 @@ private fun Settings(
     Text("wireless debugging (optional with root)", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(5.dp))
     Text(
-        "1. turn wireless debugging on\n2. tap pair with code on the headset and leave the dialog up\n3. type the six digits and the pair port shown with them\n4. type the debug port from the wireless debugging screen",
+        "1. turn wireless debugging on\n2. tap pair with code on the headset and keep that dialog open\n3. type the six digits and the pair port shown with them\n4. type the debug port from the wireless debugging screen. leave a port blank to find it\nif pairing fails, close the pair dialog and open it again: the headset makes a new code and port",
         color = pal.muted,
         fontSize = 11.sp
     )
@@ -2387,7 +2416,7 @@ private fun Settings(
     }
     Spacer(Modifier.height(5.dp))
     Text(
-        "pair port is shown with the code. debug port is on the wireless debugging screen. leave a port blank to search for it.",
+        "pair port is shown with the code. debug port is on the wireless debugging screen. leave a port blank to search for it. the app drops an old debug port when the headset rejects the key.",
         color = pal.muted,
         fontSize = 10.sp
     )
@@ -2428,6 +2457,46 @@ private fun Settings(
             pairPort = ""
             debugPort = ""
             onForget()
+        }
+    }
+
+    Spacer(Modifier.height(16.dp))
+    Text("old copy on all accounts", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    Spacer(Modifier.height(5.dp))
+    Text(
+        "if Files says the app conflicts with an existing package after you uninstalled it, another account on the " +
+            "headset still has the old copy. type the game package and remove it for every account. this needs root " +
+            "or wireless debugging.",
+        color = pal.muted,
+        fontSize = 10.sp
+    )
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        value = cleanPkg,
+        onValueChange = { v ->
+            cleanPkg = v.filter { it.isLetterOrDigit() || it == '.' || it == '_' }.take(255)
+            cleanArmed = false
+        },
+        label = { Text("package name", color = pal.muted, fontSize = 11.sp) },
+        singleLine = true,
+        enabled = !locked,
+        interactionSource = cleanSrc,
+        modifier = Modifier.fillMaxWidth(),
+        textStyle = TextStyle(color = pal.ink, fontSize = 14.sp),
+        colors = fieldColors(pal)
+    )
+    Spacer(Modifier.height(8.dp))
+    Pill(if (cleanArmed) "tap again to remove for all accounts" else "remove old copy on all accounts", cleanArmed) {
+        if (locked) return@Pill
+        if (cleanPkg.isBlank()) {
+            onNote("type the package name first")
+            return@Pill
+        }
+        if (cleanArmed) {
+            cleanArmed = false
+            onRemoveAll(cleanPkg.trim())
+        } else {
+            cleanArmed = true
         }
     }
 
@@ -2512,8 +2581,9 @@ private fun Settings(
     Spacer(Modifier.height(5.dp))
     Text(
         "install deletes the old game copy first and waits until it is gone, then installs the patched apk. the old " +
-            "copy's app data goes with it. save only keeps the apk in Downloads and the cache. you can still change this " +
-            "in the picker for one build.",
+            "copy's app data goes with it. with root or wireless debugging on, it also removes the old copy on other " +
+            "accounts of the headset, which otherwise makes Files say the app conflicts with an existing package. " +
+            "save only keeps the apk in Downloads and the cache. you can still change this in the picker for one build.",
         color = pal.muted,
         fontSize = 10.sp
     )

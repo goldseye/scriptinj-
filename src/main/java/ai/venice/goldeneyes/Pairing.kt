@@ -4,8 +4,10 @@ import java.io.ByteArrayInputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.math.BigInteger
+import java.net.ConnectException
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.Principal
@@ -30,6 +32,7 @@ import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.KeyManager
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLEngine
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509ExtendedKeyManager
@@ -61,7 +64,7 @@ object Pairing {
     private const val GCM_INFO = "adb pairing_auth aes-128-gcm key"
     private const val ALIAS = "goldeneyes"
     private const val CONNECT_MS = 5_000
-    private const val READ_MS = 5_000
+    private const val READ_MS = 8_000
 
     // Android's ADB pairing profile uses the NUL-terminated TLS exporter label.
     private val LABELS = arrayOf("adb-label\u0000")
@@ -443,7 +446,13 @@ object Pairing {
 
             send(out, T_SPAKE, myMsg)
 
-            val first = read(input)
+            val first = try {
+                read(input)
+            } catch (e: SocketTimeoutException) {
+                return "the headset did not answer in time; keep the pair dialog open and try again"
+            } catch (e: Exception) {
+                return "the headset closed the pairing port; open pair with code again and use the port shown in the dialog"
+            }
             if (first.first != T_SPAKE) return "expected handshake, got ${first.first}"
             if (first.second.size != 32) return "bad handshake length ${first.second.size}"
             val bigY = decode(first.second)
@@ -455,11 +464,18 @@ object Pairing {
             send(out, T_PEER, crypt.run(mine, true))
 
             // A wrong code makes adbd fail to decrypt our key card and hang up.
-            val second = runCatching { read(input) }
-                .getOrElse { return "wrong code, check the six digits" }
+            // adbd also hangs up when the pairing dialog closed or after a few
+            // failed tries, so do not blame the digits for every close.
+            val second = try {
+                read(input)
+            } catch (e: SocketTimeoutException) {
+                return "the headset did not answer in time; keep the pair dialog open and try again"
+            } catch (e: Exception) {
+                return "wrong code, or the headset closed the pair dialog; close and reopen pair with code, then type the new six digits"
+            }
             if (second.first != T_PEER) return "expected key card, got ${second.first}"
             val plainInfo = runCatching { crypt.run(second.second, false) }
-                .getOrElse { return "wrong code, check the six digits" }
+                .getOrElse { return "wrong code, check the six digits; close and reopen pair with code to get a fresh code" }
             if (plainInfo.size != PEER_INFO) return "key card was ${plainInfo.size} bytes"
             // The headset sends its device GUID (type 1). Older peers may echo
             // an RSA key card (type 0), so accept that too.
@@ -471,6 +487,12 @@ object Pairing {
         } catch (t: InterruptedException) {
             Thread.currentThread().interrupt()
             return "pairing interrupted"
+        } catch (t: ConnectException) {
+            return "nothing is listening on that port; open pair with code and use the port shown there"
+        } catch (t: SocketTimeoutException) {
+            return "the headset did not answer; keep the pair dialog open and try again"
+        } catch (t: SSLException) {
+            return "that port is not a pairing port; use the port shown with the six digit code"
         } catch (t: Exception) {
             return "${t.javaClass.simpleName}: ${t.message ?: "pairing failed"}"
         } finally {

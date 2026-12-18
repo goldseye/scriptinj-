@@ -125,6 +125,11 @@ object Wireless {
                 if (gen != myGen) return@launch
                 if (adb != null) continue
                 connect(ctx, 0)
+                // A rejected key will not fix itself. Stop the auto retry and
+                // wait for the user to pair again, instead of logging the
+                // rejection every 15 seconds.
+                if (gen != myGen) return@launch
+                if (adb == null && state.value.note.contains("rejected the key")) return@launch
             }
         }
     }
@@ -195,6 +200,9 @@ object Wireless {
         } catch (e: AdbLink.Refused) {
             Log.d("adb port $port rejected the key: ${e.cause?.message ?: e.message}")
             refused?.add(e.message ?: "the headset rejected the key, pair again")
+            // A saved port that rejects the key is stale. Drop it so the next
+            // try asks the headset for its current port instead of this one.
+            if (savedPort(ctx) == port) prefs(ctx).edit().remove("port").apply()
             null
         } catch (e: Exception) {
             Log.d("adb port $port: ${e.javaClass.simpleName}: ${e.message}")
@@ -418,23 +426,45 @@ object Wireless {
             state.value = St("paired", if (connectPort > 0) "paired, connecting on port $connectPort" else "paired, finding the connect port")
             val next = if (connectPort > 0) connectPort else portOf(ctx, CONNECT_TYPE, 10_000)
             if (mine != gen) return@withContext
-            if (next != null) markPaired(ctx, next)
             delay(600)
             if (mine != gen) return@withContext
             connect(ctx, next ?: 0)
             // The headset saves the new key just after the pairing dialog ends.
-            // Retry a few times when the connect port is known, so a late save
-            // does not make a good pairing look dead. A rejected key means the
-            // saved key does not match, so retrying cannot help there.
+            // If the first connect fails, retry only the known debug port(s)
+            // for a few seconds instead of a full scan every time. A wrong
+            // typed port was already caught by connect(), which falls back to
+            // network discovery and a scan.
+            val cands = ArrayList<Int>()
+            if (next != null && next > 0) cands += next
+            val saved = savedPort(ctx)
+            if (saved > 0 && !cands.contains(saved)) cands += saved
             var tries = 0
-            val maxTries = if (next != null) 5 else 1
-            while (!live() && mine == gen && tries < maxTries) {
-                if (state.value.note.startsWith("the headset rejected the key")) break
+            while (cands.isNotEmpty() && !live() && mine == gen && tries < 5) {
+                val before = state.value.note
+                if (!before.contains("rejected the key") && !before.contains("no debug port answered")) break
                 state.value = St("paired", "paired, waiting for the headset to save the key")
-                delay(1_200)
+                delay(1_000)
                 if (mine != gen) return@withContext
                 if (live()) break
-                connect(ctx, next ?: 0)
+                val refused = ArrayList<String>()
+                var ok = false
+                for (p in cands) {
+                    if (mine != gen) return@withContext
+                    if (tryPort(ctx, p, mine, refused)) { ok = true; break }
+                }
+                if (ok) {
+                    val p = lastPort
+                    synchronized(connectionLock) {
+                        if (mine == gen && adb != null) {
+                            markPaired(ctx, p)
+                            watch(ctx)
+                            state.value = St("connected", "connected on port $p", connected = true)
+                        }
+                    }
+                    break
+                }
+                val after = if (refused.isNotEmpty()) refused.last() else "no debug port answered, is wireless debugging on?"
+                state.value = St("idle", after)
                 tries++
             }
         }
@@ -581,6 +611,15 @@ object Wireless {
     suspend fun exec(cmd: String): String = withContext(Dispatchers.IO) {
         val d = adb ?: return@withContext ""
         runCatching { d.shell(cmd).output }.getOrDefault("")
+    }
+
+    data class ShellResult(val code: Int, val out: String, val err: String)
+
+    /** Runs cmd through the wireless shell with its exit code and error text, or null when not linked. */
+    suspend fun execResult(cmd: String): ShellResult? = withContext(Dispatchers.IO) {
+        val d = adb ?: return@withContext null
+        val r = runCatching { d.shell(cmd) }.getOrNull() ?: return@withContext null
+        ShellResult(r.exitCode, r.output, r.errorOutput)
     }
 
     /** Pushes to a temporary path, verifies SHA-256, then atomically renames. */
