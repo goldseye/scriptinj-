@@ -143,6 +143,14 @@ object Root {
     /** True when the root manager grant alone can run commands right now. */
     internal fun suReady(): Boolean = status.value == St.READY && suPath != null
 
+    /** Starts a long lived su process for cmd, or null when su is not available. */
+    internal fun stream(cmd: String): Process? {
+        val su = suPath ?: return null
+        if (!suReady()) return null
+        val argv = if (legacy) listOf(su, "0", "sh", "-c", cmd) else listOf(su, "-c", cmd)
+        return runCatching { ProcessBuilder(argv).redirectErrorStream(true).start() }.getOrNull()
+    }
+
     /** Keeps the root state in step when temp root starts or stops. */
     fun syncTemp(active: Boolean) {
         if (active) {

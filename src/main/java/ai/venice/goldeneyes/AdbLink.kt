@@ -49,7 +49,7 @@ internal class AdbLink private constructor(
     private class Frame(val cmd: Int, val arg0: Int, val arg1: Int, val data: ByteArray)
 
     /** One ADB stream. The reader thread fills it; the caller thread reads it. */
-    private inner class Stream(val localId: Int) {
+    internal inner class Stream(val localId: Int) {
         @Volatile var remoteId = 0
         private val opened = CountDownLatch(1)
         private val lock = ReentrantLock()
@@ -292,6 +292,23 @@ internal class AdbLink private constructor(
         } finally {
             closeStream(s)
         }
+    }
+
+    /** A raw, unframed shell stream: write goes to stdin, read comes from stdout. */
+    inner class RawShell internal constructor(private val s: Stream) : Closeable {
+        fun write(data: ByteArray) { s.write(data) }
+        fun read(buf: ByteArray, off: Int, len: Int): Int = s.read(buf, off, len)
+        override fun close() { closeStream(s) }
+    }
+
+    /**
+     * Opens a raw shell. An empty [cmd] starts an interactive shell; a command
+     * runs it and streams its output without the shell v2 packet wrapper.
+     */
+    fun rawShell(cmd: String = ""): RawShell {
+        val s = open("shell:$cmd")
+        s.readTimeoutMs = 0
+        return RawShell(s)
     }
 
     /**

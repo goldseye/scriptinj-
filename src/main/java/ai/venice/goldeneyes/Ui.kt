@@ -84,7 +84,7 @@ import kotlin.coroutines.coroutineContext
 import java.io.File
 import java.security.MessageDigest
 
-private enum class Pg { HOME, PICK, SCRIPTS, DEF, LOG, WORK, LIVE, INJECT, DLLS }
+private enum class Pg { HOME, PICK, SCRIPTS, DEF, LOG, WORK, LIVE, INJECT, DLLS, ADB }
 
 // Sounds.rememberTap is a plain function, not an extension, so this makes it
 // chainable. Every control in the app goes through it.
@@ -502,6 +502,7 @@ fun App(ctx: Context) {
                                                 5 -> scr = Pg.DEF
                                                 6 -> scr = Pg.LOG
                                                 8 -> scr = Pg.DLLS
+                                                9 -> scr = Pg.ADB
                                                 else -> {
                                                     // Inject opens without a link because its patched-copy
                                                     // path needs neither wireless nor root.
@@ -735,6 +736,8 @@ fun App(ctx: Context) {
                                         },
                                         onBack = { scr = Pg.HOME }
                                     )
+
+                                    Pg.ADB -> AdbMenuPage(onBack = { scr = Pg.HOME })
                                 }
                             }
                         }
@@ -1276,6 +1279,8 @@ private fun Home(connected: Boolean, root: Root.St, hideRoot: Boolean, defaultNa
         Spacer(Modifier.height(18.dp))
         SectionLabel("scripts")
         Spacer(Modifier.height(8.dp))
+        Tile(9, Ic.TARGET, "Goldeneyes ADB menu", "toggable debug menu with keybinds that runs over ADB in every game. overlay is optional.", true, appear, 150, onTile)
+        Spacer(Modifier.height(9.dp))
         Tile(8, Ic.BOX, "dll loader", "load native dll mods at game start, with a preset for every game script.", true, appear, 160, onTile)
         Spacer(Modifier.height(9.dp))
         Tile(3, Ic.CODE, "scripts", "write, paste, import and use your scripts.", true, appear, 200, onTile)

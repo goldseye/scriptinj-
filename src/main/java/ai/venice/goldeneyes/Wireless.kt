@@ -622,6 +622,9 @@ object Wireless {
         ShellResult(r.exitCode, r.output, r.errorOutput)
     }
 
+    /** Opens a raw shell stream for interactive commands or a long running reader, or null when not linked. */
+    internal fun rawShell(cmd: String = ""): AdbLink.RawShell? = runCatching { adb?.rawShell(cmd) }.getOrNull()
+
     /** Pushes to a temporary path, verifies SHA-256, then atomically renames. */
     suspend fun pushFile(local: File, remote: String): String = withContext(Dispatchers.IO) {
         val d = adb ?: return@withContext "not connected"

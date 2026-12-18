@@ -1,8 +1,10 @@
 // ============================================================================
-//  GORILLA TAG MENU v2.1  —  gtagmenu.js
+//  GOLDENEYES GTAG MENU v2.2  —  gtagmenu.js
 //  Yeeps-style world panel layout: 6 category tiles and a SETTINGS bar,
 //  hand/head pointer, RT/A click, X/Start open, scroll rows, sliders, panic,
 //  unload. Classes and hooks are resolved at runtime.
+//  Moves: WRIST FLY follows the right wrist, LONG ARMS stretches the real
+//  controller transforms away from the head (no headlock), both frame synced.
 // ============================================================================
 
 (function () {
@@ -11,7 +13,7 @@
 
   const PW = 0.40, PH = 0.30, ROW_H = 0.026, ROW_GAP = 0.002;
   const ROWS = 5, VIEW_H = ROWS * ROW_H + (ROWS - 1) * ROW_GAP;
-  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v2.1';
+  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v2.2';
   const TOUCH_R = 0.85, TOUCH_CD = 450, AIM_DEG = 13, AIM_MAX = 30, AIM_CD = 350;
   const CHAR_SIZE = 0.0028, LIST_W = PW - 0.06;
   const PTR64 = Process.pointerSize === 8;
@@ -469,6 +471,8 @@
     content: null, panel: null, bg: null, hover: -1, clickAt: 0, hold: false, dragKey: null,
     toggles: {}, status: '', statusAt: 0, speed: 1, jump: 1, lastSpeed: 1, speedKey: '',
     rigScale: 1, lastRigScale: -1, rigScaleKey: '', rigBase: null,
+    armReach: 1, armOn: false, armMaxOff: -1, armBaseMax: 1, armSync: {}, armHooked: false,
+    armHook: null, armTryAt: 0, armFld: null, armHeadT: null,
     localPtr: null, target: null, pCache: [], pAt: 0, grav: {}, memo: {},
     tick: null, keys: {}, rigNodes: [], rigRends: [], ghostOwner: '', ghostAt: 0,
     platAt: 0, teleAt: 0, cd: {}, cAt: 0, aimAt: 0, aimLatch: false,
@@ -946,16 +950,160 @@
     G.callSafe(m.kin, b.rb, [G.b8(on)]);
     return true;
   }
+
+  // ------------------------------------------------- real long arms + wrist fly
+  // Long arms without headlock: the real controller transforms are stretched
+  // away from the head, so the game's own hand followers, grabbing, climbing
+  // and collision reach further. Tracking and head movement stay normal.
+  function armFields() {
+    if (S.armFld) return S.armFld;
+    const k = GC.Player; if (!k) return null;
+    const one = (names) => {
+      for (const n of names) { const f = G.fld(k, n); if (!f) continue; const o = G.off(f); if (o > 0) return o; }
+      return -1;
+    };
+    const out = {
+      lc: one(['leftControllerTransform', 'LeftControllerTransform']),
+      rc: one(['rightControllerTransform', 'RightControllerTransform']),
+      hc: one(['headCollider', 'HeadCollider']),
+      max: one(['maxArmLength', 'MaxArmLength'])
+    };
+    if (out.lc <= 0 && out.rc <= 0) return null;
+    S.armFld = out;
+    return out;
+  }
+  function posOff(tr) {
+    if (!tr) return null;
+    const r = G.callSafe(m.pos, tr, []);
+    return r && !r.isNull() ? G.v3(r) : null;
+  }
+  function restoreArm(restoreSize) {
+    S.armSync = {};
+    S.armOn = false;
+    if (restoreSize && S.armMaxOff > 0) {
+      const p = S.localPtr || gtPlayer();
+      if (p) { try { p.add(S.armMaxOff).writeFloat(S.armBaseMax || 1); } catch (e) {} }
+      S.armMaxOff = -1;
+    }
+  }
+  function longArmsTick() {
+    const on = !!S.toggles.longarms;
+    const reach = S.armReach;
+    if (!on || reach <= 1.001) {
+      if (S.armOn || S.armMaxOff > 0) restoreArm(true);
+      return;
+    }
+    const p = S.localPtr || (S.localPtr = gtPlayer());
+    const fld = armFields();
+    if (!p || !fld) return;
+    let headT = S.armHeadT;
+    if (!headT || headT.isNull()) {
+      const hc = fld.hc > 0 ? readPtrAt(p, fld.hc) : null;
+      const t = hc ? tfAny(hc) : null;
+      if (t) { headT = t; S.armHeadT = t; }
+    }
+    let head = headT ? posOff(headT) : null;
+    if (!head) { const c = camT(); head = c ? posOff(c) : null; }
+    if (!head) return;
+    if (!S.armOn) {
+      S.armOn = true;
+      S.armSync = {};
+      S.armMaxOff = -1;
+      S.armBaseMax = 1;
+      if (fld.max > 0) {
+        try {
+          const v = p.add(fld.max).readFloat();
+          if (isFinite(v) && v > 0.05 && v < 100) S.armBaseMax = v;
+          S.armMaxOff = fld.max;
+        } catch (e) { S.armMaxOff = -1; }
+      }
+    }
+    // Raise the game's arm length clamp so the stretched reach is not cut off.
+    if (S.armMaxOff > 0) {
+      try { p.add(S.armMaxOff).writeFloat(S.armBaseMax * reach); } catch (e) {}
+    }
+    const trs = [fld.lc > 0 ? readPtrAt(p, fld.lc) : null, fld.rc > 0 ? readPtrAt(p, fld.rc) : null];
+    for (let i = 0; i < 2; i++) {
+      const tr = trs[i]; if (!tr) continue;
+      const cur = posOff(tr); if (!cur) continue;
+      const key = tr.toString();
+      const rec = S.armSync[key];
+      let rel;
+      if (rec && Math.abs(cur.x - rec.lx) < 0.0015 && Math.abs(cur.y - rec.ly) < 0.0015 && Math.abs(cur.z - rec.lz) < 0.0015) {
+        // Tracking has not overwritten our write yet: reuse the raw offset (no compounding).
+        rel = rec.rel;
+      } else {
+        rel = { x: cur.x - head.x, y: cur.y - head.y, z: cur.z - head.z };
+      }
+      const tx = head.x + rel.x * reach;
+      const ty = head.y + rel.y * reach;
+      const tz = head.z + rel.z * reach;
+      G.callSafe(m.setPos, tr, [G.vec(tx, ty, tz)]);
+      S.armSync[key] = { rel: rel, lx: tx, ly: ty, lz: tz };
+    }
+  }
+  function wristDir() {
+    const p = S.localPtr || (S.localPtr = gtPlayer());
+    const fld = armFields();
+    if (!p || !fld || fld.rc <= 0) return null;
+    const tr = readPtrAt(p, fld.rc);
+    if (!tr) return null;
+    const r = G.callSafe(m.fwd, tr, []);
+    if (!r || r.isNull()) return null;
+    const v = G.v3(r);
+    if (!isFinite(v.x) || !isFinite(v.y) || !isFinite(v.z)) return null;
+    if (Math.abs(v.x) + Math.abs(v.y) + Math.abs(v.z) < 0.01) return null;
+    return v;
+  }
+  function wristFly(b0) {
+    const b = b0 || body();
+    if (!b || !b.rb) return;
+    const w = wristDir();
+    const c = w ? null : camT();
+    const f = w || (c ? fwdOf(c) : { x: 0, y: 0, z: 1 });
+    const sp = 3.2 * Math.max(1, S.speed || 1);
+    G.callSafe(m.vel, b.rb, [G.vec(f.x * sp, f.y * sp, f.z * sp)]);
+  }
+  function installArmHook() {
+    if (S.armHooked || !GC.Player || typeof Interceptor === 'undefined') return;
+    const now = Date.now();
+    if (S.armTryAt && now - S.armTryAt < 2000) return;
+    S.armTryAt = now;
+    let mm = null;
+    try { mm = G.meth(GC.Player, 'LateUpdate', 0); } catch (e) { mm = null; }
+    if (!mm || mm.isNull()) { try { mm = G.meth(GC.Player, 'Update', 0); } catch (e) { mm = null; } }
+    if (!mm || mm.isNull()) return;
+    let mp = null;
+    try { mp = mm.readPointer(); } catch (e) { mp = null; }
+    if (!mp || mp.isNull()) return;
+    try {
+      if (typeof Process.findRangeByAddress === 'function') {
+        const range = Process.findRangeByAddress(mp);
+        if (!range || !/x/.test(range.protection || '')) return;
+      }
+    } catch (e) {}
+    try {
+      S.armHook = Interceptor.attach(mp, {
+        onEnter() {
+          if (S.dead) return;
+          try {
+            if (S.toggles.longarms || S.armOn) longArmsTick();
+            if (S.toggles.fly) wristFly();
+            if (S.toggles.noclip) { const b = body(); if (b && b.rb) G.callSafe(m.kin, b.rb, [G.b8(true)]); }
+          } catch (e) {}
+        }
+      });
+      S.armHooked = true;
+    } catch (e) { S.armHook = null; }
+  }
+
   function mods(now) {
     const b = body();
     if (b && b.rb) {
       if (S.toggles.noclip) G.callSafe(m.kin, b.rb, [G.b8(true)]);
-      if (S.toggles.fly) {
-        const c = camT();
-        const f = c ? fwdOf(c) : { x: 0, y: 0, z: 1 };
-        G.callSafe(m.vel, b.rb, [G.vec(f.x * 3, f.y * 3 + 1.2, f.z * 3)]);
-      }
+      if (S.toggles.fly && !S.armHooked) wristFly(b);
     }
+    if (!S.armHooked) longArmsTick();
     if (S.toggles.plat && now - (S.platAt || 0) > 120) { S.platAt = now; platform(); }
     if (S.toggles.tele && !S.open && now - (S.teleAt || 0) > 420) { S.teleAt = now; teleToAim(); }
     ghostSync(now);
@@ -1195,11 +1343,11 @@
   // -------------------------------------------------------------------- pages
   const CATS = [
     ['mods', 'MODS', 'movement'], ['players', 'PLAYERS', 'touch + aim'],
-    ['chaos', 'CHAOS', 'ruin the lobby'], ['rig', 'RIG', 'ghost + size'],
+    ['chaos', 'CHAOS', 'ruin the lobby'], ['rig', 'RIG', 'ghost + arms'],
     ['custom', 'CUSTOMIZE', 'look'], ['acct', 'ACCOUNT', 'hooks / unload']
   ];
   function pHome() {
-    header('GORILLA', false);
+    header('GOLDENEYES', false);
     const cw = (PW - 0.03) / 2;
     CATS.forEach(([id, lb, sb], i) => {
       const x = -PW / 2 + 0.014 + (i % 2) * (cw + 0.006) + cw / 2;
@@ -1214,8 +1362,9 @@
     header('MODS', true);
     viewport(-0.005, VIEW_H);
     drawRows([
-      { t: 'tog', label: 'FLY', id: 'fly', act: (on) => {
+      { t: 'tog', label: 'WRIST FLY', id: 'fly', act: (on) => {
         if (!on) { const b = body(); if (b && b.rb) G.callSafe(m.vel, b.rb, [G.vec(0, 0, 0)]); }
+        else say('fly: point right wrist');
       } },
       { t: 'sld', label: 'SPEED x' + S.speed.toFixed(1), key: 'speed', val: (S.speed - 1) / 3,
         act: (f) => { S.speed = 1 + f * 3; }, fmt: (f) => 'SPEED x' + (1 + f * 3).toFixed(1) },
@@ -1285,6 +1434,14 @@
     header('RIG', true);
     viewport(-0.005, VIEW_H);
     drawRows([
+      { t: 'tog', label: 'LONG ARMS', id: 'longarms', act: (on) => {
+        if (!on) restoreArm(true);
+        else say('long arms x' + S.armReach.toFixed(1));
+      } },
+      { t: 'sld', label: 'ARM REACH x' + S.armReach.toFixed(1), key: 'armreach', val: (S.armReach - 1) / 2,
+        act: (f) => { S.armReach = 1 + f * 2; S.armSync = {}; },
+        fmt: (f) => 'ARM REACH x' + (1 + f * 2).toFixed(1) },
+      { label: 'RESET ARMS', act: () => { S.armReach = 1; restoreArm(true); say('arms normal'); refresh(); } },
       { t: 'tog', label: 'GHOST RIG', id: 'ghost', act: (on) => {
         if (on && !hideRig(true)) S.toggles.ghost = false;
         else if (!on) hideRig(false);
@@ -1458,6 +1615,8 @@
     S.speed = 1; S.jump = 1;
     S.rigScale = 1; S.lastRigScale = -1;
     try { rigScaleTick(true); } catch (e) {}
+    S.armReach = 1; S.armSync = {};
+    try { restoreArm(true); } catch (e) {}
     S.cd = {}; S.aimLatch = false; S.aimAt = 0; S.teleAt = 0; S.cAt = 0;
     try { G.callSafe(m.ts, null, [G.f32(1)]); } catch (e) {}
     say('panic');
@@ -1469,6 +1628,7 @@
     if (S.dead) return;
     const now = Date.now();
     S.localPtr = gtPlayer();
+    if (!S.armHooked) installArmHook();
     mods(now);
     contact(now);
     aimFire(now);
@@ -1528,7 +1688,10 @@
   function dispose() {
     S.dead = true;
     try { clearInterval(S.tick); } catch (e) {}
+    try { if (S.armHook) S.armHook.detach(); } catch (e) {}
+    S.armHook = null; S.armHooked = false;
     try { panic(); } catch (e) {}
+    try { restoreArm(true); } catch (e) {}
     try { clearTracked(); } catch (e) {}
     try { if (S.panel) kill1(S.panel); } catch (e) {}
     S.panel = null; S.bg = null; S.content = null; S.footTx = null; S.footShown = '';
@@ -1547,7 +1710,7 @@
   G.callSafe(m.setLpos, S.bg.t, [G.vec(0, 0, 0)]);
   setActive(S.panel, false);
   S.tick = setInterval(tick, 33);
-  send('[gt] GORILLA ' + VERSION + ' up, input ' + BSRC + ' player=' + (GC.Player ? clsLabel(GC.Player) : 'missing'));
+  send('[gt] GOLDENEYES ' + VERSION + ' up, input ' + BSRC + ' player=' + (GC.Player ? clsLabel(GC.Player) : 'missing'));
   }
 
   boot();
