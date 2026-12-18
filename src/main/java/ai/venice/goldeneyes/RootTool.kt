@@ -28,7 +28,8 @@ import kotlin.coroutines.coroutineContext
  *  - only Quest 3 (eureka) build 53145330037100520 and Quest 3S (panther)
  *    build 4183210024500610, kernel 5.10.252, after Android boot completes;
  *  - one exploit run per boot (marker /data/local/tmp/.relapse.boot);
- *  - the payload must match its SHA-256 before and after the push;
+ *  - the root method is the ReLapse one.sh runner, which unpacks and hashes
+ *    the embedded uar466 payload itself;
  *  - nothing is flashed and no boot or system partition is written. The root
  *    daemon and su live in tmpfs and are gone after a restart.
  *
@@ -43,26 +44,23 @@ object RootTool {
     private val KNOWN_KERNELS = setOf(
         "5.10.252-g5f77d6a0d7d3", "5.10.252-g6deb404545b9", "5.10.252-g3da587732ff5"
     )
-    private const val EXPECTED_SHA = "766d17edfe67562361c8a0ac6a4d25ad6f68634b3dc03ee19fa17b8242ef49c9"
+    private const val RUNNER_SHA = "41414bfe0f880fb26769b18f2277b71e71f805e06c9d38f8cda7eccf88382a2e"
     private const val SAFE_PREFS = "ge_root_safety"
     internal const val MIN_BATTERY = 25
-    internal const val STOP_BATTERY = 10
     internal const val MAX_TEMP_C = 42
-    internal const val STOP_TEMP_C = 46
     private const val MIN_TEMP_TENTHS = 50
     private const val MAX_TEMP_TENTHS_READ = 800
     private const val MAX_TEMP_TENTHS = MAX_TEMP_C * 10
-    private const val STOP_TEMP_TENTHS = STOP_TEMP_C * 10
-    private const val ASSET = "root/uar466"
+    private const val ASSET = "root/one.sh"
+    private const val SCRIPT = "/data/local/tmp/ge_one.sh"
+    private const val OUT = "/data/local/tmp/ge_one.out"
+    private const val RC = "/data/local/tmp/ge_one.rc"
+    private const val LOG = "/data/local/tmp/one_root.log"
     private const val BIN = "/data/local/tmp/uar/uar466_panther"
-    private const val LOG = "/data/local/tmp/ge_root.log"
-    private const val PIDF = "/data/local/tmp/ge_root.pid"
     private const val MARK = "/data/local/tmp/.relapse.boot"
     private const val WINDOW_MS = 20 * 60_000L
     private const val CRASH_WAIT_MS = 5 * 60_000L
     private const val PERF_OFF = "cmd power set-fixed-performance-mode-enabled false 2>/dev/null"
-    private const val PATH = "/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:" +
-        "/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin"
 
     enum class St { IDLE, UNSUPPORTED, WAIT, READY, WORKING, SUCCESS, FAILED }
 
@@ -289,29 +287,24 @@ object RootTool {
         c
     }
 
-    private val WATCH = "L=$LOG; " +
-        "U=''; if [ -x /system/bin/su ]; then U=\$(/system/bin/su -c 'id -u' 2>/dev/null); fi; " +
-        "echo \"UID=\$U\"; " +
-        BATTERY_PROBE +
-        "if grep -q 'RESULT caps=all' \"\$L\" 2>/dev/null && grep -q 'traditional /system/bin/su rc=0' \"\$L\" 2>/dev/null && " +
-        "grep -q 'UI-safe /system/bin/sh untouched' \"\$L\" 2>/dev/null && grep -q 'SU_READY' \"\$L\" 2>/dev/null; then echo 'STATE=success'; " +
-        "elif grep -qE 'exploit attempts exhausted|caps phase failed|SELinux enforcing write exhausted|cred leak / KASLR slide failed|SU_NOT_READY' \"\$L\" 2>/dev/null; then echo 'STATE=failed'; " +
-        "elif [ \"\$U\" = '0' ]; then echo 'STATE=success'; " +
-        "elif [ -f $PIDF ] && [ ! -d \"/proc/\$(cat $PIDF 2>/dev/null)\" ]; then echo 'STATE=exited'; " +
-        "else echo 'STATE=running'; fi; " +
-        "tail -n 2 \"\$L\" 2>/dev/null"
+    // Watches the ReLapse one.sh runner output files without probing the CPU
+    // or calling su during the race. one.sh itself waits on the payload log.
+    private val RUNNER_WATCH =
+        "echo \"RC=\$(cat $RC 2>/dev/null)\"; " +
+            "echo \"OUT=\$(tail -n 2 $OUT 2>/dev/null | tr '\\n' '|')\"; " +
+            "echo \"LOG=\$(tail -n 2 $LOG 2>/dev/null | tr '\\n' '|')\""
 
-    // Stops the payload started by this run, removes the payload and its logs,
-    // restores performance mode, and keeps the one-try marker so this boot
-    // cannot run the exploit again. The launch command rewrites the pid file
-    // right before it starts, so the recorded pid belongs to this run, and the
-    // kill only runs when /proc/PID/cmdline still names the payload.
+    // Stops the one.sh runner and the payload started by this run, removes the
+    // runner, payload and log files, restores performance mode, and keeps the
+    // one-try marker so this boot cannot run the exploit again. Processes are
+    // killed only when their cmdline still names the runner or the payload.
     private fun cleanupCmd(): String =
-        "P=\$(cat $PIDF 2>/dev/null); case \"\$P\" in ''|*[!0-9]*) ;; *) " +
-            "if grep -q 'uar466' \"/proc/\$P/cmdline\" 2>/dev/null; then " +
-            "kill \"\$P\" 2>/dev/null; sleep 0.2; kill -9 \"\$P\" 2>/dev/null; fi ;; esac; " +
-            "rm -f $PIDF $LOG $BIN 2>/dev/null; rmdir /data/local/tmp/uar 2>/dev/null; " +
-            "cmd power set-fixed-performance-mode-enabled false 2>/dev/null; echo cleaned"
+        "SELF=\$\$; PAR=\$PPID; " +
+            "for p in /proc/[0-9]*; do P=\${p##*/}; " +
+            "[ \"\$P\" = \"\$SELF\" ] && continue; [ \"\$P\" = \"\$PAR\" ] && continue; " +
+            "grep -qaE 'ge_one\\.sh|uar466_panther' \"\$p/cmdline\" 2>/dev/null && kill -9 \"\$P\" 2>/dev/null; done; " +
+            "rm -f /data/local/tmp/ge_root.pid /data/local/tmp/ge_root.log $SCRIPT $OUT $RC $LOG $BIN 2>/dev/null; " +
+            "rmdir /data/local/tmp/uar 2>/dev/null; $PERF_OFF; echo cleaned"
 
     private suspend fun ensureTempRoot(ctx: Context): String {
         if (TempRoot.active()) return "temp root is already on"
@@ -442,6 +435,7 @@ object RootTool {
         )
     }
 
+
     private suspend fun useExistingRoot(ctx: Context, c: Check) {
         state.value = Info(St.WORKING, "root is already live", "starting temp root", 0, emptyList(), c)
         val msg = ensureTempRoot(ctx)
@@ -455,7 +449,6 @@ object RootTool {
     private suspend fun rootLocked(ctx: Context) {
         val start = System.currentTimeMillis()
         var local: File? = null
-        var perfOn = false
         var pushed = false
         var keepPayload = false
         try {
@@ -475,41 +468,37 @@ object RootTool {
                 return
             }
 
-            state.value = Info(St.WORKING, "reading the root payload", "", 0, emptyList(), c0)
+            state.value = Info(St.WORKING, "reading the ReLapse root runner", "", 0, emptyList(), c0)
             val asset = runCatching { ctx.assets.open(ASSET) }.getOrNull()
             if (asset == null) {
-                fail("the root payload is missing from this build", check = c0)
+                fail("the ReLapse root runner is missing from this build", check = c0)
                 return
             }
-            val f = File(ctx.cacheDir, "ge_uar466.bin")
+            val f = File(ctx.cacheDir, "ge_one.sh")
             local = f
             try {
                 asset.use { ins -> f.outputStream().use { out -> ins.copyTo(out, 64 * 1024) } }
             } catch (e: Exception) {
-                fail("could not unpack the root payload: ${e.message ?: e.javaClass.simpleName}", check = c0)
+                fail("could not unpack the root runner: ${e.message ?: e.javaClass.simpleName}", check = c0)
                 return
             }
-            if (sha256(f) != EXPECTED_SHA) {
-                fail("the root payload failed its local hash check", check = c0)
+            if (sha256(f) != RUNNER_SHA) {
+                fail("the root runner failed its local hash check", check = c0)
                 return
             }
 
-            state.value = Info(St.WORKING, "pushing the root payload (9 MB)", "this takes a few seconds", 0, emptyList(), c0)
-            val pushRes = Wireless.pushFile(f, BIN)
+            state.value = Info(St.WORKING, "pushing the ReLapse root runner (12 MB)", "this takes a few seconds", 0, emptyList(), c0)
+            val pushRes = Wireless.pushFile(f, SCRIPT)
             if (!pushRes.startsWith("pushed ")) {
-                fail("could not push the root payload: $pushRes", check = c0)
+                fail("could not push the root runner: $pushRes", check = c0)
                 return
             }
             pushed = true
-            val prep = exec("mkdir -p /data/local/tmp/uar; chmod 700 /data/local/tmp/uar 2>/dev/null; chmod 755 $BIN; sha256sum $BIN 2>/dev/null")
-            if (!prep.contains(EXPECTED_SHA)) {
-                fail("the root payload on the headset failed its hash check", check = c0)
+            val prep = exec("rm -f $OUT $RC $LOG 2>/dev/null; chmod 755 $SCRIPT 2>/dev/null; sha256sum $SCRIPT 2>/dev/null")
+            if (!prep.contains(RUNNER_SHA)) {
+                fail("the root runner on the headset failed its hash check", check = c0)
                 return
             }
-
-            state.value = Info(St.WORKING, "preparing performance mode", "the race needs a quiet CPU", 0, emptyList(), c0)
-            exec("cmd power set-fixed-performance-mode-enabled true 2>&1")
-            perfOn = true
             for (i in 0 until 12) {
                 val load = exec("cat /proc/loadavg 2>/dev/null").trim().substringBefore(' ').toDoubleOrNull()
                 if (load == null || load <= 1.5) break
@@ -530,16 +519,11 @@ object RootTool {
                 fail("could not read the boot id. restart the headset, then try again.", check = c1)
                 return
             }
-            val markOut = exec("printf '%s\\n' '${c1.bootId}' > $MARK && cat $MARK 2>/dev/null").trim()
-            if (markOut != c1.bootId) {
-                fail("could not write the one-try marker. nothing was started.", check = c1)
-                return
-            }
-            // From here on the one try is spent, whatever the outcome.
+            // From here on the one try is spent, whatever the outcome. one.sh
+            // writes the shell marker itself; the app copy keeps the one-try
+            // rule even if the shell marker is removed before the next check.
             val markedCheck = c1.copy(bootUsed = true)
             marked = markedCheck
-            // A second copy in app-private storage keeps the one-try rule
-            // even if the shell marker is removed before the next check.
             val localSaved = ctx.getSharedPreferences(SAFE_PREFS, Context.MODE_PRIVATE)
                 .edit().putString("boot", c1.bootId).putString("run_boot", c1.bootId).putLong("run_at", System.currentTimeMillis()).commit()
             if (!localSaved) {
@@ -548,27 +532,19 @@ object RootTool {
             }
 
             state.value = Info(
-                St.WORKING, "starting the exploit (one try this boot)", "", 0, emptyList(), markedCheck,
+                St.WORKING, "starting the exploit (one try this boot)", "ReLapse one.sh method", 0, emptyList(), markedCheck,
                 battery = markedCheck.batteryLevel, tempC = markedCheck.batteryTempC
             )
-            // Final gate in the same command that starts the payload: the file
-            // hash and the one-try marker must still be right at this moment.
+            // Run the ReLapse one.sh runner itself, detached, and watch its
+            // output files. The script extracts and hashes the payload, writes
+            // the marker, starts the race, waits on the log, then checks su.
             val launch = exec(
-                "export PATH=$PATH; rm -f $LOG $PIDF 2>/dev/null; " +
-                    "sha256sum $BIN 2>/dev/null | grep -q '^$EXPECTED_SHA' || { echo BADHASH; exit 1; }; " +
-                    "[ \"\$(cat $MARK 2>/dev/null)\" = \"${c1.bootId}\" ] || { echo NOMARK; exit 1; }; " +
-                    "nohup setsid /system/bin/sh -c 'echo \$\$ > $PIDF; exec $BIN' </dev/null >$LOG 2>&1 & " +
-                    "sleep 1; P=\$(cat $PIDF 2>/dev/null); " +
-                    "if [ -n \"\$P\" ] && [ -d /proc/\$P ]; then echo LAUNCHED; else echo NOSTART; fi"
+                "rm -f $OUT $RC $LOG 2>/dev/null; " +
+                    "nohup setsid sh -c 'sh $SCRIPT > $OUT 2>&1; echo \$? > $RC' </dev/null >/dev/null 2>&1 & " +
+                    "sleep 1; echo LAUNCHED"
             )
             if (!launch.contains("LAUNCHED")) {
-                val lt = exec("tail -n 2 $LOG 2>/dev/null", 8_000).lines().map { it.trim() }.filter { it.isNotEmpty() }.takeLast(2)
-                val msg = when {
-                    launch.contains("BADHASH") -> "the payload failed its final hash check before launch, so nothing was started"
-                    launch.contains("NOMARK") -> "the one-try marker could not be checked before launch, so nothing was started"
-                    else -> "could not start the exploit process. check that wireless debugging is still linked"
-                }
-                fail("$msg. restart the headset, then try again.", start = start, tail = lt, check = markedCheck)
+                fail("could not start the root runner. check that wireless debugging is still linked, then restart the headset.", start = start, check = markedCheck)
                 return
             }
 
@@ -576,159 +552,115 @@ object RootTool {
             var lastTail = emptyList<String>()
             var success = false
             var failReason = ""
-            var safetyStop = ""
-            var lastBattery = markedCheck.batteryLevel
-            var lastTempC = markedCheck.batteryTempC
+            val lastBattery = markedCheck.batteryLevel
+            val lastTempC = markedCheck.batteryTempC
             while (System.currentTimeMillis() < deadline) {
-                delay(3500)
+                delay(2000)
                 var elapsed = (System.currentTimeMillis() - start) / 1000
-                var r = try { Wireless.execResult(WATCH, 15_000) } catch (e: CancellationException) { throw e } catch (e: Throwable) { null }
+                var r = try { Wireless.execResult(RUNNER_WATCH, 15_000) } catch (e: CancellationException) { throw e } catch (e: Throwable) { null }
                 if (r == null) {
                     state.value = Info(
                         St.WORKING, "reconnecting wireless debugging after the race",
-                        "the kernel race can restart adb. keep the headset awake.", elapsed, lastTail, c1,
+                        "the kernel race can restart adb. keep the headset awake.", elapsed, lastTail, markedCheck,
                         battery = lastBattery, tempC = lastTempC
                     )
                     try { Wireless.connect(ctx, 0) } catch (e: CancellationException) { throw e } catch (e: Throwable) {}
-                    elapsed = (System.currentTimeMillis() - start) / 1000
-                    r = try { Wireless.execResult(WATCH, 15_000) } catch (e: CancellationException) { throw e } catch (e: Throwable) { null }
+                    delay(1500)
+                    r = try { Wireless.execResult(RUNNER_WATCH, 15_000) } catch (e: CancellationException) { throw e } catch (e: Throwable) { null }
                 }
                 if (r == null) {
                     state.value = Info(
                         St.WORKING, "waiting for wireless debugging to come back",
-                        "keep the headset awake and near your router or phone hotspot.", elapsed, lastTail, c1,
+                        "keep the headset awake and near your router or phone hotspot.", elapsed, lastTail, markedCheck,
                         battery = lastBattery, tempC = lastTempC
                     )
                     continue
                 }
                 val lines = r.out.lines().map { it.trim() }.filter { it.isNotEmpty() }
-                val st = lines.firstOrNull { it.startsWith("STATE=") }?.substringAfter('=') ?: "running"
-                val uid = lines.firstOrNull { it.startsWith("UID=") }?.substringAfter('=').orEmpty()
-                val nowT = lines.firstOrNull { it.startsWith("BT=") }?.substringAfter('=')?.toIntOrNull() ?: -1
-                val nowL = lines.firstOrNull { it.startsWith("BL=") }?.substringAfter('=')?.toIntOrNull() ?: -1
-                if (nowL in 1..100) lastBattery = nowL
-                if (nowT in MIN_TEMP_TENTHS..MAX_TEMP_TENTHS_READ) lastTempC = nowT / 10.0
-                val tail = lines.filter {
-                    !it.startsWith("UID=") && !it.startsWith("STATE=") && !it.startsWith("BT=") && !it.startsWith("BL=")
-                }.takeLast(3)
-                if (tail.isNotEmpty()) lastTail = tail
-                if (st == "success" || uid == "0") {
-                    success = true
+                val rc = lines.firstOrNull { it.startsWith("RC=") }?.substringAfter('=').orEmpty()
+                val outLines = lines.firstOrNull { it.startsWith("OUT=") }?.substringAfter('=')?.split('|')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
+                val logLines = lines.firstOrNull { it.startsWith("LOG=") }?.substringAfter('=')?.split('|')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
+                if (outLines.isNotEmpty() || logLines.isNotEmpty()) lastTail = (outLines + logLines).takeLast(3)
+                if (rc.isNotEmpty()) {
+                    success = rc == "0"
+                    if (!success) failReason = "the ReLapse root script failed"
                     break
                 }
-                if (st == "failed") {
-                    failReason = "the exploit reported a failure"
-                    break
-                }
-                if (st == "exited") {
-                    delay(1200)
-                    val r2 = try { Wireless.execResult(WATCH, 15_000) } catch (e: CancellationException) { throw e } catch (e: Throwable) { null }
-                    val l2 = r2?.out?.lines()?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
-                    val st2 = l2.firstOrNull { it.startsWith("STATE=") }?.substringAfter('=') ?: ""
-                    val uid2 = l2.firstOrNull { it.startsWith("UID=") }?.substringAfter('=').orEmpty()
-                    val t2 = l2.filter {
-                        !it.startsWith("UID=") && !it.startsWith("STATE=") && !it.startsWith("BT=") && !it.startsWith("BL=")
-                    }.takeLast(3)
-                    if (st2 == "success" || uid2 == "0") {
-                        success = true
-                        break
-                    }
-                    if (t2.isNotEmpty()) lastTail = t2
-                    failReason = "the exploit exited before root"
-                    break
-                }
-                if (nowT in MIN_TEMP_TENTHS..MAX_TEMP_TENTHS_READ && nowT >= STOP_TEMP_TENTHS) {
-                    safetyStop = "stopped for safety: the headset got hot (${fmtTemp(nowT / 10.0)}°C)"
-                    break
-                }
-                if (nowL in 1..100 && nowL <= STOP_BATTERY) {
-                    safetyStop = "stopped for safety: the battery got low ($nowL%)"
-                    break
-                }
+                elapsed = (System.currentTimeMillis() - start) / 1000
                 val mins = elapsed / 60
                 val secs = elapsed % 60
                 state.value = Info(
                     St.WORKING, "kernel race running — ${mins}m ${secs}s",
-                    "one try this boot. keep the headset awake. typical time is about 1 to 3 minutes.",
-                    elapsed, lastTail, c1, battery = lastBattery, tempC = lastTempC
+                    "ReLapse one.sh is running. one try this boot. keep the headset awake. typical time is about 1 to 3 minutes.",
+                    elapsed, lastTail, markedCheck, battery = lastBattery, tempC = lastTempC
                 )
             }
 
             val spent = (System.currentTimeMillis() - start) / 1000
             if (success) {
-                // Do not kill the payload before the root shell is checked.
-                // The race can restart adb, so reconnect and wait longer, so a
-                // slow link does not look like "no root".
-                var rootUp = false
-                for (i in 0 until 20) {
-                    val idOut = exec("/system/bin/su -c id 2>&1", 8_000)
-                    if (Regex("(^|\\s)uid=0\\b").containsMatchIn(idOut)) {
-                        rootUp = true
-                        break
-                    }
-                    if (i == 2 || i == 6 || i == 11 || i == 16) {
-                        state.value = Info(
-                            St.WORKING, "waiting for the root shell",
-                            "the race can restart wireless debugging. reconnecting...",
-                            (System.currentTimeMillis() - start) / 1000, lastTail, markedCheck,
-                            battery = lastBattery, tempC = lastTempC
-                        )
-                        try { Wireless.connect(ctx, 0) } catch (e: CancellationException) { throw e } catch (e: Throwable) {}
-                    }
-                    delay(1500)
-                }
-                if (!rootUp) {
-                    exec(cleanupCmd(), 15_000)
-                    fail(
-                        "the exploit finished, but the root shell did not answer. restart the headset, then try again.",
-                        start = start, tail = lastTail, check = markedCheck
-                    )
-                    return
-                }
+                val finalTail = exec("tail -n 4 $OUT 2>/dev/null; grep -E 'RESULT|SU_READY|CAPS_ALL_OK|ROOT_FULL_OK' $LOG 2>/dev/null | tail -n 3", 10_000)
+                    .lines().map { it.trim() }.filter { it.isNotEmpty() }.takeLast(5).ifEmpty { lastTail }
                 state.value = Info(
-                    St.WORKING, "root is live, starting temp root", "wiring the app's root shell", spent, lastTail, markedCheck,
+                    St.WORKING, "root is live, starting temp root", "wiring the app's root shell", spent, finalTail, markedCheck,
                     battery = lastBattery, tempC = lastTempC
                 )
                 val trMsg = ensureTempRoot(ctx)
                 if (TempRoot.active()) {
-                    // Temp root is its own root process now, so the payload can be
-                    // stopped and removed. Read the check before cleanup, so the
-                    // result still shows the headset as rooted.
+                    // Temp root is its own root process now, so the runner files
+                    // and payload copy can go. Read the check before cleanup, so
+                    // the result still shows the headset as rooted.
                     val doneCheck = readCheck(ctx)
                     exec(cleanupCmd(), 15_000)
                     state.value = Info(
                         St.SUCCESS, "root ready",
-                        "root is live until this headset restarts, and temp root is on. live attach and every root feature " +
-                            "work now. $trMsg",
-                        spent, lastTail, doneCheck
+                        "the ReLapse root method finished and temp root is on. root is live until this headset restarts, and " +
+                            "live attach and every root feature work now. $trMsg",
+                        spent, finalTail, doneCheck
                     )
                 } else {
-                    // Keep the payload and su alive so start temp root can work
-                    // again in this boot. Only restore performance mode.
+                    // Keep the su daemon and runner files alive so start temp root
+                    // can work again in this boot. Only restore performance mode.
                     keepPayload = true
                     exec(PERF_OFF, 8_000)
                     state.value = Info(
                         St.FAILED, "rooted, temp root off",
                         "the headset is rooted until restart, but temp root did not start: $trMsg. " +
                             "open settings and tap start temp root, or check root again.",
-                        spent, lastTail, readCheck(ctx)
+                        spent, finalTail, readCheck(ctx)
                     )
                 }
             } else {
+                val failOut = exec("tail -n 4 $OUT 2>/dev/null; tail -n 4 $LOG 2>/dev/null", 10_000)
+                    .lines().map { it.trim() }.filter { it.isNotEmpty() }.takeLast(5).ifEmpty { lastTail }
+                val markNow = exec("cat $MARK 2>/dev/null", 8_000).trim()
+                val started = markNow == c1.bootId
                 exec(cleanupCmd(), 15_000)
                 val why = when {
                     failReason.isNotEmpty() -> failReason
-                    safetyStop.isNotEmpty() -> safetyStop
-                    else -> "the exploit did not finish in ${WINDOW_MS / 60_000} minutes"
+                    else -> "the root runner did not finish in ${WINDOW_MS / 60_000} minutes"
                 }
-                state.value = Info(
-                    St.FAILED, "not rooted",
-                    "$why. restart the headset, then try again. one try per boot.",
-                    spent, lastTail, markedCheck
-                )
+                if (started) {
+                    state.value = Info(
+                        St.FAILED, "not rooted",
+                        "$why. restart the headset, then try again. one try per boot.",
+                        spent, failOut, markedCheck
+                    )
+                } else {
+                    // one.sh writes the marker just before it starts the
+                    // payload. No marker means nothing ran, so free the boot.
+                    runCatching {
+                        ctx.getSharedPreferences(SAFE_PREFS, Context.MODE_PRIVATE).edit().remove("boot").apply()
+                    }
+                    marked = c1
+                    state.value = Info(
+                        St.FAILED, "not rooted",
+                        "$why. the exploit did not start, so this boot's try is still free. check the headset, then try again.",
+                        spent, failOut, c1
+                    )
+                }
             }
         } finally {
-            if (perfOn || pushed) {
+            if (pushed) {
                 if (keepPayload) {
                     runCatching { withContext(NonCancellable) { exec(PERF_OFF, 8_000) } }
                 } else {

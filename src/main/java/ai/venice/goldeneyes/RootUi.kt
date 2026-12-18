@@ -144,7 +144,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 Text("root headset", color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "temporary root for this boot on Quest 3 and Quest 3S. the same payload as ReLapse runs through " +
+                    "temporary root for this boot on Quest 3 and Quest 3S. the app runs the ReLapse one.sh root script, the same method as the ReLapse app, through " +
                         "this app's wireless debugging shell. nothing is flashed. Quest OS auto update off and on is on this page.",
                     color = pal.muted,
                     fontSize = 11.sp
@@ -287,8 +287,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                         if (info.battery >= 0) live += "${info.battery}%"
                         if (info.tempC >= 0.0) live += String.format(Locale.US, "%.1f°C", info.tempC)
                         Text(
-                            "power " + live.joinToString("  ·  ") +
-                                "  ·  auto stop at ${RootTool.STOP_BATTERY}% or ${RootTool.STOP_TEMP_C}°C",
+                            "power at start  ·  " + live.joinToString("  ·  "),
                             color = pal.muted,
                             fontSize = 10.sp
                         )
@@ -563,10 +562,9 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                         "3. Turn on developer mode and wireless debugging. In this app's settings, tap pair with code, " +
                         "keep the headset pair dialog open, type the six digit code and pair port, then connect (type the debug port or leave it blank).\n" +
                         "4. Come back here and tap check my headset. It must say ready to root this boot: the build, kernel, battery and heat must all pass.\n" +
-                        "5. Tap root this boot, then tap again to confirm. The kernel race usually takes 1 to 3 minutes " +
-                        "(worst case about 15 to 20). The screen may freeze and adb may disconnect for a moment: wait. " +
-                        "Every check runs again right before launch, and the payload hash is checked again in the same command that starts it. " +
-                        "The race stops by itself if the battery drops to ${RootTool.STOP_BATTERY}% or the headset reaches ${RootTool.STOP_TEMP_C}°C.\n" +
+                        "5. Tap root this boot, then tap again to confirm. The app runs the ReLapse one.sh root script, the same method as the ReLapse app. " +
+                        "The kernel race usually takes 1 to 3 minutes (worst case about 15 to 20). The screen may freeze and adb may disconnect for a moment: wait. " +
+                        "Every check runs again right before launch. The app checks the one.sh hash, and one.sh checks the payload hash after it unpacks it.\n" +
                         "6. One try per boot, saved in two places. If it fails, the boot is spent: restart the headset, re-check, and try again.\n" +
                         "7. When it says root ready, temp root starts by itself. Live attach and root features work until the headset restarts. " +
                         "After a restart, run root this boot again.\n" +
