@@ -10,7 +10,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.zip.ZipFile
 
-private const val MAX_APPS = 60
+private const val MAX_APPS = 120
+private val unityCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Boolean>>()
 private const val SP_SCRIPT = "/data/local/tmp/.sp.js"
 private const val SP_LOG = "/data/local/tmp/.sp.log"
 
@@ -33,10 +34,12 @@ fun listApps(ctx: Context): List<Target> {
         if (ai.packageName == ctx.packageName) continue
         if (ai.flags and ApplicationInfo.FLAG_SYSTEM != 0) continue
         val apk = ai.sourceDir ?: continue
-        if (!File(apk).canRead()) continue
-        val unity = runCatching {
+        val f = File(apk)
+        if (!f.canRead()) continue
+        val stamp = f.length() * 31L + f.lastModified()
+        val unity = unityCache[apk]?.takeIf { it.first == stamp }?.second ?: runCatching {
             ZipFile(apk).use { z -> UNITY_ENTRIES.any { z.getEntry(it) != null } }
-        }.getOrDefault(false)
+        }.getOrDefault(false).also { unityCache[apk] = stamp to it }
         if (!unity) continue
         out += Target(ai.packageName, pm.getApplicationLabel(ai).toString(), apk)
     }

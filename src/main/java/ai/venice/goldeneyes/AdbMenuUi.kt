@@ -192,6 +192,10 @@ fun AdbMenuPage(
                 Spacer(Modifier.height(8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Pill("reconnect", false, onClick = { AdbMenu.action(ctx, AdbMenu.ST_RECONNECT) })
+                    Pill("attach menu now", false, onClick = {
+                        AdbMenu.action(ctx, AdbMenu.ST_ATTACH)
+                        setStatus("attaching the menu to the running game...")
+                    })
                     Pill("Ocular Migraine ADB", AdbSh.state.value.mode == AdbSh.Mode.OCULAR) {
                         AdbMenu.action(ctx, AdbMenu.ST_OCULAR)
                         setStatus("connecting to Ocular Migraine on port 5555...")

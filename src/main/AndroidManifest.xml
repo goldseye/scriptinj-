@@ -65,7 +65,7 @@
             android:exported="false">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Goldeneyes stock Gilla root guard while temporary root is ready" />
+                android:value="Goldeneyes stock game root guard while temporary root is ready" />
         </service>
 
         <provider

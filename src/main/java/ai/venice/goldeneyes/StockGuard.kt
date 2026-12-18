@@ -25,18 +25,19 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * Guards stock Gilla without patching it.
+ * Guards stock Unity games without patching them.
  *
- * Gilla checks for root as it launches. Frida spawn (`frida-inject -f`) starts
- * the app frozen, loads the script, and only then resumes it. The guard is
- * therefore installed before Gilla's first instruction and before its first
- * root check. The same guard-only script is used when root comes up while
- * Gilla is already running: the running stock copy is stopped and started
- * again under spawn with the guard in place.
+ * A game checks for root as it launches. Frida spawn (`frida-inject -f`) starts
+ * the game frozen, loads the guard, and only then resumes it. The guard is
+ * therefore installed before the game's first instruction and before its
+ * first root check. Only the guard is loaded here; no mod script is injected.
+ *
+ * If root comes up while a stock game is already running, the guard attaches
+ * to the running game without restarting it and without loading a mod script.
+ * If a new game launch is seen while root is ready, the game is restarted
+ * under Frida spawn with the guard loaded before it runs.
  */
 object StockGuard {
-    const val PKG = "com.playgilla.gilla"
-    const val LABEL = "Gilla"
     const val SCRIPT = "/data/local/tmp/.gg.js"
     const val LOG = "/data/local/tmp/.gg.log"
     private const val PREFS = "ge_stock_guard"
@@ -46,9 +47,11 @@ object StockGuard {
         val on: Boolean = true,
         val active: Boolean = false,
         val guarded: Boolean = false,
+        val pkg: String = "",
+        val label: String = "",
         val pid: String = "",
         val mode: String = "",
-        val note: String = "turn root on to guard stock Gilla"
+        val note: String = "turn root on to guard stock games"
     )
 
     val enabledFlow = MutableStateFlow(true)
@@ -67,13 +70,13 @@ object StockGuard {
         enabledFlow.value = on
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ON, on).apply()
         if (!on) {
-            state.value = state.value.copy(on = false, active = false, guarded = false, pid = "", mode = "", note = "stock Gilla guard is off")
+            state.value = Info(on = false, note = "stock game guard is off")
             stopService(c)
         } else if (Root.ready()) {
-            state.value = state.value.copy(on = true, note = "starting the stock Gilla guard")
+            state.value = state.value.copy(on = true, note = "starting the stock game guard")
             start(c)
         } else {
-            state.value = state.value.copy(on = true, active = false, guarded = false, pid = "", mode = "", note = "turns on when root is ready")
+            state.value = Info(on = true, note = "turns on when root is ready")
         }
     }
 
@@ -84,7 +87,7 @@ object StockGuard {
         if (r.isFailure) {
             state.value = state.value.copy(
                 on = true, active = false,
-                note = "could not start the stock Gilla guard: " + (r.exceptionOrNull()?.message ?: "unknown error")
+                note = "could not start the stock game guard: " + (r.exceptionOrNull()?.message ?: "unknown error")
             )
         }
     }
@@ -94,45 +97,59 @@ object StockGuard {
         val on = enabledFlow.value
         state.value = Info(
             on = on, active = false, guarded = false,
-            note = if (on) "waiting for root" else "stock Gilla guard is off"
+            note = if (on) "waiting for root" else "stock game guard is off"
         )
     }
 
-    internal fun apkPath(ctx: Context): String = runCatching {
-        ctx.packageManager.getApplicationInfo(PKG, 0).sourceDir ?: ""
+    internal fun apkPath(ctx: Context, pkg: String): String = runCatching {
+        ctx.packageManager.getApplicationInfo(pkg, 0).sourceDir ?: ""
     }.getOrDefault("")
 
-    /** Makes sure the injector is present and pushes the guard-only script. */
-    internal suspend fun stage(ctx: Context): String {
+    /** Starts one game under Frida spawn with only the guard, no mod script. */
+    suspend fun launchGuarded(ctx: Context, t: Target): String = withContext(Dispatchers.IO) {
+        if (!Wireless.validPackageName(t.pkg)) return@withContext "invalid package name"
+        Runtime.launchGate.withLock {
+            val armed = Runtime.ensure(ctx)
+            if (!armed.startsWith("ready")) return@withLock armed
+            Runtime.detach()
+            var old = Runtime.injectorPid()
+            var w = 0
+            while (old.isNotBlank() && w < 15) {
+                delay(100)
+                old = Runtime.injectorPid()
+                w++
+            }
+            if (old.isNotBlank()) return@withLock "the old injector did not stop"
+            val err = stage(ctx, t.pkg)
+            if (err.isNotEmpty()) return@withLock err
+            Runtime.spawnWithScript(t.pkg, SCRIPT, LOG)
+            var alive = ""
+            var n = 0
+            while (alive.isBlank() && n < 25) {
+                delay(300)
+                alive = Runtime.injectorPid()
+                n++
+            }
+            val log = Runtime.logOf(LOG).replace('\n', ' ').trim()
+            if (alive.isBlank()) {
+                "spawn failed" + if (log.isBlank()) "" else ": ${log.take(200)}"
+            } else {
+                "${t.label} is starting under the guard only, before its first check"
+            }
+        }
+    }
+
+    /** Makes sure the injector is present and pushes the guard-only script for one game. */
+    internal suspend fun stage(ctx: Context, pkg: String): String {
         val armed = Runtime.ensure(ctx)
         if (!armed.startsWith("ready")) return armed
-        val apk = apkPath(ctx)
+        val apk = apkPath(ctx, pkg)
         val body = withContext(Dispatchers.IO) {
-            withJavaBridge(ctx, guardFor(ctx, PKG, apk, "", Prefs.delay(ctx), Prefs.stealth(ctx), true))
+            withJavaBridge(ctx, guardFor(ctx, pkg, apk, "", Prefs.delay(ctx), Prefs.stealth(ctx), true))
         }
         val pushed = Runtime.pushText(ctx, SCRIPT, body)
         if (!pushed.startsWith("pushed")) return pushed
         return ""
-    }
-
-    /** Starts stock Gilla under Frida spawn, with the guard loaded before it runs. */
-    suspend fun launchGuarded(ctx: Context): String = withContext(Dispatchers.IO) {
-        val c = ctx.applicationContext
-        if (!Root.ready()) return@withContext "root is not ready; get temporary root first"
-        val err = Runtime.launchGate.withLock {
-            val e = stage(c)
-            if (e.isEmpty()) Runtime.spawnWithScript(PKG, SCRIPT, LOG)
-            e
-        }
-        if (err.isNotEmpty()) return@withContext err
-        delay(1100)
-        val alive = Runtime.injectorPid()
-        val log = Runtime.logOf(LOG).replace('\n', ' ').trim()
-        if (alive.isBlank()) {
-            "Gilla did not start" + if (log.isBlank()) "" else ": ${log.take(200)}"
-        } else {
-            "Gilla is starting under the guard before its first check"
-        }
     }
 
     internal fun setState(info: Info) {
@@ -141,23 +158,30 @@ object StockGuard {
 }
 
 /**
- * Foreground watcher for stock Gilla. It starts when root is ready and the
- * stock Gilla guard is on. While Gilla runs without the guard injector, it
- * starts Gilla under Frida spawn with the guard script. If the spawn fails, it
- * falls back to attaching the guard to the running copy so the headset is not
- * left exposed.
+ * Foreground watcher for stock games. It starts when root is ready and the
+ * stock game guard is on.
+ *
+ * A game that starts while the watcher runs is restarted under Frida spawn
+ * with the guard loaded before its first instruction. A game that is already
+ * running when root comes up gets the guard attached to its running process,
+ * with no restart and no mod script. If another injector (the user's script)
+ * is running, the watcher waits instead of replacing it.
  */
 class StockGuardService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var nm: NotificationManager
     @Volatile private var lastNotif = ""
 
+    private data class GameProc(val pid: String, val pkg: String, val name: String, val oom: Int, val start: Long)
+    private data class Fi(val pid: String, val cmd: String)
+    private data class Snap(val games: List<GameProc>, val fis: List<Fi>)
+
     override fun onCreate() {
         super.onCreate()
         nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (nm.getNotificationChannel(CHANNEL) == null) {
             nm.createNotificationChannel(
-                NotificationChannel(CHANNEL, "Goldeneyes Gilla guard", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(CHANNEL, "Goldeneyes stock game guard", NotificationManager.IMPORTANCE_LOW)
             )
         }
         val open = PendingIntent.getActivity(
@@ -165,8 +189,8 @@ class StockGuardService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val notif: Notification = Notification.Builder(this, CHANNEL)
-            .setContentTitle("Goldeneyes Gilla guard")
-            .setContentText("watching for stock Gilla")
+            .setContentTitle("Goldeneyes stock game guard")
+            .setContentText("watching for stock games")
             .setSmallIcon(android.R.drawable.ic_menu_manage)
             .setContentIntent(open)
             .setOngoing(true)
@@ -207,7 +231,7 @@ class StockGuardService : Service() {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
             val n: Notification = Notification.Builder(this, CHANNEL)
-                .setContentTitle("Goldeneyes Gilla guard")
+                .setContentTitle("Goldeneyes stock game guard")
                 .setContentText(text)
                 .setSmallIcon(android.R.drawable.ic_menu_manage)
                 .setContentIntent(open)
@@ -221,54 +245,103 @@ class StockGuardService : Service() {
         StockGuard.setState(info)
         val text = when {
             !info.on -> "off"
-            info.guarded -> "Gilla guarded" + (if (info.pid.isNotBlank()) " (pid ${info.pid})" else "")
-            info.active -> info.note.take(70)
+            info.guarded -> (info.label.ifBlank { info.pkg }).take(24) + " guarded" +
+                (if (info.pid.isNotBlank()) " (pid ${info.pid})" else "")
             else -> info.note.take(70)
         }
         updateNotif(text)
     }
 
-    private data class Snap(val pid: String, val fis: List<Pair<String, String>>)
-
-    /** Reads Gilla's main pid and the command line of every running frida-inject helper. */
-    private suspend fun query(): Snap? {
-        val cmd = "P=\$(pidof ${StockGuard.PKG} 2>/dev/null | tr ' ' '\\n' | sort -n | head -n1); " +
-            "if [ -n \"\$P\" ]; then echo \"PID=\$P\"; fi; " +
+    /** Finds running checked games and the command line of every running frida-inject helper. */
+    private suspend fun query(games: Map<String, Target>): Snap? {
+        if (games.isEmpty()) return Snap(emptyList(), emptyList())
+        val re = games.keys.joinToString("|") { it.replace(".", "\\.") }
+        val cmd = "ps -A 2>/dev/null | grep -E '($re)(:.*)?[[:space:]]*\$' | while read -r L; do " +
+            "set -- \$L; P=\"\"; N=\"\"; for T in \"\$@\"; do N=\$T; case \"\$T\" in *[!0-9]*) ;; *) [ -z \"\$P\" ] && P=\$T ;; esac; done; " +
+            "[ -n \"\$P\" ] || continue; " +
+            "O=\$(cat /proc/\$P/oom_score_adj 2>/dev/null); " +
+            "S=\$(awk '{print \$22}' /proc/\$P/stat 2>/dev/null); " +
+            "echo \"G=\$P|\$N|\$O|\$S\"; done; " +
             "for F in \$(pidof .fi 2>/dev/null); do " +
             "C=\$(tr '\\0' ' ' < /proc/\$F/cmdline 2>/dev/null); echo \"FI=\$F|\$C\"; done; echo END"
-        val r = Root.exec(cmd, 5000)
+        val r = Root.exec(cmd, 6000)
         if (!r.out.contains("END")) return null
-        var pid = ""
-        val fis = ArrayList<Pair<String, String>>()
-        for (l in r.out.lines()) {
+        val rawGames = ArrayList<GameProc>()
+        val fis = ArrayList<Fi>()
+        for (raw in r.out.lines()) {
+            val l = raw.trim()
             when {
-                l.startsWith("PID=") -> pid = l.substringAfter("PID=").trim()
+                l.startsWith("G=") -> {
+                    val p = l.substringAfter("G=").split('|')
+                    if (p.size >= 4) {
+                        val pid = p[0].trim()
+                        val name = p[1].trim()
+                        val oom = p[2].trim().toIntOrNull() ?: 999
+                        val start = p[3].trim().toLongOrNull() ?: 0L
+                        val pkg = name.substringBefore(':')
+                        if (pid.isNotEmpty() && games.containsKey(pkg)) {
+                            rawGames += GameProc(pid, pkg, name, oom, start)
+                        }
+                    }
+                }
                 l.startsWith("FI=") -> {
                     val rest = l.substringAfter("FI=")
                     val i = rest.indexOf('|')
-                    if (i > 0) fis += rest.substring(0, i).trim() to rest.substring(i + 1)
+                    if (i > 0) fis += Fi(rest.substring(0, i).trim(), rest.substring(i + 1))
                 }
             }
         }
-        return Snap(pid, fis)
+        // One main process per game: use the lowest pid if a child process is listed too.
+        val unique = rawGames.groupBy { it.pkg }.values.mapNotNull { list ->
+            list.minByOrNull { it.pid.toIntOrNull() ?: Int.MAX_VALUE }
+        }
+        return Snap(unique, fis)
     }
+
+    private fun fArg(cmd: String): String =
+        Regex("(?:^|\\s)-f\\s+([A-Za-z0-9_.]+)").find(cmd)?.groupValues?.getOrNull(1) ?: ""
+
+    private fun pArg(cmd: String): String =
+        Regex("(?:^|\\s)-p\\s+([0-9]+)").find(cmd)?.groupValues?.getOrNull(1) ?: ""
+
+    private fun guardMatches(cmd: String, target: GameProc): Boolean {
+        val f = fArg(cmd)
+        if (f.isNotEmpty()) return f == target.pkg
+        return pArg(cmd) == target.pid
+    }
+
+    private fun pickTarget(list: List<GameProc>): GameProc? =
+        list.sortedWith(
+            compareBy<GameProc> { it.oom }
+                .thenByDescending { it.start }
+                .thenByDescending { it.pid.toIntOrNull() ?: 0 }
+        ).firstOrNull()
 
     private suspend fun watch() {
         val app = applicationContext
-        var staged = false
+        var stagedPkg = ""
         var stageTryAt = 0L
-        // 0 = idle, 1 = spawn requested, 2 = attach fallback requested
+        var games: List<Target> = emptyList()
+        var gamesAt = 0L
+        val patchedCache = HashMap<String, Boolean>()
+        var knownPids: Set<String> = emptySet()
+        var firstScan = true
+        // 0 = idle, 1 = spawn requested, 2 = attach requested
         var pendingMode = 0
+        var pendingPkg = ""
+        var pendingPid = ""
+        var pendingOldPid = ""
         var pendingAt = 0L
+        var spawnBlockedPkg = ""
+        var spawnBlockedUntil = 0L
+        var orphanGuardPkg = ""
+        var orphanGuardSince = 0L
         var cooldownUntil = 0L
-        var lastNote = "watching for Gilla"
-        var spawnFailedPid = ""
-        var spawnDisabled = false
-        var pmCheckAt = 0L
+        var lastNote = "watching for stock games"
         try {
             while (currentCoroutineContext().isActive) {
                 if (!StockGuard.enabledFlow.value) {
-                    publish(StockGuard.Info(on = false, note = "stock Gilla guard is off"))
+                    publish(StockGuard.Info(on = false, note = "stock game guard is off"))
                     break
                 }
                 if (!Root.ready()) {
@@ -278,164 +351,234 @@ class StockGuardService : Service() {
                     publish(StockGuard.Info(on = true, active = false, note = "waiting for root"))
                     break
                 }
-                val pmNow = SystemClock.elapsedRealtime()
-                if (pmNow - pmCheckAt > 4000) {
-                    pmCheckAt = pmNow
-                    val installed = runCatching { app.packageManager.getApplicationInfo(StockGuard.PKG, 0) }.isSuccess
-                    if (!installed) {
-                        publish(StockGuard.Info(on = true, active = false, note = "Gilla is not installed on this headset"))
-                        delay(2500)
-                        continue
+                val tick = SystemClock.elapsedRealtime()
+                if (gamesAt == 0L || tick - gamesAt > (if (knownPids.isEmpty()) 30000 else 120000)) {
+                    val loaded = withContext(Dispatchers.IO) {
+                        runCatching { listApps(app) }.getOrDefault(emptyList())
                     }
-                    if (patchedInstalled(app, StockGuard.PKG)) {
-                        publish(StockGuard.Info(on = true, active = false, note = "patched Gilla already has the guard at launch"))
-                        delay(2500)
-                        continue
+                    gamesAt = tick
+                    if (loaded.isNotEmpty()) {
+                        games = loaded
+                        patchedCache.clear()
                     }
                 }
-                val now = SystemClock.elapsedRealtime()
-                if (!staged) {
-                    val err = StockGuard.stage(app)
-                    if (err.isNotEmpty()) {
-                        if (now - stageTryAt > 5000) {
-                            stageTryAt = now
-                            lastNote = "guard setup: ${err.take(120)}"
-                            publish(StockGuard.Info(on = true, active = true, note = lastNote))
-                        }
-                        delay(400)
-                        continue
-                    }
-                    staged = true
+                if (games.isEmpty()) {
+                    lastNote = "no Unity games found on this headset"
+                    publish(StockGuard.Info(on = true, active = true, note = lastNote))
+                    delay(2000)
+                    continue
                 }
-                val snap = query()
+                val byPkg = games.associateBy { it.pkg }
+                val snap = query(byPkg)
                 if (snap == null) {
                     lastNote = "the root shell did not answer"
                     publish(StockGuard.Info(on = true, active = true, note = lastNote))
                     delay(600)
                     continue
                 }
-                val pid = snap.pid
-                val guardFi = snap.fis.firstOrNull { it.second.contains(StockGuard.SCRIPT) }
-                val otherFi = snap.fis.firstOrNull { !it.second.contains(StockGuard.SCRIPT) }
-                val tick = SystemClock.elapsedRealtime()
-
-                if (pid.isBlank()) {
-                    if (pendingMode == 2) {
-                        pendingMode = 0
-                        pendingAt = 0
+                val now = SystemClock.elapsedRealtime()
+                val stockGames = snap.games.filter { p ->
+                    !patchedCache.getOrPut(p.pkg) {
+                        runCatching { patchedInstalled(app, p.pkg) }.getOrDefault(false)
                     }
-                    if (guardFi != null) {
-                        // Spawn may have stopped the old Gilla and not started the new one yet.
-                        if (pendingMode == 1 && pendingAt > 0 && tick - pendingAt < 5000) {
-                            publish(StockGuard.Info(on = true, active = true, note = "starting Gilla under the guard"))
-                        } else {
-                            // A guard injector with no target left is stale. Do not leave it for the next launch.
-                            Runtime.launchGate.withLock { runCatching { Runtime.killInjectorWithScript(StockGuard.SCRIPT) } }
-                            if (pendingMode == 1 && pendingAt > 0) {
-                                val log = Runtime.logOf(StockGuard.LOG).replace('\n', ' ').trim()
-                                spawnDisabled = true
-                                spawnFailedPid = ""
-                                runCatching { Runtime.launch(StockGuard.PKG) }
-                                lastNote = "spawn failed: " + log.ifBlank { "no output" }.take(100) + "; reopening Gilla to attach the guard"
-                                cooldownUntil = tick + 3000
-                            } else {
-                                lastNote = "watching for Gilla"
-                            }
-                            pendingMode = 0
-                            pendingAt = 0
-                            publish(StockGuard.Info(on = true, active = true, note = lastNote))
-                        }
-                    } else {
-                        if (pendingMode == 1 && pendingAt > 0 && tick - pendingAt > 4500) {
-                            val log = Runtime.logOf(StockGuard.LOG).replace('\n', ' ').trim()
-                            spawnDisabled = true
-                            spawnFailedPid = ""
-                            runCatching { Runtime.launch(StockGuard.PKG) }
-                            lastNote = "spawn failed: " + log.ifBlank { "no output" }.take(100) + "; reopening Gilla to attach the guard"
-                            pendingMode = 0
-                            pendingAt = 0
-                            cooldownUntil = tick + 3000
-                        } else if (pendingMode == 0 && lastNote != "watching for Gilla" && tick >= cooldownUntil) {
-                            lastNote = "watching for Gilla"
-                        }
-                        publish(StockGuard.Info(on = true, active = true, note = lastNote))
-                    }
-                    delay(150)
-                    continue
                 }
+                val patchedRunning = snap.games.filter { patchedCache[it.pkg] == true }
+                val guardFi = snap.fis.firstOrNull { it.cmd.contains(StockGuard.SCRIPT) }
+                val otherFi = snap.fis.firstOrNull { !it.cmd.contains(StockGuard.SCRIPT) }
+                val curPids = stockGames.map { it.pid }.toSet()
+                val wasFirst = firstScan
+                val prevKnown = knownPids
+                firstScan = false
+                knownPids = curPids
 
-                if (guardFi != null) {
-                    pendingMode = 0
-                    pendingAt = 0
-                    val cmd = guardFi.second
-                    val oldPid = Regex("(?:^|\\s)-p\\s+([0-9]+)").find(cmd)?.groupValues?.getOrNull(1) ?: ""
-                    if (oldPid.isNotEmpty() && oldPid != pid) {
-                        // Guard is attached to an older Gilla process; replace it.
+                // A spawn or attach that was just requested gets a moment to start the injector.
+                if (pendingMode == 1) {
+                    val spawnGuard = guardFi != null && fArg(guardFi.cmd) == pendingPkg
+                    val runningPending = snap.games.firstOrNull { it.pkg == pendingPkg }
+                    val newPidReady = runningPending != null &&
+                        (pendingOldPid.isBlank() || runningPending.pid != pendingOldPid)
+                    if (spawnGuard && newPidReady) {
+                        pendingMode = 0
+                        pendingPkg = ""
+                        pendingOldPid = ""
+                        pendingAt = 0
+                    } else if (now - pendingAt < 5000) {
+                        val label = byPkg[pendingPkg]?.label ?: pendingPkg
+                        publish(
+                            StockGuard.Info(
+                                on = true, active = true, pkg = pendingPkg, label = label,
+                                pid = if (newPidReady) runningPending?.pid ?: "" else "",
+                                note = "starting $label under the guard"
+                            )
+                        )
+                        delay(200)
+                        continue
+                    } else {
+                        val pkg = pendingPkg
+                        val label = byPkg[pkg]?.label ?: pkg
+                        val log = Runtime.logOf(StockGuard.LOG).replace('\n', ' ').trim()
+                        spawnBlockedPkg = pkg
+                        spawnBlockedUntil = SystemClock.elapsedRealtime() + 60000
                         Runtime.launchGate.withLock { runCatching { Runtime.killInjectorWithScript(StockGuard.SCRIPT) } }
-                        lastNote = "guard was attached to an old Gilla pid"
-                        publish(StockGuard.Info(on = true, active = true, note = lastNote))
-                        delay(150)
+                        // Spawn stops the game first; reopen it so the guard can attach to the running copy.
+                        runCatching { Runtime.launch(pkg) }
+                        lastNote = "spawn failed" + (if (log.isBlank()) "" else ": ${log.take(90)}") +
+                            "; reopening $label to attach the guard"
+                        pendingMode = 0
+                        pendingPkg = ""
+                        pendingPid = ""
+                        pendingOldPid = ""
+                        pendingAt = 0
+                        cooldownUntil = SystemClock.elapsedRealtime() + 2500
+                        publish(StockGuard.Info(on = true, active = true, pkg = pkg, label = label, note = lastNote))
+                        delay(250)
                         continue
                     }
-                    val mode = if (cmd.contains("-f")) "spawn" else "attach"
-                    lastNote = if (mode == "spawn") "Gilla is guarded before its first check" else "Gilla guard is attached"
-                    publish(
-                        StockGuard.Info(
-                            on = true, active = true, guarded = true, pid = pid, mode = mode, note = lastNote
+                }
+                if (pendingMode == 2) {
+                    if (guardFi != null && pArg(guardFi.cmd) == pendingPid) {
+                        pendingMode = 0
+                        pendingPkg = ""
+                        pendingPid = ""
+                        pendingAt = 0
+                    } else if (now - pendingAt < 2800) {
+                        val label = byPkg[pendingPkg]?.label ?: pendingPkg
+                        if (snap.games.none { it.pid == pendingPid }) {
+                            val closedPkg = pendingPkg
+                            pendingMode = 0
+                            pendingPkg = ""
+                            pendingPid = ""
+                            pendingAt = 0
+                            cooldownUntil = now + 3000
+                            lastNote = "the game closed before the guard attached"
+                            publish(StockGuard.Info(on = true, active = true, pkg = closedPkg, label = label, note = lastNote))
+                            delay(200)
+                            continue
+                        }
+                        publish(
+                            StockGuard.Info(
+                                on = true, active = true, pkg = pendingPkg, label = label, pid = pendingPid,
+                                note = "attaching the guard to $label"
+                            )
                         )
-                    )
-                    delay(900)
-                    continue
+                        delay(160)
+                        continue
+                    } else {
+                        val pkg = pendingPkg
+                        val label = byPkg[pkg]?.label ?: pkg
+                        val log = Runtime.logOf(StockGuard.LOG).replace('\n', ' ').trim()
+                        lastNote = "guard did not start" + (if (log.isBlank()) "" else ": ${log.take(100)}")
+                        spawnBlockedPkg = pkg
+                        spawnBlockedUntil = now + 30000
+                        pendingMode = 0
+                        pendingPkg = ""
+                        pendingPid = ""
+                        pendingAt = 0
+                        cooldownUntil = now + 8000
+                        publish(StockGuard.Info(on = true, active = true, pkg = pkg, label = label, note = lastNote))
+                        delay(200)
+                        continue
+                    }
                 }
 
                 if (otherFi != null) {
-                    pendingMode = 0
-                    pendingAt = 0
+                    val t = pickTarget(stockGames)
+                    val label = t?.let { byPkg[it.pkg]?.label ?: it.pkg } ?: ""
                     lastNote = "another injector is running; stock guard waits"
-                    publish(StockGuard.Info(on = true, active = true, pid = pid, note = lastNote))
-                    delay(900)
-                    continue
-                }
-                if (Runtime.launchGate.isLocked) {
-                    // spawn and hide, a manual launch, or an attach is already using the injector.
-                    delay(180)
+                    publish(
+                        StockGuard.Info(
+                            on = true, active = true, pkg = t?.pkg ?: "", label = label,
+                            pid = t?.pid ?: "", note = lastNote
+                        )
+                    )
+                    delay(1400)
                     continue
                 }
 
-                // Guard not in Gilla and no other injector. Start Gilla under spawn.
-                if (pendingMode != 0) {
-                    val waited = tick - pendingAt
-                    if (waited < 2600) {
-                        publish(StockGuard.Info(on = true, active = true, pid = pid, note = "starting the guard for Gilla"))
-                        delay(150)
-                        continue
+                val target = pickTarget(stockGames)
+                if (target == null) {
+                    if (guardFi != null) {
+                        val fp = fArg(guardFi.cmd)
+                        if (fp.isNotBlank() && byPkg.containsKey(fp)) {
+                            // The service may have restarted while a guard spawn was
+                            // still starting the game. Give the game time to appear.
+                            if (orphanGuardPkg != fp) {
+                                orphanGuardPkg = fp
+                                orphanGuardSince = now
+                            }
+                            if (now - orphanGuardSince < 8000) {
+                                val fl = byPkg[fp]?.label ?: fp
+                                lastNote = "starting $fl under the guard"
+                                publish(StockGuard.Info(on = true, active = true, pkg = fp, label = fl, note = lastNote))
+                                delay(250)
+                                continue
+                            }
+                            if (!Runtime.launchGate.tryLock()) {
+                                delay(150)
+                                continue
+                            }
+                            try {
+                                runCatching { Runtime.killInjectorWithScript(StockGuard.SCRIPT) }
+                                spawnBlockedPkg = fp
+                                spawnBlockedUntil = now + 60000
+                                runCatching { Runtime.launch(fp) }
+                                cooldownUntil = now + 2500
+                                lastNote = "spawn timed out; reopening ${byPkg[fp]?.label ?: fp} to attach the guard"
+                                publish(StockGuard.Info(on = true, active = true, pkg = fp, label = byPkg[fp]?.label ?: fp, note = lastNote))
+                            } finally {
+                                Runtime.launchGate.unlock()
+                            }
+                            orphanGuardPkg = ""
+                            orphanGuardSince = 0
+                            delay(200)
+                            continue
+                        }
+                        if (fp.isBlank() && Runtime.launchGate.tryLock()) {
+                            try {
+                                runCatching { Runtime.killInjectorWithScript(StockGuard.SCRIPT) }
+                            } finally {
+                                Runtime.launchGate.unlock()
+                            }
+                        }
                     }
-                    val log = Runtime.logOf(StockGuard.LOG).replace('\n', ' ').trim()
-                    if (pendingMode == 1) {
-                        // Spawn did not stay alive. Attach the guard to the running copy instead.
-                        lastNote = "spawn failed" + (if (log.isBlank()) "" else ": ${log.take(100)}") + "; attaching guard"
-                        Runtime.launchGate.withLock { Runtime.launchInjector(pid, StockGuard.SCRIPT, StockGuard.LOG) }
-                        spawnDisabled = true
-                        spawnFailedPid = pid
-                        pendingMode = 2
-                        pendingAt = SystemClock.elapsedRealtime()
-                        publish(StockGuard.Info(on = true, active = true, pid = pid, note = lastNote))
-                        delay(150)
-                        continue
+                    orphanGuardPkg = ""
+                    orphanGuardSince = 0
+                    val note = if (patchedRunning.isNotEmpty()) {
+                        val pp = patchedRunning.first()
+                        val pl = byPkg[pp.pkg]?.label ?: pp.pkg
+                        "$pl is a patched copy and has the guard at launch"
+                    } else {
+                        "watching for stock games"
                     }
-                    // Attach fallback failed too. Wait before trying again so Gilla is not restarted in a loop.
-                    lastNote = "guard did not start" + (if (log.isBlank()) "" else ": ${log.take(120)}")
-                    spawnDisabled = true
-                    spawnFailedPid = pid
-                    cooldownUntil = SystemClock.elapsedRealtime() + 8000
-                    pendingMode = 0
-                    pendingAt = 0
-                    publish(StockGuard.Info(on = true, active = true, pid = pid, note = lastNote))
-                    delay(200)
+                    if (note != lastNote) lastNote = note
+                    publish(StockGuard.Info(on = true, active = true, note = lastNote))
+                    delay(650)
                     continue
                 }
-                if (tick < cooldownUntil) {
-                    publish(StockGuard.Info(on = true, active = true, pid = pid, note = lastNote))
+                orphanGuardPkg = ""
+                orphanGuardSince = 0
+                val label = byPkg[target.pkg]?.label ?: target.pkg
+
+                if (guardFi != null && guardMatches(guardFi.cmd, target)) {
+                    val mode = if (fArg(guardFi.cmd).isNotEmpty()) "spawn" else "attach"
+                    lastNote = if (mode == "spawn") "$label is guarded before its first check" else "$label guard is attached"
+                    publish(
+                        StockGuard.Info(
+                            on = true, active = true, guarded = true, pkg = target.pkg, label = label,
+                            pid = target.pid, mode = mode, note = lastNote
+                        )
+                    )
+                    delay(1200)
+                    continue
+                }
+
+                if (now < cooldownUntil) {
+                    publish(
+                        StockGuard.Info(
+                            on = true, active = true, pkg = target.pkg, label = label, pid = target.pid,
+                            note = lastNote.ifBlank { "waiting to guard $label" }
+                        )
+                    )
                     delay(250)
                     continue
                 }
@@ -443,36 +586,74 @@ class StockGuardService : Service() {
                     delay(140)
                     continue
                 }
-                var acted = false
+                var acted = 0 // 1 = spawned, 2 = attached, 3 = already guarded, 0 = skipped
                 try {
                     // Read again under the lock, so a launch or attach that just ran is seen.
-                    val fresh = query()
-                    val fp = fresh?.pid ?: ""
-                    val busy = fresh == null || fp.isBlank() || fresh.fis.isNotEmpty()
-                    if (!busy) {
-                        if (spawnDisabled || fp == spawnFailedPid) {
-                            // This service saw spawn fail. Do not restart Gilla in a loop; attach only.
-                            Runtime.launchInjector(fp, StockGuard.SCRIPT, StockGuard.LOG)
-                            pendingMode = 2
-                            pendingAt = SystemClock.elapsedRealtime()
-                            lastNote = "attaching the guard to Gilla"
-                        } else {
-                            Runtime.spawnWithScript(StockGuard.PKG, StockGuard.SCRIPT, StockGuard.LOG)
-                            pendingMode = 1
-                            pendingAt = SystemClock.elapsedRealtime()
-                            lastNote = "starting Gilla under the guard"
+                    val fresh = query(byPkg)
+                    if (fresh != null) {
+                        val fOther = fresh.fis.firstOrNull { !it.cmd.contains(StockGuard.SCRIPT) }
+                        val fGuard = fresh.fis.firstOrNull { it.cmd.contains(StockGuard.SCRIPT) }
+                        val fStock = fresh.games.filter { p -> patchedCache[p.pkg] != true }
+                        val ft = pickTarget(fStock)
+                        if (fOther == null && ft != null) {
+                            if (fGuard != null && guardMatches(fGuard.cmd, ft)) {
+                                acted = 3
+                            } else {
+                                if (fGuard != null) {
+                                    Runtime.killInjectorWithScript(StockGuard.SCRIPT)
+                                    var w = 0
+                                    while (Runtime.injectorPid().isNotBlank() && w < 12) {
+                                        delay(80)
+                                        w++
+                                    }
+                                }
+                                val err = if (stagedPkg == ft.pkg) "" else StockGuard.stage(app, ft.pkg)
+                                if (err.isEmpty()) {
+                                    stagedPkg = ft.pkg
+                                    val isNewNow = !wasFirst && ft.pid !in prevKnown
+                                    val spawnBlockedNow = spawnBlockedPkg == ft.pkg && tick < spawnBlockedUntil
+                                    if (isNewNow && !spawnBlockedNow) {
+                                        Runtime.spawnWithScript(ft.pkg, StockGuard.SCRIPT, StockGuard.LOG)
+                                        pendingMode = 1
+                                        pendingPkg = ft.pkg
+                                        pendingPid = ""
+                                        pendingOldPid = ft.pid
+                                        pendingAt = SystemClock.elapsedRealtime()
+                                        acted = 1
+                                    } else {
+                                        Runtime.launchInjector(ft.pid, StockGuard.SCRIPT, StockGuard.LOG)
+                                        pendingMode = 2
+                                        pendingPkg = ft.pkg
+                                        pendingPid = ft.pid
+                                        pendingOldPid = ""
+                                        pendingAt = SystemClock.elapsedRealtime()
+                                        acted = 2
+                                    }
+                                } else {
+                                    if (tick - stageTryAt > 5000) {
+                                        stageTryAt = tick
+                                        lastNote = "guard setup: ${err.take(110)}"
+                                    }
+                                    publish(StockGuard.Info(on = true, active = true, pkg = ft.pkg, label = byPkg[ft.pkg]?.label ?: ft.pkg, pid = ft.pid, note = lastNote))
+                                }
+                            }
                         }
-                        acted = true
                     }
                 } finally {
                     Runtime.launchGate.unlock()
                 }
-                if (!acted) {
+                if (acted == 2) {
+                    lastNote = "attaching the guard to $label"
+                    publish(StockGuard.Info(on = true, active = true, pkg = target.pkg, label = label, pid = target.pid, note = lastNote))
+                } else if (acted == 1) {
+                    lastNote = "starting $label under the guard"
+                    publish(StockGuard.Info(on = true, active = true, pkg = target.pkg, label = label, pid = target.pid, note = lastNote))
+                } else if (acted == 3) {
                     delay(160)
-                    continue
+                } else if (acted == 0 && lastNote.isBlank()) {
+                    lastNote = "watching for stock games"
                 }
-                publish(StockGuard.Info(on = true, active = true, pid = pid, note = lastNote))
-                delay(220)
+                delay(if (acted == 0) 180 else 220)
             }
         } catch (e: CancellationException) {
             throw e
@@ -480,7 +661,7 @@ class StockGuardService : Service() {
             StockGuard.setState(
                 StockGuard.Info(
                     on = StockGuard.enabledFlow.value, active = false,
-                    note = "stock Gilla guard stopped: " + (e.message ?: e.javaClass.simpleName)
+                    note = "stock game guard stopped: " + (e.message ?: e.javaClass.simpleName)
                 )
             )
         } finally {

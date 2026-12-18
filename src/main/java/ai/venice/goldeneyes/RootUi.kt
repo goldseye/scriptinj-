@@ -43,11 +43,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
@@ -66,6 +68,8 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
     val temp by TempRoot.state.collectAsState()
     val stockGuard by StockGuard.state.collectAsState()
     val stockGuardOn by StockGuard.enabledFlow.collectAsState()
+    var guardPick by remember { mutableStateOf(false) }
+    var guardApps by remember { mutableStateOf<List<Target>?>(null) }
     val link by Wireless.state.collectAsState()
     var check by remember { mutableStateOf(info.check) }
     var busy by remember { mutableStateOf(false) }
@@ -421,16 +425,16 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                 }
             }
         }
-        // Stock Gilla guard: no patch, guard loaded by Frida spawn before its first check.
+        // Stock game guard: no patch, guard-only payload, no mod script injected.
         Spacer(Modifier.height(8.dp))
         RCard {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("stock Gilla guard", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text("stock game guard", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            "guards stock Gilla without a patched copy. it starts Gilla under Frida spawn, so the guard is in place before Gilla's first root check.",
+                            "guards stock Unity games without a patched copy. a game launched from the headset is detected, restarted under Frida spawn, and the guarded copy loads before its first root check. if root comes up while a game is running, it attaches only the guard to that game and loads no mod script. use the button below for a start with no unguarded first launch.",
                             color = pal.muted,
                             fontSize = 10.sp
                         )
@@ -438,27 +442,54 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                     Spacer(Modifier.width(8.dp))
                     Pill("stock guard: " + (if (stockGuardOn) "on" else "off"), stockGuardOn) {
                         StockGuard.setEnabled(ctx, !stockGuardOn)
-                        if (!stockGuardOn) sayRoot("stock Gilla guard is on", false)
+                        if (!stockGuardOn) sayRoot("stock game guard is on", false)
                     }
                 }
                 Spacer(Modifier.height(6.dp))
+                val guardedName = stockGuard.label.ifBlank { stockGuard.pkg }.ifBlank { "game" }
                 val sgText = when {
-                    !stockGuardOn -> "off. turn on to guard stock Gilla as soon as root is ready."
+                    !stockGuardOn -> "off. turn on to guard stock games as soon as root is ready."
                     !rooted -> "on. it starts when root is ready."
-                    stockGuard.guarded -> "on. Gilla is guarded" +
+                    stockGuard.guarded -> "on. $guardedName is guarded" +
                         (if (stockGuard.pid.isNotBlank()) " (pid ${stockGuard.pid})" else "") +
-                        (if (stockGuard.mode == "spawn") " from launch, before its first check." else " while running.")
+                        (if (stockGuard.mode == "spawn") " under spawn, before its first check." else " while running. no mod script was injected.")
                     else -> "on. " + stockGuard.note
                 }
                 Text(sgText, color = if (stockGuard.guarded) pal.good else pal.muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 if (stockGuardOn && rooted) {
                     Spacer(Modifier.height(8.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Pill("launch Gilla under the guard", false) {
-                            scope.launch {
-                                val msg = runCatching { StockGuard.launchGuarded(ctx) }
-                                    .getOrElse { it.message ?: "Gilla did not start" }
-                                sayRoot(msg, msg.startsWith("Gilla is"))
+                        Pill(if (guardPick) "hide games" else "launch a game under the guard only", false) {
+                            guardPick = !guardPick
+                            if (guardPick) {
+                                guardApps = null
+                                scope.launch {
+                                    guardApps = withContext(Dispatchers.IO) {
+                                        runCatching { listApps(ctx) }.getOrDefault(emptyList())
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (guardPick) {
+                        Spacer(Modifier.height(6.dp))
+                        val list = guardApps
+                        when {
+                            list == null -> Text("scanning games...", color = pal.muted, fontSize = 10.sp)
+                            list.isEmpty() -> Text("no Unity games found", color = pal.muted, fontSize = 10.sp)
+                            else -> FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                list.forEach { t ->
+                                    Pill(t.label, false) {
+                                        scope.launch {
+                                            val msg = runCatching { StockGuard.launchGuarded(ctx, t) }
+                                                .getOrElse { it.message ?: "launch failed" }
+                                            sayRoot(msg, msg.contains("starting under the guard only"))
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
