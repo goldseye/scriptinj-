@@ -50,8 +50,8 @@ fun listApps(ctx: Context): List<Target> {
 suspend fun spawnAndHide(ctx: Context, t: Target, script: String, stealth: Int, delay: Int): String =
     withContext(Dispatchers.IO) {
         if (!Wireless.validPackageName(t.pkg)) return@withContext "invalid package name"
-        val armed = Runtime.ensure(ctx, Runtime.port)
-        if (!armed.startsWith("server")) return@withContext armed
+        val armed = Runtime.ensure(ctx)
+        if (!armed.startsWith("ready")) return@withContext armed
 
         // one agent at a time, or the old attach keeps a stale process alive
         Runtime.detach()

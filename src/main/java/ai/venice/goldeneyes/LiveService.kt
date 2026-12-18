@@ -31,7 +31,9 @@ class LiveService : Service() {
         }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_STICKY
+    // Never restart after the app process dies: a new process has no live
+    // session, so a restarted service would only show a dead notification.
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_NOT_STICKY
 
     override fun onDestroy() {
         Wireless.close()

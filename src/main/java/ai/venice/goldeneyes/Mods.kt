@@ -32,7 +32,10 @@ object Mods {
         ) return false
         if (bytes[4] != 2.toByte() || bytes[5] != 1.toByte()) return false
         val machine = (bytes[18].toInt() and 0xff) or ((bytes[19].toInt() and 0xff) shl 8)
-        return machine == 0xb7
+        // ET_DYN (3): shared libraries and PIE executables. ET_EXEC and ET_REL
+        // files import cleanly but the linker cannot load them as a library.
+        val eType = (bytes[16].toInt() and 0xff) or ((bytes[17].toInt() and 0xff) shl 8)
+        return machine == 0xb7 && eType == 3
     }
 
     fun isElf(f: File): Boolean = runCatching {
@@ -111,7 +114,7 @@ object Mods {
                 "$raw is a managed .dll: this loader loads native .so mods only. managed dlls need MelonLoader's .net runtime"
             else "$raw is not a native mod (.so)"
         }
-        if (!arm64(bytes)) return null to "$raw is not a 64-bit arm64 mod: vr games load arm64 .so files only"
+        if (!arm64(bytes)) return null to "$raw is not a 64-bit arm64 shared library (.so): vr games load arm64 .so files only"
         val dir = dir(ctx)
         var name = "$stemName.so"
         var n = 1

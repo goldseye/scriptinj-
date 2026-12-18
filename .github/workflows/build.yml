@@ -73,15 +73,13 @@ jobs:
             fi
           fi
 
-          grab frida/frida "frida-server-${PIN}-android-arm64.xz" frida-server
-
           if curl -fsSL -o i.xz \
               "https://github.com/frida/frida/releases/download/$PIN/frida-inject-${PIN}-android-arm64.xz"; then
             xz -dk i.xz
             mv i src/main/assets/frida-inject
             rm -f i.xz i
             test -s src/main/assets/frida-inject
-            echo "all three binaries from $PIN"
+            echo "injector and gadget from $PIN"
           else
             rm -f i.xz
             echo "::warning::frida $PIN has no frida-inject asset"

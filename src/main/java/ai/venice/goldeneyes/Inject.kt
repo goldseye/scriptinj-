@@ -130,8 +130,8 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
 
     suspend fun doAttach(pid: String): String = lock.withLock {
         val body = guardedBody() ?: return@withLock "pick at least one script with code"
-        val armed = Runtime.ensure(ctx, Runtime.port)
-        if (!armed.startsWith("server")) return@withLock armed
+        val armed = Runtime.ensure(ctx)
+        if (!armed.startsWith("ready")) return@withLock armed
         Runtime.attach(pid, body)
     }
 
@@ -203,6 +203,8 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
                     }
                     if (pid == lastPid && Runtime.injectorAlive()) continue
                     val res = doAttach(pid)
+                    // Auto may have been switched off while the attach was running.
+                    if (!isActive || !auto) break
                     val ok = res.startsWith("attached")
                     lastPid = if (ok) pid else ""
                     if (ok) fails = 0 else fails++

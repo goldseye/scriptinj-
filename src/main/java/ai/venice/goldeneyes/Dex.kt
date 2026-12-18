@@ -132,6 +132,26 @@ object Dex {
     private fun isStartVoid(m: Method): Boolean =
         (m.name == "start" || m.name == "start\$default") && m.returnType == "V"
 
+    // Only inject into real lifecycle overrides. A game method that happens to
+    // share the name but has other parameters or a return value is left alone.
+    private fun isInjectTarget(m: Method, act: Boolean): Boolean {
+        if (m.returnType != "V") return false
+        val p = m.parameters
+        return if (act) {
+            when (m.name) {
+                "onCreate" -> p.size == 1 && p[0].type == "Landroid/os/Bundle;"
+                "onStart", "onResume" -> p.isEmpty()
+                else -> false
+            }
+        } else {
+            when (m.name) {
+                "onCreate", "<clinit>" -> p.isEmpty()
+                "attachBaseContext" -> p.size == 1 && p[0].type == "Landroid/content/Context;"
+                else -> false
+            }
+        }
+    }
+
     private fun noopVoid(m: Method): ImmutableMethod {
         val impl = m.implementation!!
         val body = listOf<Instruction>(ImmutableInstruction10x(Opcode.RETURN_VOID))
@@ -223,10 +243,7 @@ object Dex {
             }
             val helperRef = ImmutableMethodReference(c.type, helperName, emptyList(), "V")
             val hasPrimary = c.methods.any { m ->
-                if (m.implementation == null) return@any false
-                val n = m.name
-                if (act) n == "onCreate" || n == "onStart" || n == "onResume"
-                else n == "onCreate" || n == "attachBaseContext" || n == "<clinit>"
+                m.implementation != null && isInjectTarget(m, act)
             }
 
             val methods = ArrayList<Method>()
@@ -252,12 +269,7 @@ object Dex {
                     methods.add(m)
                     continue
                 }
-                val primary: Boolean
-                if (act) {
-                    primary = m.name == "onCreate" || m.name == "onStart" || m.name == "onResume"
-                } else {
-                    primary = m.name == "onCreate" || m.name == "attachBaseContext" || m.name == "<clinit>"
-                }
+                val primary = isInjectTarget(m, act)
                 // A class with no lifecycle override still needs a hook. Its
                 // constructor is always called before the component is used.
                 val fallback = !hasPrimary && (m.name == "<init>" || m.name == "<clinit>")

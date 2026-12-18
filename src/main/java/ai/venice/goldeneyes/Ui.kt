@@ -192,7 +192,9 @@ fun seedPresets(ctx: Context) {
         val tracked = shipped != null && shipped != "user"
         val missing = localHash == null
         val newer = tracked && localHash == shipped && localHash != assetHash
-        if (missing || newer) {
+        // A shipped script the user deleted stays deleted until restore presets.
+        val deleted = missing && shipped == "user"
+        if ((missing && !deleted) || newer) {
             val ok = runCatching { f.writeBytes(asset) }.isSuccess
             if (ok) sp.edit().putString(n, assetHash).apply()
         } else if (shipped == null) {
@@ -376,10 +378,9 @@ fun App(ctx: Context) {
                     teardown?.join()
                 } catch (_: CancellationException) {}
                 try {
-                    // Stop the injector and helper before closing the link, because
-                    // shell commands cannot reach the device after the link is gone.
+                    // Stop the injector before closing the link, because shell
+                    // commands cannot reach the device after the link is gone.
                     runCatching { Runtime.detach() }
-                    runCatching { Runtime.stop() }
                     runCatching { Wireless.close() }
                     runCatching { LiveService.stop(ctx) }
                     Log.clear()
@@ -1691,6 +1692,10 @@ private fun Scripts(
             onSay("could not rename $from", false)
             return
         }
+        // A renamed shipped script must not come back under its old name on the next launch.
+        if (shippedNames(ctx).contains(from)) {
+            ctx.getSharedPreferences("ge_presets", Context.MODE_PRIVATE).edit().putString(from, "user").apply()
+        }
         opened = to
         renaming = false
         onRenamed(from, to)
@@ -1729,20 +1734,22 @@ private fun Scripts(
                 val res = withContext(Dispatchers.IO) { uris.map { importScript(ctx, it) } }
                 refresh()
                 var good = 0
+                var bad = 0
                 var firstName: String? = null
                 var firstWhy: String? = null
                 for ((name, why) in res) {
                     if (name != null) {
                         good++
                         if (firstName == null) firstName = name
-                    } else if (firstWhy == null && why != null) {
-                        firstWhy = why
+                    } else {
+                        bad++
+                        if (firstWhy == null && why != null) firstWhy = why
                     }
                 }
-                if (good > 0) {
-                    onSay(if (good == 1) "imported $firstName" else "imported $good scripts", true)
-                } else {
-                    onSay(firstWhy ?: "could not import the script", false)
+                when {
+                    good > 0 && bad == 0 -> onSay(if (good == 1) "imported $firstName" else "imported $good scripts", true)
+                    good > 0 -> onSay("imported $good, skipped $bad: ${firstWhy ?: "not a script"}", false)
+                    else -> onSay(firstWhy ?: "could not import the script", false)
                 }
             }
         }
@@ -1810,12 +1817,16 @@ private fun Scripts(
                                 .border(1.dp, if (isDef) pal.gold else pal.line, RoundedCornerShape(12.dp))
                                 .padding(11.dp)
                                 .tap(SoundKind.OPEN) {
-                                    val loaded = runCatching { f.readText() }.getOrDefault("")
-                                    opened = f.name
-                                    text = loaded
-                                    saved = loaded
-                                    renaming = false
-                                    deleteArmed = false
+                                    val loaded = runCatching { f.readText() }.getOrNull()
+                                    if (loaded == null) {
+                                        onSay("could not read ${f.name}", false)
+                                    } else {
+                                        opened = f.name
+                                        text = loaded
+                                        saved = loaded
+                                        renaming = false
+                                        deleteArmed = false
+                                    }
                                 },
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1871,6 +1882,11 @@ private fun Scripts(
                                             } else if (!deleteArmed) {
                                                 deleteArmed = true
                                             } else if (File(presetDir(ctx), name).delete()) {
+                                                // Remember the delete so seedPresets does not put a shipped script back.
+                                                if (shippedNames(ctx).contains(name)) {
+                                                    ctx.getSharedPreferences("ge_presets", Context.MODE_PRIVATE)
+                                                        .edit().putString(name, "user").apply()
+                                                }
                                                 onSay("deleted $name", true)
                                                 deleteArmed = false
                                                 opened = null
@@ -2296,7 +2312,7 @@ private fun Help(onClose: () -> Unit) {
         Text("go live", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Text(
             "the game is left alone. the script is attached to the running process. the first time, allow the " +
-                "superuser prompt on screen. after that the app runs the helper straight from root, so no wireless " +
+                "superuser prompt on screen. after that the app runs the injector straight from root, so no wireless " +
                 "debugging link is needed. scripts can be sent, swapped and stopped while it plays. without root, " +
                 "link wireless debugging and use a patched copy: tapping a script swaps it in the running game live. " +
                 "hide root features in settings hides the root-only buttons while no root is found.",

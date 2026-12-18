@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -35,7 +34,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -50,7 +48,6 @@ import kotlinx.coroutines.withContext
 // process instead. With root this needs no wireless debugging link.
 @Composable
 fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boolean = false, onBack: () -> Unit) {
-    var port by remember { mutableStateOf(Runtime.port.toString()) }
     var status by remember { mutableStateOf("pick a game to launch, then tap a script to send it") }
     var failed by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf<Target?>(null) }
@@ -66,7 +63,6 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
     val pal = LocalPal.current
     val link by Wireless.state.collectAsState()
     val root by Root.status.collectAsState()
-    val portSrc = rememberFieldSound()
 
     // read inline, not remembered, so a preset dropped into the folder shows up
     // on the next redraw
@@ -96,7 +92,7 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
                 val ok = withContext(Dispatchers.IO) { runCatching { Root.probe(true) }.getOrDefault(false) }
                 if (ok) {
                     failed = false
-                    status = "root ready, tap arm to start the helper"
+                    status = "root ready, tap arm to start"
                     fire(SoundKind.OK)
                 } else {
                     failed = true
@@ -130,12 +126,9 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
                     return
                 }
             }
-            val typed = port.toIntOrNull() ?: Runtime.port
-            status = "starting the helper"
-            val res = Runtime.ensure(ctx, typed)
-            if (res.startsWith("server")) {
-                // show the port the listener is actually on
-                port = Runtime.port.toString()
+            status = "checking the root shell"
+            val res = Runtime.ensure(ctx)
+            if (res.startsWith("ready")) {
                 failed = false
                 status = "ready, pick a game"
                 fire(SoundKind.OK)
@@ -267,14 +260,13 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
                 fire(SoundKind.BAD)
                 return
             }
-            val armed = Runtime.ensure(ctx, Runtime.port)
-            if (!armed.startsWith("server")) {
+            val armed = Runtime.ensure(ctx)
+            if (!armed.startsWith("ready")) {
                 failed = true
                 status = armed
                 fire(SoundKind.BAD)
                 return
             }
-            if (port.toIntOrNull() != Runtime.port) port = Runtime.port.toString()
             status = "attaching to ${t.label}"
             val res = Runtime.attach(pid, guarded)
             failed = !res.startsWith("attached")
@@ -366,27 +358,14 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
         }
 
         if (!hideRoot) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = port,
-                    onValueChange = { v -> port = v.filter { c -> c in '0'..'9' }.take(5) },
-                    label = { Text("helper port", color = pal.muted, fontSize = 11.sp) },
-                    singleLine = true,
-                    interactionSource = portSrc,
-                    modifier = Modifier.weight(1f),
-                    textStyle = TextStyle(color = pal.ink, fontSize = 13.sp),
-                    colors = fieldColors(pal)
-                )
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(pal.panel)
-                        .border(1.dp, pal.gold, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 14.dp, vertical = 15.dp)
-                        .tap(SoundKind.OK) { if (!arming) scope.launch { up() } }
-                ) { Text(if (arming) "arming" else "arm", color = pal.gold, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-            }
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(pal.panel)
+                    .border(1.dp, pal.gold, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .tap(SoundKind.OK) { if (!arming) scope.launch { up() } }
+            ) { Text(if (arming) "arming" else "arm", color = pal.gold, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
         }
 
         Spacer(Modifier.height(10.dp))
@@ -544,33 +523,25 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
                                     return@launch
                                 }
                             }
+                            if (Root.status.value == Root.St.READY) {
+                                withContext(Dispatchers.IO) { runCatching { Runtime.prepare(ctx) } }
+                            }
+                            if (!Runtime.linked()) {
+                                failed = true
+                                status = "not linked: nothing to stop"
+                                fire(SoundKind.BAD)
+                                return@launch
+                            }
                             runCatching { Runtime.detach() }
+                            val left = withContext(Dispatchers.IO) { runCatching { Runtime.injectorAlive() }.getOrDefault(false) }
                             lastPreset = ""
                             lastBody = ""
-                            status = "script stopped"
-                            failed = false
+                            failed = left
+                            status = if (left) "the running script did not stop" else "script stopped"
+                            fire(if (failed) SoundKind.BAD else SoundKind.CLOSE)
                         }
                     }
             ) { Text("stop script", color = pal.bad, fontSize = 11.sp) }
-            if (!hideRoot) {
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(pal.panel)
-                        .border(1.dp, pal.line, RoundedCornerShape(9.dp))
-                        .padding(horizontal = 11.dp, vertical = 7.dp)
-                        .tap(SoundKind.CLOSE) {
-                            scope.launch {
-                                runCatching { Runtime.detach() }
-                                val res = runCatching { Runtime.stop() }.getOrElse { it.message ?: "could not stop the helper" }
-                                status = res
-                                failed = res != "helper stopped" && res != "the helper is not running"
-                                fire(if (failed) SoundKind.BAD else SoundKind.CLOSE)
-                            }
-                        }
-                ) { Text("stop helper", color = pal.muted, fontSize = 11.sp) }
-            }
         }
         Spacer(Modifier.height(10.dp))
         Text(

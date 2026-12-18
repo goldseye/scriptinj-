@@ -8,6 +8,8 @@ import com.android.apksig.ApkSigner
 import com.android.apksig.ApkVerifier
 import com.android.apksig.KeyConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -101,6 +103,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
         ZipFile(src).use { z ->
             val entries = z.entries()
             while (entries.hasMoreElements()) {
+                currentCoroutineContext().ensureActive()
                 val e = entries.nextElement()
                 val n = e.name
                 if (n == "AndroidManifest.xml") {
@@ -135,6 +138,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
         var hits = 0
         var talsecOff = 0
         dexIn.forEachIndexed { idx, pair ->
+            currentCoroutineContext().ensureActive()
             val name = pair.first
             val f = pair.second
             val outF = File(work, "dex-$idx.bin")
@@ -218,6 +222,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
             ZipFile(src).use { z ->
                 val entries = z.entries()
                 while (entries.hasMoreElements()) {
+                    currentCoroutineContext().ensureActive()
                     val e = entries.nextElement()
                     val name = e.name
                     when {
@@ -256,6 +261,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
             zw.close()
         }
 
+        currentCoroutineContext().ensureActive()
         emit(Progress(Stage.SIGN, 0.62f, "signing"))
         val cert = signer.certOf(certBytes)
         val signed = File(work, "signed.apk")
@@ -284,6 +290,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
             throw IllegalStateException("the rebuilt apk did not verify: ${check.errors.firstOrNull() ?: "unknown reason"}")
         }
 
+        currentCoroutineContext().ensureActive()
         emit(Progress(Stage.SAVE, 0.80f, "saving"))
         val name = "ge-$pkg-${System.currentTimeMillis() / 1000}.apk"
         val kept = File(ctx.cacheDir, name)

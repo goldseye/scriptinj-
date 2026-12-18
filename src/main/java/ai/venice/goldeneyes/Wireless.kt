@@ -45,7 +45,7 @@ object Wireless {
     private const val SCAN_FROM = 30_000
     private const val SCAN_TO = 50_000
     private const val SCAN_BATCH = 64
-    private const val SCAN_TIMEOUT_MS = 8_000L
+    private const val SCAN_TIMEOUT_MS = 20_000L
 
     val state = MutableStateFlow(St("idle", "wireless debugging is off"))
 

@@ -48,8 +48,8 @@ const GE_MODS = [${nativeMods.joinToString(", ") { "\"$it\"" }}];
 const GE_MODS_WAIT = ["libil2cpp.so", "libunity.so", "libmono.so", "libmonobdwgc-2.0.so"];
 const GE_NOISE = /frida|gum-js|gumjs|linjector|unityext|gadget|libhook|\.ge-live\.js|re\.frida|\.gmaps|\.gcmd|\.gstatus|\.gtcp|\.gunix|ge-upload|ge-part|ge-next|ge-run|ge-tr-|\/data\/local\/tmp|\/data\/adb|debug_ramdisk|magisk|kernelsu|\bksu\b|\.fs\b|\.fi\b|libgemod_/i;
 const GE_THREAD_NOISE = /frida|gum|linjector|gadget|gmain|pool-frida|gdbus|unityext|libhook/i;
-const GE_HIDE_PATH = /frida|gum-js|gumjs|linjector|unityext|libhook|gadget|\.ge-live\.js|ge-upload-|ge-part-|ge-next-|ge-run-|\.gmaps|\.gcmd|\.gcomm|\.gstatus|\.gtcp6?|\.gunix|\.gminfo|\.gmounts|\.gps|(?:^|\/)(?:\.fs|\.fi|\.s\.js|\.fi\.log|\.gm|\.sp\.js|\.sp\.log|re\.frida(?:\.server)?)(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:x?bin|sbin)\/(?:su|daemonsu|busybox)(?:\/|\b)|(?:^|\/)system\/bin\/failsafe\/su(?:\/|\b)|(?:^|\/)system\/sd\/xbin\/su(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:app|priv-app)\/[^\/]*(?:superuser|supersu|magisk|kernelsu|kingroot|rootcloak)[^\/]*\.apk(?:\/|\b)|(?:^|\/)sbin\/su(?:\/|\b)|(?:^|\/)su\/bin\/su(?:\/|\b)|(?:^|\/)debug_ramdisk(?:\/|\b)|(?:^|\/)data\/local\/(?:x?bin\/)?su(?:\/|\b)|(?:^|\/)data\/local\/x?bin\/daemonsu(?:\/|\b)|(?:^|\/)system\/(?:app|priv-app)\/Superuser\.apk(?:\/|\b)|(?:^|\/)data\/adb(?:\/|\b)|(?:^|\/)data\/local\/tmp(?:\/|\b)|(?:^|\/)dev\/\.?magisk(?:\/|\b)|(?:^|\/)[^\/]*magisk[^\/]*(?:\/|\b)|(?:^|\/)[^\/]*(?:kernelsu|ksud|\.ksu)[^\/]*(?:\/|\b)|libgemod_/i;
-const GE_HIDE_NAME = /^(su|daemonsu|busybox|magisk|magiskhide|magiskd|magiskinit|magiskpolicy|resetprop|ksud|kernelsu|superuser\.apk|frida-server|frida-inject|\.magisk.*|\.ksu.*|ge-tr-.*|\.ge-.*|re\.frida.*|\.gmaps|\.gstatus|\.gtcp.*|\.gunix|\.gminfo|\.gmounts|\.gps|\.ge-live\.js|\.gcmd|\.gcomm|libgemod_.*)$/i;
+const GE_HIDE_PATH = /frida|gum-js|gumjs|linjector|unityext|libhook|gadget|\.ge-live\.js|ge-upload-|ge-part-|ge-next-|ge-run-|\.gmaps|\.gcmd|\.gcomm|\.gstatus|\.gtcp6?|\.gunix|\.gminfo|\.gmounts|\.gps\d+\.tmp\b|(?:^|\/)(?:\.fs|\.fi|\.s\.js|\.fi\.log|\.gm|\.sp\.js|\.sp\.log|re\.frida(?:\.server)?)(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:x?bin|sbin)\/(?:su|daemonsu|busybox)(?:\/|\b)|(?:^|\/)system\/bin\/failsafe\/su(?:\/|\b)|(?:^|\/)system\/sd\/xbin\/su(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:app|priv-app)\/[^\/]*(?:superuser|supersu|magisk|kernelsu|kingroot|rootcloak)[^\/]*\.apk(?:\/|\b)|(?:^|\/)sbin\/su(?:\/|\b)|(?:^|\/)su\/bin\/su(?:\/|\b)|(?:^|\/)debug_ramdisk(?:\/|\b)|(?:^|\/)data\/local\/(?:x?bin\/)?su(?:\/|\b)|(?:^|\/)data\/local\/x?bin\/daemonsu(?:\/|\b)|(?:^|\/)system\/(?:app|priv-app)\/Superuser\.apk(?:\/|\b)|(?:^|\/)data\/adb(?:\/|\b)|(?:^|\/)data\/local\/tmp(?:\/|\b)|(?:^|\/)dev\/\.?magisk(?:\/|\b)|(?:^|\/)[^\/]*magisk[^\/]*(?:\/|\b)|(?:^|\/)[^\/]*(?:kernelsu|ksud|\.ksu)[^\/]*(?:\/|\b)|libgemod_/i;
+const GE_HIDE_NAME = /^(su|daemonsu|busybox|magisk|magiskhide|magiskd|magiskinit|magiskpolicy|resetprop|ksud|kernelsu|superuser\.apk|frida-server|frida-inject|\.magisk.*|\.ksu.*|ge-tr-.*|\.ge-.*|re\.frida.*|\.gmaps|\.gstatus|\.gtcp.*|\.gunix|\.gminfo|\.gmounts|\.gps\d+\.tmp|\.ge-live\.js|\.gcmd|\.gcomm|libgemod_.*)$/i;
 const GE_ROOT_PKGS = [
   'com.topjohnwu.magisk', 'io.github.huskydg.magisk', 'io.github.vvb2060.magisk',
   'com.noshufou.android.su', 'com.noshufou.android.su.elite', 'eu.chainfire.supersu',
@@ -926,6 +926,7 @@ function geJavaPsHook() {
   const oStr = Runtime.exec.overload('java.lang.String');
   const oArr = Runtime.exec.overload('[Ljava.lang.String;');
   oStr.implementation = function (cmd) {
+    if (geIsInternal()) return oStr.call(this, cmd);
     const s = String(cmd);
     if (isRootCmd(s)) return oArr.call(this, ['sh', '-c', 'exit 1']);
     if (!isScan(s)) return oStr.call(this, cmd);
@@ -933,6 +934,7 @@ function geJavaPsHook() {
     try { return filtered(this, p); } catch (e) { return p; }
   };
   oArr.implementation = function (cmd) {
+    if (geIsInternal()) return oArr.call(this, cmd);
     let s = '';
     try {
       if (cmd && cmd.length !== undefined) {
@@ -952,6 +954,7 @@ function geJavaPsHook() {
     const PB = Java.use('java.lang.ProcessBuilder');
     const start0 = PB.start.overload();
     start0.implementation = function () {
+      if (geIsInternal()) return start0.call(this);
       let s = '';
       try {
         const cmds = this.command();
@@ -1008,6 +1011,32 @@ function geJavaRootHooks() {
           throw NF[GE_DOLLAR + 'new'](n);
         }
         return gp2.call(this, name, flags);
+      };
+    } catch (e) {}
+    // Android 10+ adds VersionedPackage overloads that also name a package.
+    try {
+      const gv = APM.getPackageInfo.overload('android.content.pm.VersionedPackage', 'int');
+      gv.implementation = function (vp, flags) {
+        let n = '';
+        try { n = String(vp.getPackageName()); } catch (e) {}
+        if (GE_ROOT_PKGS.indexOf(n) >= 0) {
+          const NF = Java.use(nfName);
+          throw NF[GE_DOLLAR + 'new'](n);
+        }
+        return gv.call(this, vp, flags);
+      };
+    } catch (e) {}
+    try {
+      const fl = 'android.content.pm.PackageManager' + GE_DOLLAR + 'PackageInfoFlags';
+      const gv2 = APM.getPackageInfo.overload('android.content.pm.VersionedPackage', fl);
+      gv2.implementation = function (vp, flags) {
+        let n = '';
+        try { n = String(vp.getPackageName()); } catch (e) {}
+        if (GE_ROOT_PKGS.indexOf(n) >= 0) {
+          const NF = Java.use(nfName);
+          throw NF[GE_DOLLAR + 'new'](n);
+        }
+        return gv2.call(this, vp, flags);
       };
     } catch (e) {}
     try {
@@ -1350,7 +1379,9 @@ function geCertOk() {
 
 function geCheck() {
   try {
-    if (!geCertOk()) console.log('[ge] signature does not match the store copy');
+    // Live attach does not install the certificate hooks, so the installed
+    // copy is the stock one there and there is nothing to compare.
+    if (GE_JAVA && !geCertOk()) console.log('[ge] signature does not match the store copy');
   } catch (e) {}
 }
 

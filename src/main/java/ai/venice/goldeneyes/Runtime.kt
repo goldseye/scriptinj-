@@ -6,48 +6,31 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.Random
 
 /**
  * Drives the injector on the device so a stock, unmodified game can be attached to while it runs.
  *
- * With root the app talks to the helper directly: no wireless debugging link is needed.
- * Wireless stays as a fallback for a rooted adb shell. Everything lands in
- * /data/local/tmp under dot names, so a file scan sees nothing familiar.
+ * With root the app runs frida-inject straight from the root shell: no helper
+ * server and no wireless debugging link are needed. Wireless stays as a fallback
+ * for a rooted adb shell. Everything lands in /data/local/tmp under dot names,
+ * so a file scan sees nothing familiar.
  */
 object Runtime {
     private const val DIR = "/data/local/tmp"
-    const val SERVER = "$DIR/.fs"
     const val INJECT = "$DIR/.fi"
     private const val SCRIPT = "$DIR/.s.js"
     private const val LOG = "$DIR/.fi.log"
     private const val PREFS = "ge_runtime"
-    private const val KEY_PORT = "port"
     private const val KEY_ROOT = "rootmode"
 
     @Volatile private var rootMode = false
     @Volatile private var localRoot = false
     @Volatile private var appCtx: Context? = null
 
-    private fun pickPort(): Int = 30000 + Random().nextInt(25000)
-
-    /** The port the helper was actually started on. Attaching has to match it. */
-    @Volatile
-    var port: Int = pickPort()
-        private set
-
-    /** Restores the last port, or picks a fresh random one so it is not the well known 27042. */
+    /** Restores the saved backend choice. */
     fun restore(ctx: Context) {
         appCtx = ctx.applicationContext
-        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        rootMode = prefs.getBoolean(KEY_ROOT, false)
-        val saved = prefs.getInt(KEY_PORT, 0)
-        if (saved in 1..65535) {
-            port = saved
-            return
-        }
-        port = pickPort()
-        prefs.edit().putInt(KEY_PORT, port).apply()
+        rootMode = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ROOT, false)
     }
 
     private fun sq(s: String): String = "'" + s.replace("'", "'\\''") + "'"
@@ -101,17 +84,11 @@ object Runtime {
     private fun firstPid(raw: String): String =
         raw.trim().split(Regex("\\s+")).firstOrNull { it.isNotEmpty() && it.all { c -> c in '0'..'9' } } ?: ""
 
-    private suspend fun procUid(pid: String): Int {
-        if (!pid.matches(Regex("[0-9]{1,7}"))) return -1
-        val out = sh("cat /proc/$pid/status 2>/dev/null | grep '^Uid:'")
-        return Regex("Uid:\\s+(\\d+)").find(out)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: -1
-    }
-
     private suspend fun executable(path: String): Boolean =
         sh("test -x '$path' && echo y || echo n") == "y"
 
-    suspend fun installed(): Pair<Boolean, Boolean> = withContext(Dispatchers.IO) {
-        executable(SERVER) to executable(INJECT)
+    suspend fun installed(): Boolean = withContext(Dispatchers.IO) {
+        executable(INJECT)
     }
 
     suspend fun pushAsset(ctx: Context, asset: String, dest: String): String =
@@ -198,101 +175,20 @@ object Runtime {
         if (sent.startsWith("pushed")) "sent to the patched game (live swap)" else sent
     }
 
-    suspend fun serverPid(): String = sh("pidof .fs 2>/dev/null || echo")
-
-    /** Reads the listen port of the running helper from its own command line. */
-    private suspend fun serverPort(rawPid: String): Int {
-        val pid = firstPid(rawPid)
-        if (pid.isEmpty()) return 0
-        val cmd = sh("tr '\\0' ' ' < /proc/$pid/cmdline 2>/dev/null || echo")
-        val mm = Regex("""-l\s+(?:127\.0\.0\.1|0\.0\.0\.0|::1|\[::1\]):(\d+)""").find(cmd)
-        return mm?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
-    }
-
-    /** Pushes what is missing and starts the helper if it is not running. */
-    suspend fun ensure(ctx: Context, p: Int): String = withContext(Dispatchers.IO) {
+    /**
+     * Pushes the injector if it is missing. frida-inject attaches straight to
+     * the pid on the device it runs on, so no helper server has to run and no
+     * port stays open, with local root or with root over the wireless shell.
+     */
+    suspend fun ensure(ctx: Context): String = withContext(Dispatchers.IO) {
         appCtx = ctx.applicationContext
         val why = acquire(ctx)
         if (why != null) return@withContext why
-        val (srv, inj) = installed()
-        if (!inj) {
+        if (!installed()) {
             val r = pushAsset(ctx, "frida-inject", INJECT)
             if (!r.contains("pushed")) return@withContext r
         }
-        if (localRoot) {
-            // On-device root: frida-inject attaches straight to the pid, so
-            // no helper server has to run and no port stays open.
-            return@withContext "server direct on $port (root)"
-        }
-        if (!srv) {
-            val r = pushAsset(ctx, "frida-server", SERVER)
-            if (!r.contains("pushed")) return@withContext r
-        }
-        val running = firstPid(serverPid())
-        if (running.isNotBlank()) {
-            // A helper started without root cannot attach to normal games. If
-            // root is granted now, restart it as root.
-            if (procUid(running) != 0) {
-                sh("kill $running 2>/dev/null; echo")
-                var n = 0
-                while (serverPid().isNotBlank() && n < 10) {
-                    delay(150)
-                    n++
-                }
-                if (serverPid().isNotBlank()) {
-                    return@withContext "a helper without root did not stop; stop the helper and try again"
-                }
-                return@withContext start(ctx, p)
-            }
-            // A helper from an older session may listen on a different port
-            // than the saved one. Trust its command line, not the old prefs.
-            val actual = serverPort(running)
-            val tag = if (localRoot || rootMode) " (root)" else ""
-            if (actual in 1..65535) {
-                port = actual
-                ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_PORT, actual).apply()
-                return@withContext "server already running on $actual$tag"
-            }
-            return@withContext "server already running on $port$tag"
-        }
-        start(ctx, p)
-    }
-
-    suspend fun start(ctx: Context, p: Int): String {
-        if (p !in 1..65535) return "invalid port, use a number from 1 to 65535"
-        appCtx = ctx.applicationContext
-        if (!localRoot && !(Wireless.live() && rootMode)) {
-            val why = acquire(ctx)
-            if (why != null) return why
-        }
-        sh("setsid '$SERVER' -l 127.0.0.1:$p > /dev/null 2>&1 &")
-        delay(1200)
-        var pid = firstPid(serverPid())
-        var n = 0
-        while (pid.isBlank() && n < 10) {
-            delay(400)
-            pid = firstPid(serverPid())
-            n++
-        }
-        if (pid.isBlank()) return "helper did not start"
-        port = p
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_PORT, p).apply()
-        val mode = if (localRoot || rootMode) " (root)" else ""
-        return "server pid $pid on $p$mode"
-    }
-
-    suspend fun stop(): String {
-        val pid = firstPid(serverPid())
-        if (pid.isBlank()) return "the helper is not running"
-        sh("kill $pid 2>/dev/null; echo")
-        var left = serverPid()
-        var n = 0
-        while (left.isNotBlank() && n < 10) {
-            delay(150)
-            left = serverPid()
-            n++
-        }
-        return if (left.isBlank()) "helper stopped" else "the helper did not stop"
+        "ready, root shell is up"
     }
 
     suspend fun pidOf(pkg: String): String {
@@ -341,12 +237,11 @@ object Runtime {
         return m
     }
 
-    suspend fun attach(pid: String, script: String, p: Int = port): String {
+    suspend fun attach(pid: String, script: String): String {
         if (!linked()) return "no link to the device"
         if (!pid.matches(Regex("[0-9]{1,7}")) || (pid.toIntOrNull() ?: 0) <= 0) return "invalid process id"
         val ctx = appCtx ?: return "the app is not ready"
         if (!executable(INJECT)) return "the injector is not on the device, tap arm first"
-        if (!localRoot && serverPid().isBlank()) return "the server is not running, tap arm first"
         detach()
         var old = injectorPid()
         var wait = 0
@@ -358,7 +253,7 @@ object Runtime {
         if (old.isNotBlank()) return "the old injector did not stop"
         val pushed = pushText(ctx, SCRIPT, script)
         if (!pushed.startsWith("pushed")) return pushed
-        launchInjector(pid, SCRIPT, LOG, p)
+        launchInjector(pid, SCRIPT, LOG)
         var alive = ""
         var n = 0
         while (alive.isBlank() && n < 30) {
@@ -375,7 +270,7 @@ object Runtime {
     }
 
     /** Starts the injector on a script already on the device. */
-    suspend fun launchInjector(pid: String, scriptPath: String, logPath: String, p: Int = port) {
+    suspend fun launchInjector(pid: String, scriptPath: String, logPath: String) {
         if (!pid.matches(Regex("[0-9]{1,7}"))) return
         sh("rm -f " + sq(logPath) + "; echo")
         // frida-inject 17 attaches with the local device: no -H host flag.
