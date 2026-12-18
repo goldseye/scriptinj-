@@ -92,7 +92,7 @@ object Wireless {
     fun live(): Boolean = adb != null
 
     private fun alive(d: AdbLink): Boolean = runCatching {
-        val r = d.shell("echo ok")
+        val r = d.shell("echo ok", 8_000)
         r.exitCode == 0 && r.output.trim() == "ok"
     }.getOrDefault(false)
 

@@ -13,7 +13,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-enum class Ic { SHIELD, PLAY, CODE, GHOST, GEAR, INFO, LINK, TARGET }
+enum class Ic { SHIELD, PLAY, CODE, GHOST, GEAR, INFO, LINK, TARGET, BOX }
 
 /** Hand drawn, one stroke weight throughout, so nothing has to be shipped as an asset. */
 @Composable
@@ -97,6 +97,26 @@ fun Ic(kind: Ic, color: Color, size: Dp = 20.dp) {
                 drawCircle(color, radius = 9f * s, center = Offset(w / 2, h / 2), style = st)
                 drawLine(color, Offset(12 * s, 10.8f * s), Offset(12 * s, 16 * s), st.width, StrokeCap.Round)
                 drawCircle(color, radius = 1f * s, center = Offset(12 * s, 8 * s))
+            }
+            Ic.BOX -> {
+                p {
+                    moveTo(12 * s, 3.2f * s)
+                    lineTo(20 * s, 7.6f * s)
+                    lineTo(20 * s, 16.4f * s)
+                    lineTo(12 * s, 20.8f * s)
+                    lineTo(4 * s, 16.4f * s)
+                    lineTo(4 * s, 7.6f * s)
+                    close()
+                }
+                p {
+                    moveTo(4 * s, 7.6f * s)
+                    lineTo(12 * s, 12 * s)
+                    lineTo(20 * s, 7.6f * s)
+                }
+                p {
+                    moveTo(12 * s, 12 * s)
+                    lineTo(12 * s, 20.8f * s)
+                }
             }
             Ic.TARGET -> {
                 drawCircle(color, radius = 6.5f * s, center = Offset(w / 2, h / 2), style = st)

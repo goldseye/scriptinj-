@@ -145,7 +145,33 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
             emit(Progress(Stage.DEX, 0.25f, "turned off the app's Talsec tamper check"))
         }
 
-        emit(Progress(Stage.LIB, 0.28f, "embedding the gadget"))
+        // Native dll mods: each picked file goes into the apk as a library, so
+        // the installer extracts it where the guard can load it at start-up.
+        val modFiles = ArrayList<Pair<String, File>>()
+        val usedMods = HashSet<String>()
+        for (raw in o.mods) {
+            if (raw.contains('/') || raw.contains('\\') || raw.startsWith(".")) {
+                throw IllegalStateException("invalid dll name: $raw")
+            }
+            val mf = File(Mods.dir(ctx), raw)
+            if (!mf.isFile) throw IllegalStateException("the picked dll $raw is missing, pick it again")
+            if (!Mods.isElf(mf)) throw IllegalStateException("$raw is not an arm64 native mod (.so)")
+            if (mf.length() > Mods.MAX_BYTES) throw IllegalStateException("$raw is larger than 128 MB")
+            val base = Mods.libName(raw)
+            var lib = base
+            var n = 2
+            while (!usedMods.add(lib)) {
+                lib = "${base}_$n"
+                n++
+            }
+            modFiles += lib to mf
+        }
+        emit(
+            Progress(
+                Stage.LIB, 0.28f,
+                if (modFiles.isEmpty()) "embedding the gadget" else "embedding the gadget and ${modFiles.size} dll mods"
+            )
+        )
         val libDir = File(work, "lib")
         libDir.mkdirs()
         val gadget = File(libDir, "lib$GADGET.so")
@@ -169,12 +195,15 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
         if (orig != null && !orig.contentEquals(certBytes)) {
             Log.d("signature checks inside the app will get the store certificate")
         }
-        val body = guardScript(pkg, certBytes, o.delay, o.stealth, true, orig) + "\n" + o.script
+        val body = guardScript(pkg, certBytes, o.delay, o.stealth, true, orig, modFiles.map { it.first }) + "\n" + o.script
         val script = File(libDir, "libhook.so")
         script.writeText(withJavaBridge(ctx, body))
 
         emit(Progress(Stage.BUILD, 0.40f, "rebuilding the apk"))
         val built = File(work, "built.apk")
+        val modByEntry = HashMap<String, File>()
+        for ((lib, mf) in modFiles) modByEntry["lib/arm64-v8a/lib$lib.so"] = mf
+        val addedMods = HashSet<String>()
         val zw = ZipWriter(built)
         var hadGadget = false
         var hadCfg = false
@@ -188,6 +217,8 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
                     when {
                         name == "AndroidManifest.xml" -> zw.addFile(name, manifestOut, false)
                         dexOut.containsKey(name) -> zw.addFile(name, dexOut.getValue(name), false)
+                        modByEntry.containsKey(name) -> { addedMods += name; zw.addFile(name, modByEntry.getValue(name), true, 4096) }
+                        name.startsWith("lib/arm64-v8a/libgemod_") && name.endsWith(".so") -> {}
                         name == GADGET_FILE -> { hadGadget = true; zw.addFile(name, gadget, true, 4096) }
                         name == CFG_FILE -> { hadCfg = true; zw.addFile(name, cfg, true, 4096) }
                         name == SCRIPT_FILE -> { hadScript = true; zw.addFile(name, script, true, 4096) }
@@ -213,6 +244,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
             if (!hadGadget) zw.addFile(GADGET_FILE, gadget, true, 4096)
             if (!hadCfg) zw.addFile(CFG_FILE, cfg, true, 4096)
             if (!hadScript) zw.addFile(SCRIPT_FILE, script, true, 4096)
+            for ((name, mf) in modByEntry) if (name !in addedMods) zw.addFile(name, mf, true, 4096)
             zw.finish()
         } finally {
             zw.close()

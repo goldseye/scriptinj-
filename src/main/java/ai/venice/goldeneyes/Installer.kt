@@ -302,9 +302,16 @@ object Installer {
                 return "could not delete the old copy: ${t.message ?: t.javaClass.simpleName}"
             }
             onNote("confirm the delete on screen")
-            // Wait for the real answer. A time limit here could report failure
-            // while the system dialog is still open and a late tap deletes the game.
-            val (status, msg) = done.await()
+            // A background activity start can be dropped silently when the app is
+            // not in front, so the dialog may never show. Bound the wait, and
+            // tell the user what to do if the dialog is still open.
+            val answer = withTimeoutOrNull(PROMPT_TIMEOUT_MS) { done.await() }
+            if (answer == null) {
+                return if (installedState(ctx, pkg) == true)
+                    "the delete prompt did not answer; if the delete dialog is still open, tap delete, then try again"
+                else "the delete prompt timed out"
+            }
+            val (status, msg) = answer
             if (status == PackageInstaller.STATUS_SUCCESS) return null
             val bad = readable(status, deleting = true)
             return "could not delete the old copy: $bad" + if (msg != null) " ($msg)" else ""

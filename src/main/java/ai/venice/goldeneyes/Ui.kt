@@ -74,6 +74,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -83,7 +84,7 @@ import kotlin.coroutines.coroutineContext
 import java.io.File
 import java.security.MessageDigest
 
-private enum class Pg { HOME, PICK, SCRIPTS, DEF, LOG, WORK, LIVE, INJECT }
+private enum class Pg { HOME, PICK, SCRIPTS, DEF, LOG, WORK, LIVE, INJECT, DLLS }
 
 // Sounds.rememberTap is a plain function, not an extension, so this makes it
 // chainable. Every control in the app goes through it.
@@ -254,6 +255,9 @@ fun App(ctx: Context) {
     var toastSeq by remember { mutableStateOf(0) }
     var defaultName by remember { mutableStateOf(Prefs.defaultScript(ctx)) }
     var pickScripts by remember { mutableStateOf(listOf(defaultName)) }
+    var pickMods by remember { mutableStateOf(listOf<String>()) }
+    var pickFilter by remember { mutableStateOf("") }
+    var pickHint by remember { mutableStateOf("") }
     var injectSeed by remember { mutableStateOf<String?>(null) }
     var pickInstall by remember { mutableStateOf(true) }
     val link by Wireless.state.collectAsState()
@@ -366,19 +370,22 @@ fun App(ctx: Context) {
 
     fun leaveLive() {
         val job = scope.launch {
-            try {
-                teardown?.join()
-            } catch (_: CancellationException) {}
-            try {
-                // Stop the injector and helper before closing the link, because
-                // shell commands cannot reach the device after the link is gone.
-                runCatching { Runtime.detach() }
-                runCatching { Runtime.stop() }
-                runCatching { Wireless.close() }
-                runCatching { LiveService.stop(ctx) }
-                Log.clear()
-            } finally {
-                if (teardown === coroutineContext[Job]) teardown = null
+            // Finish the cleanup even if the screen goes away while it runs.
+            withContext(NonCancellable) {
+                try {
+                    teardown?.join()
+                } catch (_: CancellationException) {}
+                try {
+                    // Stop the injector and helper before closing the link, because
+                    // shell commands cannot reach the device after the link is gone.
+                    runCatching { Runtime.detach() }
+                    runCatching { Runtime.stop() }
+                    runCatching { Wireless.close() }
+                    runCatching { LiveService.stop(ctx) }
+                    Log.clear()
+                } finally {
+                    if (teardown === coroutineContext[Job]) teardown = null
+                }
             }
         }
         teardown = job
@@ -408,6 +415,10 @@ fun App(ctx: Context) {
             busy = false
         }
         if (scr == Pg.INJECT) injectSeed = null
+        if (scr == Pg.PICK) {
+            pickFilter = ""
+            pickHint = ""
+        }
         scr = Pg.HOME
         prog = null
         note = ""
@@ -471,7 +482,7 @@ fun App(ctx: Context) {
                                         defaultName = defaultName,
                                         onTile = { which ->
                                             when (which) {
-                                                1 -> { mode = 1; pickScripts = listOf(defaultName); pickInstall = installAfter; scr = Pg.PICK }
+                                                1 -> { mode = 1; pickScripts = listOf(defaultName); pickInstall = installAfter; pickFilter = ""; pickHint = ""; scr = Pg.PICK }
                                                 2 -> openLive()
                                                 3 -> scr = Pg.SCRIPTS
                                                 4 -> {
@@ -479,6 +490,8 @@ fun App(ctx: Context) {
                                                         mode = 2
                                                         pickScripts = listOf(defaultName)
                                                         pickInstall = true
+                                                        pickFilter = ""
+                                                        pickHint = ""
                                                         scr = Pg.PICK
                                                     } else {
                                                         say("live attach needs root, opening live", false)
@@ -487,6 +500,7 @@ fun App(ctx: Context) {
                                                 }
                                                 5 -> scr = Pg.DEF
                                                 6 -> scr = Pg.LOG
+                                                8 -> scr = Pg.DLLS
                                                 else -> {
                                                     // Inject opens without a link because its patched-copy
                                                     // path needs neither wireless nor root.
@@ -507,7 +521,12 @@ fun App(ctx: Context) {
                                         install = pickInstall,
                                         showInstall = mode == 1,
                                         onInstall = { pickInstall = it },
-                                        onBack = { scr = Pg.HOME },
+                                        mods = Mods.list(ctx).map { it.name },
+                                        pickedMods = pickMods,
+                                        onMods = { pickMods = it },
+                                        initialQuery = pickFilter,
+                                        hint = pickHint,
+                                        onBack = { pickFilter = ""; pickHint = ""; scr = Pg.HOME },
                                         onRefresh = { apps = null; load() },
                                         onPick = { t ->
                                             patchJob?.cancel()
@@ -520,9 +539,11 @@ fun App(ctx: Context) {
                                                 val self = coroutineContext[Job]
                                                 busy = true
                                                 try {
-                                                    if (pickScripts.isEmpty()) {
-                                                        note = "pick at least one script"
+                                                    val modsForPatch = if (mode == 1) pickMods else emptyList()
+                                                    if (pickScripts.isEmpty() && modsForPatch.isEmpty()) {
+                                                        note = if (mode == 1) "pick at least one script or dll mod" else "pick at least one script"
                                                         resultOk = false
+                                                        Log.d(note)
                                                         return@launch
                                                     }
                                                     val parts = ArrayList<String>()
@@ -531,29 +552,41 @@ fun App(ctx: Context) {
                                                         if (!scriptFile.isFile) {
                                                             note = "the picked script $n is missing, pick one again"
                                                             resultOk = false
+                                                            Log.d(note)
                                                             return@launch
                                                         }
                                                         val body = runCatching { scriptFile.readText() }.getOrElse {
                                                             note = "could not read $n: ${it.message}"
                                                             resultOk = false
+                                                            Log.d(note)
                                                             return@launch
                                                         }
                                                         if (body.isNotBlank()) parts += "// ---- $n ----\n" + body
                                                     }
-                                                    if (parts.isEmpty()) {
+                                                    if (parts.isEmpty() && modsForPatch.isEmpty()) {
                                                         note = "the picked scripts have no code"
                                                         resultOk = false
+                                                        Log.d(note)
                                                         return@launch
+                                                    }
+                                                    for (m in modsForPatch) {
+                                                        if (!File(Mods.dir(ctx), m).isFile) {
+                                                            note = "the picked dll $m is missing, pick it again"
+                                                            resultOk = false
+                                                            Log.d(note)
+                                                            return@launch
+                                                        }
                                                     }
                                                     val script = parts.joinToString("\n\n")
                                                     if (mode == 1) {
                                                         try {
-                                                            pipeline(ctx, Options(t, script, stealth, armDelay, pickInstall))
+                                                            pipeline(ctx, Options(t, script, stealth, armDelay, pickInstall, modsForPatch))
                                                                 .collect { p ->
                                                                     prog = p
                                                                     if (p.note.isNotBlank()) note = p.note
                                                                     if (p.stage == Stage.DONE) {
                                                                         resultOk = p.note.startsWith("done")
+                                                                        if (!resultOk) Log.d(p.note)
                                                                     }
                                                                 }
                                                         } catch (e: CancellationException) {
@@ -561,6 +594,7 @@ fun App(ctx: Context) {
                                                         } catch (e: Throwable) {
                                                             note = e.message ?: "failed"
                                                             resultOk = false
+                                                            Log.d(note)
                                                         }
                                                     } else {
                                                         val res = try {
@@ -605,6 +639,8 @@ fun App(ctx: Context) {
                                                     mode = 1
                                                     pickScripts = listOf(name)
                                                     pickInstall = installAfter
+                                                    pickFilter = ""
+                                                    pickHint = ""
                                                     scr = Pg.PICK
                                                 }
                                                 "spawn" -> {
@@ -612,6 +648,8 @@ fun App(ctx: Context) {
                                                         mode = 2
                                                         pickScripts = listOf(name)
                                                         pickInstall = true
+                                                        pickFilter = ""
+                                                        pickHint = ""
                                                         scr = Pg.PICK
                                                     } else {
                                                         say("live attach needs root, opening live", false)
@@ -673,6 +711,29 @@ fun App(ctx: Context) {
                                         injectSeed = null
                                         scr = Pg.HOME
                                     })
+
+                                    Pg.DLLS -> Dlls(
+                                        picked = pickMods,
+                                        onPicked = { pickMods = it },
+                                        onSay = ::say,
+                                        onPreset = { p ->
+                                            mode = 1
+                                            pickScripts = listOf(p.script)
+                                            pickInstall = installAfter
+                                            pickFilter = p.match
+                                            pickHint = p.name
+                                            scr = Pg.PICK
+                                        },
+                                        onPatch = {
+                                            mode = 1
+                                            pickScripts = emptyList()
+                                            pickInstall = installAfter
+                                            pickFilter = ""
+                                            pickHint = ""
+                                            scr = Pg.PICK
+                                        },
+                                        onBack = { scr = Pg.HOME }
+                                    )
                                 }
                             }
                         }
@@ -890,7 +951,7 @@ private fun Dot(on: Boolean, good: Color, off: Color) {
 }
 
 @Composable
-private fun SearchField(value: String, hint: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
+internal fun SearchField(value: String, hint: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
     val pal = LocalPal.current
     Row(
         modifier
@@ -977,7 +1038,7 @@ fun Pill(
 }
 
 @Composable
-private fun Head(title: String, onBack: () -> Unit, onAction: (@Composable RowScope.() -> Unit)? = null) {
+internal fun Head(title: String, onBack: () -> Unit, onAction: (@Composable RowScope.() -> Unit)? = null) {
     val pal = LocalPal.current
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Box(
@@ -1023,7 +1084,7 @@ fun Empty(text: String, pulse: Boolean = false) {
 }
 
 @Composable
-private fun Note(text: String, bad: Boolean = false) {
+internal fun Note(text: String, bad: Boolean = false) {
     val pal = LocalPal.current
     val edge by animateColorAsState(if (bad) pal.bad else pal.line, tween(200), label = "noteedge")
     val ink by animateColorAsState(if (bad) pal.bad else pal.ink, tween(200), label = "noteink")
@@ -1201,9 +1262,9 @@ private fun Home(connected: Boolean, root: Root.St, hideRoot: Boolean, defaultNa
         Spacer(Modifier.height(18.dp))
         SectionLabel("start")
         Spacer(Modifier.height(8.dp))
-        Tile(1, Ic.SHIELD, "patch a game", "rebuild, sign and install a copy with one or more scripts inside. no root needed.", true, appear, 0, onTile)
+        Tile(1, Ic.SHIELD, "patch a game", "rebuild, sign and install a copy with scripts and dll mods inside. no root needed.", true, appear, 0, onTile)
         Spacer(Modifier.height(9.dp))
-        Tile(2, Ic.LINK, "go live", "attach live with root, or swap scripts in a patched copy over wireless debugging.", liveReady, appear, 40, onTile)
+        Tile(2, Ic.LINK, "go live", "attach live with root, or pair wireless debugging and swap scripts in a patched copy.", true, appear, 40, onTile)
         if (!hideRoot) {
             Spacer(Modifier.height(9.dp))
             Tile(4, Ic.PLAY, "spawn and hide", "launch the game and attach before it loads. needs root.", liveReady, appear, 80, onTile)
@@ -1214,11 +1275,13 @@ private fun Home(connected: Boolean, root: Root.St, hideRoot: Boolean, defaultNa
         Spacer(Modifier.height(18.dp))
         SectionLabel("scripts")
         Spacer(Modifier.height(8.dp))
-        Tile(3, Ic.CODE, "scripts", "write, paste, import and use your scripts.", true, appear, 160, onTile)
+        Tile(8, Ic.BOX, "dll loader", "load native dll mods at game start, with a preset for every game script.", true, appear, 160, onTile)
         Spacer(Modifier.height(9.dp))
-        Tile(5, Ic.GHOST, "default script", "the one the patch and spawn start with.", true, appear, 200, onTile)
+        Tile(3, Ic.CODE, "scripts", "write, paste, import and use your scripts.", true, appear, 200, onTile)
         Spacer(Modifier.height(9.dp))
-        Tile(6, Ic.INFO, "log", "what the last run said.", true, appear, 240, onTile)
+        Tile(5, Ic.GHOST, "default script", "the one the patch and spawn start with.", true, appear, 240, onTile)
+        Spacer(Modifier.height(9.dp))
+        Tile(6, Ic.INFO, "log", "what the last run said.", true, appear, 280, onTile)
 
         Spacer(Modifier.height(18.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1306,13 +1369,18 @@ private fun Picker(
     onInstall: (Boolean) -> Unit,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
-    onPick: (Target) -> Unit
+    onPick: (Target) -> Unit,
+    mods: List<String> = emptyList(),
+    pickedMods: List<String> = emptyList(),
+    onMods: (List<String>) -> Unit = {},
+    initialQuery: String = "",
+    hint: String = ""
 ) {
     val pal = LocalPal.current
     val ctx = LocalContext.current
     val icons = remember { mutableStateMapOf<String, ImageBitmap?>() }
     val patched = remember { mutableStateMapOf<String, Boolean>() }
-    var query by remember { mutableStateOf("") }
+    var query by remember(initialQuery) { mutableStateOf(initialQuery) }
 
     LaunchedEffect(apps) {
         val list = apps ?: return@LaunchedEffect
@@ -1346,6 +1414,10 @@ private fun Picker(
             ) { Text("refresh", color = pal.muted, fontSize = 11.sp) }
         }
         Spacer(Modifier.height(10.dp))
+        if (hint.isNotBlank()) {
+            Text("dll preset: $hint - pick the game below", color = pal.gold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+        }
         val names = presetDir(ctx).listFiles()?.filter { it.isFile && it.name.endsWith(".js") }
             ?.sortedBy { it.name.lowercase() }?.map { it.name } ?: emptyList()
         // A name can stay picked after its file is gone. Show it as its own
@@ -1405,6 +1477,52 @@ private fun Picker(
         if (showInstall) {
             Spacer(Modifier.height(8.dp))
             Pill(if (install) "install after build" else "save the apk only", install) { onInstall(!install) }
+        }
+        if (showInstall && (mods.isNotEmpty() || pickedMods.isNotEmpty())) {
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("dll mods", color = pal.muted, fontSize = 11.sp)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (pickedMods.isEmpty()) "optional, tap to load at game start" else "tap in order to load",
+                    color = pal.muted,
+                    fontSize = 9.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            val missingMods = pickedMods.filter { it !in mods }
+            FlowRow(
+                Modifier.fillMaxWidth().heightIn(max = 110.dp).verticalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                mods.forEach { n ->
+                    val idx = pickedMods.indexOf(n)
+                    val on = idx >= 0
+                    Pill(if (on) "${idx + 1}. $n" else n, on) {
+                        onMods(if (on) pickedMods - n else pickedMods + n)
+                    }
+                }
+                missingMods.forEach { n ->
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(pal.bad.copy(alpha = 0.14f))
+                            .border(1.dp, pal.bad, RoundedCornerShape(9.dp))
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                            .tap(SoundKind.TOGGLE) { onMods(pickedMods - n) }
+                    ) {
+                        Text(
+                            "$n - missing, tap to remove",
+                            color = pal.bad,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
         }
         Spacer(Modifier.height(10.dp))
         if (apps != null && apps.isNotEmpty()) {
@@ -1546,7 +1664,10 @@ private fun Scripts(
         val base = raw.trim().substringAfterLast('/').substringAfterLast('\\')
             .replace(Regex("[^A-Za-z0-9._-]"), "_").trim('.', '_')
         if (base.isEmpty()) return ""
-        return if (base.endsWith(".js", ignoreCase = true)) base else "$base.js"
+        // Always save as lowercase .js: every list filters on that suffix.
+        val stem = if (base.endsWith(".js", ignoreCase = true)) base.dropLast(3).trim('.', '_') else base
+        if (stem.isEmpty()) return ""
+        return "$stem.js"
     }
 
     fun renameCurrent() {
@@ -2154,6 +2275,18 @@ private fun Help(onClose: () -> Unit) {
                 "wireless link. it is signed with its own key, so the app deletes the old copy first, waits until it is " +
                 "gone, then installs the patched copy. the old copy's app data goes with the delete. if this app " +
                 "is not allowed to install apps, the system installer opens and you tap install there.",
+            color = pal.muted,
+            fontSize = 12.sp
+        )
+        Spacer(Modifier.height(14.dp))
+        Text("dll loader", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Text(
+            "loads native dll mods when a patched game starts, like MelonLoader does on PC. import .so files on the " +
+                "dll loader screen: each one goes into the patched copy as a native library and the guard loads it after " +
+                "the game engine is up. pick the dll mods in the patch picker, or tap a game preset to jump straight " +
+                "to the picker with that game's script and search filled in. managed .dll files need MelonLoader's " +
+                ".net runtime and are not loaded. dll mods only load in a patched copy; live attach and spawn do not load them. " +
+                "each load is logged in logcat as [ge] dll loaded or [ge] dll failed.",
             color = pal.muted,
             fontSize = 12.sp
         )

@@ -14,9 +14,11 @@ private const val BLOCK_V3_1 = 0x1b93ad61
 // ------------------------------------------------------------------ original cert
 // Reads the public signing certificate from the APK. The matching private
 // key is never stored in an APK, so it cannot be read or exported here.
+// v3 carries the current signer when the key was rotated; v2 may hold the old
+// key for older platforms. Try the newest block first.
 fun originalCert(apk: File): ByteArray? =
-    signingBlockCert(apk, BLOCK_V2) ?: signingBlockCert(apk, BLOCK_V3) ?:
-        signingBlockCert(apk, BLOCK_V3_1) ?: v1Cert(apk)
+    signingBlockCert(apk, BLOCK_V3_1) ?: signingBlockCert(apk, BLOCK_V3) ?:
+        signingBlockCert(apk, BLOCK_V2) ?: v1Cert(apk)
 
 private fun v1Cert(apk: File): ByteArray? = runCatching {
     ZipFile(apk).use { z ->

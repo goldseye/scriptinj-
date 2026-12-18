@@ -257,6 +257,7 @@ object Sounds {
         }
     }
 
+    @Synchronized
     fun release() {
         for (v in cache.values) v.release()
         cache.clear()

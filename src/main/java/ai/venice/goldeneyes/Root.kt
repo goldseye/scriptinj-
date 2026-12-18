@@ -81,8 +81,8 @@ object Root {
                 status.value = St.READY
                 return@withLock true
             }
-            if (status.value == St.READY && suPath != null) return@withLock true
-            if (!ask && status.value != St.UNKNOWN) return@withLock false
+            // ask=true re-checks, so a revoke from the root manager is noticed.
+            if (!ask && status.value != St.UNKNOWN) return@withLock status.value == St.READY && suPath != null
             status.value = St.UNKNOWN
             val found = ArrayList<String>()
             for (p in paths) if (File(p).exists()) found += p

@@ -93,14 +93,29 @@ internal class AdbLink private constructor(
 
         fun awaitOpen(ms: Long): Boolean = opened.await(ms, TimeUnit.MILLISECONDS)
 
+        /** Silence allowed on this stream before a read fails. 0 waits forever. */
+        @Volatile var readTimeoutMs: Long = 60_000
+
         fun read(buf: ByteArray, off: Int, len: Int): Int {
             lock.withLock {
-                while (chunks.isEmpty()) {
-                    if (closed) {
-                        error?.let { throw it }
-                        return -1
+                if (readTimeoutMs <= 0) {
+                    while (chunks.isEmpty()) {
+                        if (closed) {
+                            error?.let { throw it }
+                            return -1
+                        }
+                        ready.await()
                     }
-                    ready.await()
+                } else {
+                    var left = readTimeoutMs * 1_000_000L
+                    while (chunks.isEmpty()) {
+                        if (closed) {
+                            error?.let { throw it }
+                            return -1
+                        }
+                        if (left <= 0) throw IOException("adb stream timed out")
+                        left = ready.awaitNanos(left)
+                    }
                 }
                 val head = chunks.first()
                 val take = minOf(len, head.size)
@@ -250,8 +265,9 @@ internal class AdbLink private constructor(
     }
 
     /** Runs a command with shell v2 (raw mode) and waits for its exit code. */
-    fun shell(cmd: String): ShellOut {
+    fun shell(cmd: String, timeoutMs: Long = 60_000): ShellOut {
         val s = open("shell,v2,raw:$cmd")
+        s.readTimeoutMs = timeoutMs
         try {
             val stdout = ByteArrayOutputStream()
             val stderr = ByteArrayOutputStream()

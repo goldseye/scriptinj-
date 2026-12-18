@@ -76,6 +76,7 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
             else emptyList()
         )
     }
+    var chosenMods by remember { mutableStateOf(emptyList<String>()) }
     var auto by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var patching by remember { mutableStateOf(false) }
@@ -86,6 +87,7 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
     val lock = remember { Mutex() }
     val presets = presetDir(ctx).listFiles()?.filter { it.isFile && it.name.endsWith(".js") }
         ?.sortedBy { it.name.lowercase() } ?: emptyList()
+    val dlls = Mods.list(ctx).map { it.name }
 
     suspend fun resolvePid(): String {
         val raw = target.trim()
@@ -158,7 +160,7 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
             failed = false
             return
         }
-        if (!Wireless.live() && Root.status.value != Root.St.READY) {
+        if (Root.status.value != Root.St.READY) {
             failed = true
             status = when (Root.status.value) {
                 Root.St.DENIED -> "auto: root denied; allow this app in your root manager"
@@ -236,10 +238,10 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
         scope.launch {
             patching = true
             try {
-                val body = chainBody()
-                if (body == null) {
+                val body = chainBody() ?: ""
+                if (body.isBlank() && chosenMods.isEmpty()) {
                     failed = true
-                    status = "pick at least one script with code"
+                    status = "pick at least one script with code or a dll mod"
                     fire(SoundKind.BAD)
                     return@launch
                 }
@@ -250,10 +252,18 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
                     fire(SoundKind.BAD)
                     return@launch
                 }
+                for (m in chosenMods) {
+                    if (!File(Mods.dir(ctx), m).isFile) {
+                        failed = true
+                        status = "the picked dll $m is missing, pick it again"
+                        fire(SoundKind.BAD)
+                        return@launch
+                    }
+                }
                 failed = false
                 status = "patch: preparing ${t.label}"
                 var doneNote = ""
-                pipeline(ctx, Options(t, body, Prefs.stealth(ctx), Prefs.delay(ctx), true)).collect { p ->
+                pipeline(ctx, Options(t, body, Prefs.stealth(ctx), Prefs.delay(ctx), true, chosenMods)).collect { p ->
                     if (p.note.isNotBlank()) status = "patch: ${p.note}"
                     if (p.stage == Stage.DONE) doneNote = p.note
                 }
@@ -455,6 +465,32 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
                             chosen = if (on) chosen - f.name else chosen + f.name
                             lastPid = ""
                         },
+                        modifier = Modifier.widthIn(max = 240.dp)
+                    )
+                }
+            }
+        }
+
+        if (dlls.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("dll mods", color = pal.muted, fontSize = 11.sp)
+                Spacer(Modifier.width(6.dp))
+                Text("load at game start in a patched copy", color = pal.muted, fontSize = 10.sp)
+            }
+            Spacer(Modifier.height(6.dp))
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                dlls.forEach { n ->
+                    val idx = chosenMods.indexOf(n)
+                    val on = idx >= 0
+                    Pill(
+                        if (on) "${idx + 1}. $n" else n,
+                        on,
+                        onClick = { chosenMods = if (on) chosenMods - n else chosenMods + n },
                         modifier = Modifier.widthIn(max = 240.dp)
                     )
                 }

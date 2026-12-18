@@ -16,7 +16,7 @@ object Log {
 }
 
 data class Target(val pkg: String, val label: String, val apk: String)
-data class Options(val target: Target, val script: String, val stealth: Int, val delay: Int, val install: Boolean = true)
+data class Options(val target: Target, val script: String, val stealth: Int, val delay: Int, val install: Boolean = true, val mods: List<String> = emptyList())
 
 enum class Stage(val label: String) {
     PREPARE("reading the apk"),
@@ -52,7 +52,7 @@ fun guardFor(ctx: Context, pkg: String, apk: String, script: String, delay: Int,
     } ?: runCatching {
         File(ctx.filesDir, "origcert.hex").readText()
     }.getOrNull()?.let { hexToBytes(it) }
-    return guardScript(pkg, found ?: ByteArray(0), delay, stealth, fullJava) + "\n" + script
+    return guardScript(pkg, found ?: ByteArray(0), delay, stealth, fullJava, found) + "\n" + script
 }
 
 // True when the installed copy is signed with our generated key.

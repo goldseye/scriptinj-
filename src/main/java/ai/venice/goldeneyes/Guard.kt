@@ -24,7 +24,8 @@ fun guardScript(
     delay: Int,
     stealth: Int = 1,
     fullJava: Boolean = true,
-    storeCert: ByteArray? = null
+    storeCert: ByteArray? = null,
+    nativeMods: List<String> = emptyList()
 ): String {
     val hex = cert.joinToString("") { "%02x".format(it) }
     val storeHex = storeCert?.joinToString("") { "%02x".format(it) } ?: ""
@@ -43,10 +44,12 @@ const GE_LEVEL = $level;
 const GE_JAVA = $fullJava;
 const GE_PLAY = "$PLAY";
 const GE_DOLLAR = String.fromCharCode(36);
-const GE_NOISE = /frida|gum-js|gumjs|linjector|unityext|gadget|libhook|\.ge-live\.js|re\.frida|\.gmaps|\.gcmd|\.gstatus|\.gtcp|\.gunix|ge-upload|ge-part|ge-next|ge-run|ge-tr-|\/data\/local\/tmp|\/data\/adb|debug_ramdisk|magisk|kernelsu|\bksu\b|\.fs\b|\.fi\b/i;
+const GE_MODS = [${nativeMods.joinToString(", ") { "\"$it\"" }}];
+const GE_MODS_WAIT = ["libil2cpp.so", "libunity.so", "libmono.so", "libmonobdwgc-2.0.so"];
+const GE_NOISE = /frida|gum-js|gumjs|linjector|unityext|gadget|libhook|\.ge-live\.js|re\.frida|\.gmaps|\.gcmd|\.gstatus|\.gtcp|\.gunix|ge-upload|ge-part|ge-next|ge-run|ge-tr-|\/data\/local\/tmp|\/data\/adb|debug_ramdisk|magisk|kernelsu|\bksu\b|\.fs\b|\.fi\b|libgemod_/i;
 const GE_THREAD_NOISE = /frida|gum|linjector|gadget|gmain|pool-frida|gdbus|unityext|libhook/i;
-const GE_HIDE_PATH = /frida|gum-js|gumjs|linjector|unityext|libhook|gadget|\.ge-live\.js|ge-upload-|ge-part-|ge-next-|ge-run-|\.gmaps|\.gcmd|\.gcomm|\.gstatus|\.gtcp6?|\.gunix|\.gminfo|\.gmounts|\.gps|(?:^|\/)(?:\.fs|\.fi|\.s\.js|\.fi\.log|\.gm|\.sp\.js|\.sp\.log|re\.frida(?:\.server)?)(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:x?bin|sbin)\/(?:su|daemonsu|busybox)(?:\/|\b)|(?:^|\/)system\/bin\/failsafe\/su(?:\/|\b)|(?:^|\/)system\/sd\/xbin\/su(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:app|priv-app)\/[^\/]*(?:superuser|supersu|magisk|kernelsu|kingroot|rootcloak)[^\/]*\.apk(?:\/|\b)|(?:^|\/)sbin\/su(?:\/|\b)|(?:^|\/)su\/bin\/su(?:\/|\b)|(?:^|\/)debug_ramdisk(?:\/|\b)|(?:^|\/)data\/local\/(?:x?bin\/)?su(?:\/|\b)|(?:^|\/)data\/local\/x?bin\/daemonsu(?:\/|\b)|(?:^|\/)system\/(?:app|priv-app)\/Superuser\.apk(?:\/|\b)|(?:^|\/)data\/adb(?:\/|\b)|(?:^|\/)data\/local\/tmp(?:\/|\b)|(?:^|\/)dev\/\.?magisk(?:\/|\b)|(?:^|\/)[^\/]*magisk[^\/]*(?:\/|\b)|(?:^|\/)[^\/]*(?:kernelsu|ksud|\.ksu)[^\/]*(?:\/|\b)/i;
-const GE_HIDE_NAME = /^(su|daemonsu|busybox|magisk|magiskhide|magiskd|magiskinit|magiskpolicy|resetprop|ksud|kernelsu|superuser\.apk|frida-server|frida-inject|\.magisk.*|\.ksu.*|ge-tr-.*|\.ge-.*|re\.frida.*|\.gmaps|\.gstatus|\.gtcp.*|\.gunix|\.gminfo|\.gmounts|\.gps|\.ge-live\.js|\.gcmd|\.gcomm)$/i;
+const GE_HIDE_PATH = /frida|gum-js|gumjs|linjector|unityext|libhook|gadget|\.ge-live\.js|ge-upload-|ge-part-|ge-next-|ge-run-|\.gmaps|\.gcmd|\.gcomm|\.gstatus|\.gtcp6?|\.gunix|\.gminfo|\.gmounts|\.gps|(?:^|\/)(?:\.fs|\.fi|\.s\.js|\.fi\.log|\.gm|\.sp\.js|\.sp\.log|re\.frida(?:\.server)?)(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:x?bin|sbin)\/(?:su|daemonsu|busybox)(?:\/|\b)|(?:^|\/)system\/bin\/failsafe\/su(?:\/|\b)|(?:^|\/)system\/sd\/xbin\/su(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:app|priv-app)\/[^\/]*(?:superuser|supersu|magisk|kernelsu|kingroot|rootcloak)[^\/]*\.apk(?:\/|\b)|(?:^|\/)sbin\/su(?:\/|\b)|(?:^|\/)su\/bin\/su(?:\/|\b)|(?:^|\/)debug_ramdisk(?:\/|\b)|(?:^|\/)data\/local\/(?:x?bin\/)?su(?:\/|\b)|(?:^|\/)data\/local\/x?bin\/daemonsu(?:\/|\b)|(?:^|\/)system\/(?:app|priv-app)\/Superuser\.apk(?:\/|\b)|(?:^|\/)data\/adb(?:\/|\b)|(?:^|\/)data\/local\/tmp(?:\/|\b)|(?:^|\/)dev\/\.?magisk(?:\/|\b)|(?:^|\/)[^\/]*magisk[^\/]*(?:\/|\b)|(?:^|\/)[^\/]*(?:kernelsu|ksud|\.ksu)[^\/]*(?:\/|\b)|libgemod_/i;
+const GE_HIDE_NAME = /^(su|daemonsu|busybox|magisk|magiskhide|magiskd|magiskinit|magiskpolicy|resetprop|ksud|kernelsu|superuser\.apk|frida-server|frida-inject|\.magisk.*|\.ksu.*|ge-tr-.*|\.ge-.*|re\.frida.*|\.gmaps|\.gstatus|\.gtcp.*|\.gunix|\.gminfo|\.gmounts|\.gps|\.ge-live\.js|\.gcmd|\.gcomm|libgemod_.*)$/i;
 const GE_ROOT_PKGS = [
   'com.topjohnwu.magisk', 'io.github.huskydg.magisk', 'io.github.vvb2060.magisk',
   'com.noshufou.android.su', 'com.noshufou.android.su.elite', 'eu.chainfire.supersu',
@@ -1273,7 +1276,9 @@ function geCertOk() {
     const pm = app.getPackageManager();
     const info = pm.getPackageInfo(GE_PKG, 0x08000000);
     const si = info.signingInfo.value;
-    const want = geBytes(GE_HEX);
+    const wants = [];
+    if (GE_HEX.length >= 32) wants.push(geBytes(GE_HEX));
+    if (GE_STORE_HEX.length >= 32) wants.push(geBytes(GE_STORE_HEX));
     const got = [];
     if (si.hasMultipleSigners()) {
       const arr = si.getApkContentsSigners();
@@ -1282,7 +1287,9 @@ function geCertOk() {
       const hist = si.getSigningCertificateHistory();
       for (let i = 0; i < hist.length; i++) got.push(hist[i].toByteArray());
     }
-    for (const g of got) if (geSame(want, g)) return true;
+    for (const g of got) {
+      for (const w of wants) if (geSame(w, g)) return true;
+    }
     return false;
   } catch (e) {
     return true;
@@ -1293,6 +1300,115 @@ function geCheck() {
   try {
     if (!geCertOk()) console.log('[ge] signature does not match the store copy');
   } catch (e) {}
+}
+
+// dll loader: native mod libraries embedded in the patched apk. They load
+// once the game engine is up, the way MelonLoader loads mods after start.
+let geModsStarted = false;
+function geModsEngine() {
+  try {
+    for (let i = 0; i < GE_MODS_WAIT.length; i++) {
+      if (Process.findModuleByName(GE_MODS_WAIT[i])) return GE_MODS_WAIT[i];
+    }
+  } catch (e) {}
+  return '';
+}
+
+function geModsLoad(engine) {
+  let dir = '';
+  try {
+    const AT = Java.use('android.app.ActivityThread');
+    const app = AT.currentApplication();
+    if (app !== null) {
+      const info = app.getApplicationInfo();
+      const d = info.nativeLibraryDir.value;
+      if (d) dir = String(d);
+    }
+  } catch (e) {}
+  if (!dir) {
+    try {
+      const m = Process.findModuleByName('libunityext.so');
+      if (m && m.path) dir = m.path.replace(/\/[^\/]+$/, '');
+    } catch (e) {}
+  }
+  if (!dir) {
+    try { console.log('[ge] dll loader: native library folder not found'); } catch (e) {}
+    return;
+  }
+  let ok = 0;
+  for (let i = 0; i < GE_MODS.length; i++) {
+    const name = GE_MODS[i];
+    const path = dir + '/lib' + name + '.so';
+    let loaded = false;
+    try {
+      geWithInternal(function () { Module.load(path); });
+      loaded = true;
+    } catch (e) {
+      try {
+        geWithInternal(function () {
+          const S = Java.use('java.lang.System');
+          S.loadLibrary(name);
+        });
+        loaded = true;
+      } catch (e2) {
+        try { console.log('[ge] dll failed ' + name + ': ' + e2); } catch (e3) {}
+      }
+    }
+    if (loaded) {
+      ok++;
+      try { console.log('[ge] dll loaded ' + name + (engine ? ' after ' + engine : '')); } catch (e) {}
+    }
+  }
+  try { geScrubProc(); } catch (e) {}
+  try { console.log('[ge] dll loader done, ' + ok + ' of ' + GE_MODS.length); } catch (e) {}
+}
+
+function geModsReady() {
+  try {
+    const d = geExport('il2cpp_domain_get');
+    if (!d) return false;
+    const dom = new NativeFunction(d, 'pointer', [])();
+    if (dom.isNull()) return false;
+    // The domain exists before il2cpp_init finishes; wait until the game
+    // assemblies are listed so class lookups in a dll constructor work.
+    const a = geExport('il2cpp_domain_get_assemblies');
+    if (a) {
+      const fn = new NativeFunction(a, 'pointer', ['pointer', 'pointer']);
+      const cnt = Memory.alloc(Process.pointerSize);
+      cnt.writeULong(0);
+      fn(dom, cnt);
+      if (cnt.readULong().toNumber() < 1) return false;
+    }
+    return true;
+  } catch (e) { return false; }
+}
+
+function geLoadMods() {
+  if (geModsStarted || GE_MODS.length === 0) return;
+  geModsStarted = true;
+  const start = Date.now();
+  let readyAt = 0;
+  const step = function () {
+    const engine = geModsEngine();
+    let go = false;
+    if (engine === 'libil2cpp.so') {
+      if (!readyAt && geModsReady()) readyAt = Date.now();
+      if (readyAt && Date.now() - readyAt >= 800) go = true;
+      if (!go && Date.now() - start > 14000) go = true;
+    } else if (engine) {
+      if (Date.now() - start > 1500) go = true;
+    } else if (Date.now() - start > 25000) {
+      go = true;
+      try { console.log('[ge] dll loader: engine library not seen, loading dlls anyway'); } catch (e) {}
+    }
+    if (!go) { setTimeout(step, 250); return; }
+    try {
+      geModsLoad(engine);
+    } catch (e) {
+      try { console.log('[ge] dll loader failed: ' + e); } catch (e2) {}
+    }
+  };
+  setTimeout(step, 300);
 }
 
 // live script channel: the app writes a new preset here over wireless debugging
@@ -1371,6 +1487,7 @@ geScrubThreads();
 geScrubProc();
 geInstallHooks();
 geJavaHooks();
+try { geLoadMods(); } catch (e) {}
 const gePeriod = GE_LEVEL >= 2 ? 400 : (GE_LEVEL >= 1 ? 800 : 1200);
 setInterval(function () {
   try { geScrubThreads(); } catch (e) {}
