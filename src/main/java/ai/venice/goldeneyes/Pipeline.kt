@@ -109,7 +109,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
             }
         }
         if (metaPlatform) {
-            Log.d("$pkg uses the Meta platform SDK; a patched copy has a new signing key, so Meta sign-in can be refused")
+            Log.d("$pkg uses the Meta platform SDK; a patched copy has a new signing key, so Meta sign-in or online checks can refuse it")
             emit(Progress(Stage.PREPARE, 0.06f, "note: Meta app, Meta sign-in can be refused on a patched copy"))
         }
         if (!manifest.exists()) throw IllegalStateException("the apk has no manifest")
@@ -166,7 +166,10 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
         val priv = triple.first
         val certBytes = triple.second
         val pub = triple.third
-        val body = guardScript(pkg, certBytes, o.delay, o.stealth) + "\n" + o.script
+        if (orig != null && !orig.contentEquals(certBytes)) {
+            Log.d("signature checks inside the app will get the store certificate")
+        }
+        val body = guardScript(pkg, certBytes, o.delay, o.stealth, true, orig) + "\n" + o.script
         val script = File(libDir, "libhook.so")
         script.writeText(withJavaBridge(ctx, body))
 
@@ -266,7 +269,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
 
         val fail = downloadFail
         val metaNote =
-            if (metaPlatform) " (note: Meta sign-in can be refused on a patched copy because Meta checks the store signature; keep the store copy for online play)" else ""
+            if (metaPlatform) " (note: Meta app; Meta sign-in and online checks can refuse a patched copy because Meta checks the store signature; keep the store copy for online play)" else ""
         if (!o.install) {
             val doneNote = if (fail == null) "done, saved to Downloads$metaNote"
             else "built, but the Downloads copy failed: $fail$metaNote"
@@ -278,10 +281,10 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
             }
             Log.d(res)
             val saved = if (fail == null) "" else " (the Downloads copy failed: $fail)"
-            val doneNote = if (res == Installer.OK) {
-                "done, the patched copy is installed$saved$metaNote"
-            } else {
-                "built, but the install failed: $res$saved$metaNote"
+            val doneNote = when (res) {
+                Installer.OK -> "done, the patched copy is installed$saved$metaNote"
+                Installer.HANDOFF -> "done, the system installer is open: tap install to finish$saved$metaNote"
+                else -> "built, but the install failed: $res$saved$metaNote"
             }
             emit(Progress(Stage.DONE, 1f, doneNote))
         }

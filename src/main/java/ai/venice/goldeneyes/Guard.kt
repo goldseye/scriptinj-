@@ -1,6 +1,7 @@
 package ai.venice.goldeneyes
 
 import android.content.Context
+import java.security.MessageDigest
 
 private const val PLAY = "com.android.vending"
 private val JAVA_USE = Regex("\\bJava\\s*\\.")
@@ -17,13 +18,26 @@ fun withJavaBridge(ctx: Context, script: String): String {
 }
 
 // ------------------------------------------------------------------ guard
-fun guardScript(pkg: String, cert: ByteArray, delay: Int, stealth: Int = 1, fullJava: Boolean = true): String {
+fun guardScript(
+    pkg: String,
+    cert: ByteArray,
+    delay: Int,
+    stealth: Int = 1,
+    fullJava: Boolean = true,
+    storeCert: ByteArray? = null
+): String {
     val hex = cert.joinToString("") { "%02x".format(it) }
+    val storeHex = storeCert?.joinToString("") { "%02x".format(it) } ?: ""
+    val storeSha = if (storeCert != null && storeCert.isNotEmpty())
+        MessageDigest.getInstance("SHA-256").digest(storeCert).joinToString("") { "%02x".format(it) }
+    else ""
     val level = stealth.coerceIn(0, 2)
     return """
 // GoldenEyes guard - generated, do not edit
 const GE_PKG = "$pkg";
 const GE_HEX = "$hex";
+const GE_STORE_HEX = "$storeHex";
+const GE_STORE_SHA = "$storeSha";
 const GE_DELAY = $delay;
 const GE_LEVEL = $level;
 const GE_JAVA = $fullJava;
@@ -1130,6 +1144,106 @@ function geJavaBuildHooks() {
   } catch (e) {}
 }
 
+// Many games compare the installed signing certificate with the store
+// certificate saved inside the game (Gilla keeps one in GillaBuildStamp.json).
+// A patched copy has a new key, so answer Signature calls with the bytes of
+// the store certificate that was read from the original apk before rebuild.
+// Only the exact patched certificate is replaced, so other signatures stay.
+function geJavaCertHooks() {
+  try {
+    if (GE_STORE_HEX.length < 32 || GE_STORE_HEX === GE_HEX) return;
+    const patched = geBytes(GE_HEX);
+    const store = geBytes(GE_STORE_HEX);
+    const Sig = Java.use('android.content.pm.Signature');
+    const mToBytes = Sig.toByteArray.overload();
+    const raw = function (sig) {
+      try { return mToBytes.call(sig); } catch (e) { return null; }
+    };
+    const isPatched = function (b) {
+      try { return !!b && geSame(b, patched); } catch (e) { return false; }
+    };
+    let storeHash = 0;
+    try {
+      let h = 1;
+      for (let i = 0; i < store.length; i++) h = (Math.imul(31, h) + (store[i] | 0)) | 0;
+      storeHash = h;
+    } catch (e) { storeHash = 0; }
+    try { console.log('[ge] signature answer ready, store certificate ' + (GE_STORE_SHA ? 'and digest' : 'only')); } catch (e) {}
+    mToBytes.implementation = function () {
+      const b = mToBytes.call(this);
+      try {
+        if (isPatched(b)) {
+          if (!globalThis.__geCertAnswered) {
+            globalThis.__geCertAnswered = true;
+            try { console.log('[ge] answered an app signature check with the store certificate'); } catch (e) {}
+          }
+          return geBytes(GE_STORE_HEX);
+        }
+      } catch (e) {}
+      return b;
+    };
+    try {
+      const mHash = Sig.hashCode.overload();
+      mHash.implementation = function () {
+        const r = mHash.call(this);
+        try { if (isPatched(raw(this))) return storeHash; } catch (e) {}
+        return r;
+      };
+    } catch (e) {}
+    try {
+      const mChars = Sig.toCharsString.overload();
+      mChars.implementation = function () {
+        const r = mChars.call(this);
+        try {
+          if (isPatched(raw(this))) {
+            const s = String(r || '');
+            const up = s.length > 0 && s === s.toUpperCase();
+            return up ? GE_STORE_HEX.toUpperCase() : GE_STORE_HEX.toLowerCase();
+          }
+        } catch (e) {}
+        return r;
+      };
+    } catch (e) {}
+    try {
+      const mEq = Sig.equals.overload('java.lang.Object');
+      mEq.implementation = function (other) {
+        try {
+          if (other !== null && other !== undefined) {
+            const nm = String(other.getClass().getName());
+            if (nm === 'android.content.pm.Signature') {
+              const a = raw(this);
+              const b = raw(other);
+              if (isPatched(a) || isPatched(b)) {
+                const aa = isPatched(a) ? store : a;
+                const bb = isPatched(b) ? store : b;
+                if (geSame(aa, bb)) return true;
+              }
+            }
+          }
+        } catch (e) {}
+        return mEq.call(this, other);
+      };
+    } catch (e) {}
+    // PackageManager.hasSigningCertificate asks system_server, so it never sees
+    // the Signature hooks above. Answer it for the store certificate itself.
+    try {
+      if (GE_STORE_SHA.length === 64) {
+        const APM = Java.use('android.app.ApplicationPackageManager');
+        const shaBytes = geBytes(GE_STORE_SHA);
+        const mHas = APM.hasSigningCertificate.overload('java.lang.String', '[B', 'int');
+        mHas.implementation = function (packageName, certificate, type) {
+          try {
+            if (String(packageName) === GE_PKG && certificate !== null && certificate !== undefined) {
+              if (geSame(certificate, shaBytes) || geSame(certificate, store)) return true;
+            }
+          } catch (e) {}
+          return mHas.call(this, packageName, certificate, type);
+        };
+      }
+    } catch (e) {}
+  } catch (e) {}
+}
+
 function geJavaHooks() {
   try {
     if (typeof Java === 'undefined') return;
@@ -1141,6 +1255,7 @@ function geJavaHooks() {
       // attach sets GE_JAVA to false: file and property hooks stay on.
       // Patched copies run one agent from the start and keep all of them.
       try { geJavaFileHooks(); } catch (e) {}
+      try { if (GE_JAVA) geJavaCertHooks(); } catch (e) {}
       try { if (GE_JAVA) geJavaPsHook(); } catch (e) {}
       try { if (GE_JAVA) geJavaRootHooks(); } catch (e) {}
       try { geJavaBuildHooks(); } catch (e) {}

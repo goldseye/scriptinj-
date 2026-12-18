@@ -96,7 +96,11 @@
     }
     if (!ready) {
       bootTries++;
-      if (bootTries > 240) throw new Error('il2cpp missing');
+      if (bootTries === 1) { try { console.log('[gilla] waiting for il2cpp'); } catch (e) {} }
+      if (bootTries > 240) {
+        try { console.log('[gilla] il2cpp exports missing, menu not started'); } catch (e) {}
+        throw new Error('il2cpp missing');
+      }
       setTimeout(boot, 500);
       return;
     }
@@ -104,6 +108,7 @@
   }
 
   function init(F) {
+  try { console.log('[gilla] il2cpp ready, starting menu'); } catch (e) {}
   const DOM = (() => { try { return F.domGet ? F.domGet() : null; } catch (e) { return null; } })();
   if (DOM && F.threadAttach) { try { F.threadAttach(DOM); } catch (e) {} }
 

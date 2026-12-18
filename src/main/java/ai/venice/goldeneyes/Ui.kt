@@ -2148,11 +2148,12 @@ private fun Help(onClose: () -> Unit) {
         Spacer(Modifier.height(14.dp))
         Text("patch a game", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         Text(
-            "a copy of the game is rebuilt with a hidden loader and a renamed gadget inside. pick one or more " +
+                            "a copy of the game is rebuilt with a hidden loader and a renamed gadget inside. pick one or more " +
                 "scripts to put in it, or turn install off to keep the apk in Downloads only. search the game list, " +
                 "and look for the patched mark on copies made here. this path needs no root and no " +
                 "wireless link. it is signed with its own key, so the app deletes the old copy first, waits until it is " +
-                "gone, then installs the patched copy. the old copy's app data goes with the delete.",
+                "gone, then installs the patched copy. the old copy's app data goes with the delete. if this app " +
+                "is not allowed to install apps, the system installer opens and you tap install there.",
             color = pal.muted,
             fontSize = 12.sp
         )
@@ -2208,7 +2209,10 @@ private fun Help(onClose: () -> Unit) {
         Text(
             "the hiding guard always runs. it scrubs thread names and the memory map, redirects proc reads, " +
                 "hides root traces and strips helper lines from process and file probes. stealth picks extra " +
-                "hiding depth. the delay is how long after launch the certificate check waits.",
+                "hiding depth. the delay is how long after launch the certificate check waits. in a patched " +
+                "copy the guard also answers signing certificate checks inside the app with the store certificate, " +
+                "and the versionCode stays the store value, so local signature checks see the store certificate. " +
+                "live attach leaves the signature alone. server checks, like Meta sign-in, can still refuse a patched copy.",
             color = pal.muted,
             fontSize = 12.sp
         )
@@ -2580,10 +2584,11 @@ private fun Settings(
     }
     Spacer(Modifier.height(5.dp))
     Text(
-        "install deletes the old game copy first and waits until it is gone, then installs the patched apk. the old " +
+                    "install deletes the old game copy first and waits until it is gone, then installs the patched apk. the old " +
             "copy's app data goes with it. with root or wireless debugging on, it also removes the old copy on other " +
             "accounts of the headset, which otherwise makes Files say the app conflicts with an existing package. " +
-            "save only keeps the apk in Downloads and the cache. you can still change this in the picker for one build.",
+            "if this app is not allowed to install apps on the headset, the system installer opens and you tap install " +
+            "there. save only keeps the apk in Downloads and the cache. you can still change this in the picker for one build.",
         color = pal.muted,
         fontSize = 10.sp
     )

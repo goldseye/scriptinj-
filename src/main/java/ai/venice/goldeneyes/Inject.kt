@@ -236,13 +236,6 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
         scope.launch {
             patching = true
             try {
-                if (Installer.needsPermission(ctx)) {
-                    Installer.openPermissionSettings(ctx)
-                    failed = true
-                    status = "allow installs from this app in settings, then tap build patched copy again"
-                    fire(SoundKind.BAD)
-                    return@launch
-                }
                 val body = chainBody()
                 if (body == null) {
                     failed = true

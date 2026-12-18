@@ -295,13 +295,6 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
             fire(SoundKind.BAD)
             return
         }
-        if (Installer.needsPermission(ctx)) {
-            Installer.openPermissionSettings(ctx)
-            failed = true
-            status = "allow installs from this app in settings, then tap build patched copy again"
-            fire(SoundKind.BAD)
-            return
-        }
         patching = true
         failed = false
         status = "patch: preparing ${t.label}"

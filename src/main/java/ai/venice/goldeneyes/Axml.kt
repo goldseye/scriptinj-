@@ -98,7 +98,7 @@ object Axml {
         var map: IntArray? = null
         var sawApplication = false
         var flipped = false
-        var bumped = false
+        var keptCode = -1
         var i = poolEnd
         while (i + 8 <= out.size) {
             val type = i16(out, i)
@@ -129,15 +129,17 @@ object Axml {
                         flipped = true
                         notes += "extractNativeLibs forced to true"
                     }
-                    if (el == "manifest" && !bumped &&
+                    // Keep the store versionCode. Some games compare it with a
+                    // build stamp inside the game and treat any other value as
+                    // a changed copy.
+                    if (el == "manifest" && keptCode < 0 &&
                         (id == ATTR_VERSION_CODE || name == "versionCode")
                     ) {
                         val attrType = out[j + 15].toInt() and 0xff
                         val cur = i32(out, j + 16)
                         if (attrType == TYPE_INT_DEC && cur in 0..2_000_000_000) {
-                            setAttr(out, j, TYPE_INT_DEC, cur + 1)
-                            bumped = true
-                            notes += "versionCode $cur bumped to ${cur + 1}"
+                            keptCode = cur
+                            notes += "versionCode kept at $cur"
                         }
                     }
                     j += asize
@@ -152,7 +154,7 @@ object Axml {
                 return Out(out, false, notes + "no application element found")
             }
         }
-        if (!bumped) notes += "versionCode not bumped"
+        if (keptCode < 0) notes += "versionCode not found"
         return Out(out, true, notes)
     }
 }

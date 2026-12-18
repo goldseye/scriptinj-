@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -22,14 +23,19 @@ import java.io.File
  *
  * The patched copy is signed with a different key than the store copy, so the
  * old copy cannot be updated in place. [install] deletes the old copy first,
- * waits until the package manager no longer sees it, and only then commits
- * the patched copy. With root (root manager or temp root) the delete is a
- * silent `pm uninstall`. Without root the system asks the user to confirm.
+ * waits until the package manager no longer sees it, and only then hands the
+ * patched copy to the installer. With root (root manager or temp root) the
+ * delete is a silent `pm uninstall`. Without root the system asks the user to
+ * confirm. If this app is not allowed to install apps, the saved apk is
+ * opened in the system package installer instead.
  */
 object Installer {
 
     /** Returned by [install] when the patched copy is on the device. */
     const val OK = "installed"
+
+    /** Returned by [install] when the system package installer was opened for the user. */
+    const val HANDOFF = "opened the system installer"
 
     private const val ACTION = "ai.venice.goldeneyes.INSTALLED"
     private const val ACTION_UNINSTALL = "ai.venice.goldeneyes.UNINSTALLED"
@@ -70,6 +76,21 @@ object Installer {
         }
     }
 
+    /** Opens the system package installer for [apk], so the user can tap install. */
+    @Suppress("DEPRECATION")
+    private fun openSystemInstaller(ctx: Context, apk: File): Boolean {
+        val uri = runCatching {
+            FileProvider.getUriForFile(ctx, ctx.packageName + ".files", apk)
+        }.getOrNull() ?: return false
+        val tries = listOf(Intent(Intent.ACTION_VIEW), Intent(Intent.ACTION_INSTALL_PACKAGE))
+        for (intent in tries) {
+            intent.setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (runCatching { ctx.startActivity(intent) }.isSuccess) return true
+        }
+        return false
+    }
+
     /** True, false, or null when the package manager could not answer right now. */
     private fun installedState(ctx: Context, pkg: String): Boolean? = try {
         ctx.packageManager.getPackageInfo(pkg, 0)
@@ -96,10 +117,6 @@ object Installer {
     ): String {
         if (!Wireless.validPackageName(pkg)) return "invalid package name"
         if (pkg == ctx.packageName) return "refusing to replace this app"
-        if (needsPermission(ctx)) {
-            openPermissionSettings(ctx)
-            return "allow installs from this app in settings, then try again"
-        }
         if (!apk.isFile || !apk.canRead()) return "the patched apk is missing"
         return withContext(Dispatchers.IO) {
             val here = installedState(ctx, pkg) == true
@@ -119,6 +136,14 @@ object Installer {
                 }
             } else {
                 onNote("no old copy, installing the patched one")
+            }
+            if (needsPermission(ctx)) {
+                // Some headsets have no working install permission toggle.
+                // Hand the apk to the system installer the user can tap.
+                onNote("opening the system installer")
+                if (openSystemInstaller(ctx, apk)) return@withContext HANDOFF
+                openPermissionSettings(ctx)
+                return@withContext "could not open the system installer. allow installs for this app in settings, or open the saved apk in Files"
             }
             onNote("installing the patched copy")
             val res = installSession(ctx, apk, pkg)
