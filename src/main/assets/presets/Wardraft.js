@@ -1,10 +1,12 @@
 // ============================================================================
-//  WARDRAFT v1.0  —  adaptive VR panel + runtime IL2CPP hook dumper
+//  WARDRAFT v1.1  —  adaptive VR panel + runtime IL2CPP hook dumper
 //  loader: goldseye/scriptinj-    install: src/main/assets/presets/Wardraft.js
 // ============================================================================
 //  WARDRAFT is a new Unity VR shooter and has no public class dump yet.
 //  This preset scans IL2CPP at runtime, dumps useful classes / fields / methods
 //  to the log, and resolves player, weapon, unlock and target hooks by name.
+//  The spawner discovers gun names at runtime, spawns guns in hand, throws
+//  grenades, runs a ten-grenade nuke and a random gun burst with wrist aim.
 //  Movement and rig toggles are restored by PANIC. Weapon writes stop on panic.
 // ============================================================================
 
@@ -14,7 +16,7 @@
 
   const PW = 0.40, PH = 0.30, ROW_H = 0.026, ROW_GAP = 0.002;
   const ROWS = 5, VIEW_H = ROWS * ROW_H + (ROWS - 1) * ROW_GAP;
-  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v1.0';
+  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v1.1';
   const CHAR_SIZE = 0.0028;
   const PTR64 = Process.pointerSize === 8;
   const BOX = PTR64 ? 0x10 : 0x8;
@@ -184,6 +186,7 @@
   ZERO64.writeByteArray(new Array(64).fill(0));
   G.zero64 = () => ZERO64;
   G.vec = (x, y, z) => { const p = slot(); p.writeFloat(x); p.add(4).writeFloat(y); p.add(8).writeFloat(z); return p; };
+  G.quat = (x, y, z, w) => { const p = slot(); p.writeFloat(x); p.add(4).writeFloat(y); p.add(8).writeFloat(z); p.add(12).writeFloat(w); return p; };
   G.meth = (k, n, argc) => {
     if (!k || !F.mFrom) return null;
     const key = k.toString() + '|' + n + '|' + argc;
@@ -231,6 +234,14 @@
       const p = F.mParam ? F.mParam(mm, i) : null;
       return p && !p.isNull() && F.tType ? F.tType(p) : 0;
     } catch (e) { return 0; }
+  }
+  function paramClass(mm, i) {
+    try {
+      const p = F.mParam ? F.mParam(mm, i) : null;
+      if (!p || p.isNull() || !F.tClass) return '';
+      const k = F.tClass(p);
+      return k && !k.isNull() ? kNameOf(k) : '';
+    } catch (e) { return ''; }
   }
   function isIntType(tc) {
     return tc === 0x03 || (tc >= 0x04 && tc <= 0x0b) || tc === 0x18 || tc === 0x19 || tc === 0x55;
@@ -309,7 +320,7 @@
     tSize: G.meth(TM, 'set_fontSize', 1), tChar: G.meth(TM, 'set_characterSize', 1),
     tAnchor: G.meth(TM, 'set_anchor', 1), tAlign: G.meth(TM, 'set_alignment', 1),
     tCol: G.meth(TM, 'set_color', 1), ts: G.meth(TI, 'set_timeScale', 1),
-    key: G.meth(IN, 'GetKey', 1), oGet: null
+    key: G.meth(IN, 'GetKey', 1), setLrot: null, setRot: null, inst1: null, inst2: null, oGet: null
   };
   const m = M;
   // Pick overloads by name, parameter count and parameter type. Unity also has
@@ -341,6 +352,25 @@
       return /RawButton$/.test(cn.readUtf8String());
     });
   }
+  function instMethod(argc) {
+    if (!UO || !F.meths || !F.mName || !F.mPar) return null;
+    const it = Memory.alloc(Process.pointerSize); it.writePointer(ptr(0));
+    let fallback = null;
+    for (let i = 0; i < 512; i++) {
+      let mm = null; try { mm = F.meths(UO, it); } catch (e) { break; }
+      if (!mm || mm.isNull()) break;
+      let nm = ''; try { const np = F.mName(mm); nm = np && !np.isNull() ? np.readUtf8String() : ''; } catch (e) { nm = ''; }
+      if (nm !== 'Instantiate') continue;
+      if ((F.mPar(mm) >>> 0) !== argc) continue;
+      if (!fallback) fallback = mm;
+      if (!F.mParam) return mm;
+      const p0 = paramClass(mm, 0);
+      if (!/^(Object|GameObject|Component|MonoBehaviour)$/.test(p0)) continue;
+      if (argc === 1) return mm;
+      if (argc === 2 && /^Transform$/.test(paramClass(mm, 1))) return mm;
+    }
+    return fallback;
+  }
   m.oGet = ovrRawGet();
   if (F.mParam) {
     // Font has both string and string[] overloads; Input.GetKey has KeyCode and string.
@@ -349,6 +379,10 @@
     m.key = scanMethod(IN, 'GetKey', 1, (mm) => paramType(mm, 0) !== 0x0e) ||
             G.meth(IN, 'GetKey', 1);
   }
+  m.inst1 = instMethod(1);
+  m.inst2 = instMethod(2);
+  m.setLrot = G.meth(TR, 'set_localRotation', 1) || scanMethod(TR, 'set_localRotation', 1);
+  m.setRot = G.meth(TR, 'set_rotation', 1) || scanMethod(TR, 'set_rotation', 1);
 
   const S = {
     open: false, page: 'home', cursor: 'hand', theme: 'dark', dead: false,
@@ -602,6 +636,134 @@
       if (t) out.push(t);
     }
     return out;
+  }
+
+  // ------------------------------------------------------------- wrist aim
+  function findObjs(k, cap) {
+    if (!k || !m.find) return [];
+    const r = G.callSafe(m.find, null, [G.type(k)]);
+    if (!r || r.isNull()) return [];
+    let n = 0; try { n = r.add(ARRLEN).readU32(); } catch (e) { return []; }
+    const lim = Math.min(n, cap || 256);
+    const out = [];
+    for (let i = 0; i < lim; i++) {
+      let o = null; try { o = r.add(ARR0 + i * Process.pointerSize).readPointer(); } catch (e) { break; }
+      if (o && !o.isNull()) out.push(o);
+    }
+    return out;
+  }
+  function validPtr(p) {
+    if (!p || p.isNull()) return false;
+    try { return !!Process.findRangeByAddress(p); } catch (e) { return false; }
+  }
+  function objName(o) {
+    if (!validPtr(o)) return '';
+    const r = G.callSafe(m.name, o, []);
+    if (r && !r.isNull() && !LAST_THREW) { const s = il2Str(r, 80); if (s) return s; }
+    return '';
+  }
+  function isTransformPtr(p) {
+    if (!p || p.isNull()) return false;
+    const r = G.callSafe(m.pos, p, []);
+    return !!(r && !r.isNull() && !LAST_THREW);
+  }
+  function unitVec(v) {
+    if (!v) return null;
+    const l = Math.hypot(v.x, v.y, v.z);
+    return l > 1e-4 ? { x: v.x / l, y: v.y / l, z: v.z / l } : null;
+  }
+  function rigAnchor() {
+    for (const nm of ['OVRCameraRig']) {
+      const k = cls('', nm) || cls('OVR', nm);
+      if (!k) continue;
+      const list = findObjs(k, 4);
+      if (!list.length) continue;
+      const fields = ['rightHandAnchor', 'rightHandAnchorDetached', 'leftHandAnchor', 'leftHandAnchorDetached'];
+      for (const fn of fields) {
+        const f = G.fld(k, fn); if (!f) continue;
+        const off = G.off(f); if (off <= 0) continue;
+        for (const r of list) {
+          let tr = null; try { tr = r.add(off).readPointer(); } catch (e) { tr = null; }
+          if (isTransformPtr(tr)) return tr;
+        }
+      }
+    }
+    return null;
+  }
+  function namedHandTs() {
+    const out = [];
+    if (!TR || !m.find) return out;
+    for (const t of findObjs(TR, 320)) {
+      const nm = objName(t); if (!nm) continue;
+      if (!/(hand|controller|wrist|palm)/i.test(nm)) continue;
+      if (/head|camera|ui|menu|panel|pointer|ray|line|hud|canvas/i.test(nm)) continue;
+      out.push({ t, nm });
+    }
+    return out;
+  }
+  function pickRightHand(ts) {
+    if (!ts.length) return null;
+    if (ts.length === 1) return ts[0];
+    const c = camT();
+    const cp = c ? posOf(c) : null;
+    const cr = c ? G.v3(G.callSafe(m.right, c, [])) : null;
+    let best = ts[0], bs = -1e9;
+    for (const t of ts) {
+      let s = 0;
+      if (cp && cr) {
+        const q = posOf(t);
+        s = (q.x - cp.x) * cr.x + (q.y - cp.y) * cr.y + (q.z - cp.z) * cr.z;
+      }
+      const nm = objName(t);
+      if (/right|rhand|r_hand/i.test(nm)) s += 10;
+      else if (/left|lhand|l_hand/i.test(nm)) s -= 10;
+      if (s > bs) { bs = s; best = t; }
+    }
+    return best;
+  }
+  function wristPose() {
+    let t = pickRightHand(handTs());
+    if (!t) t = rigAnchor();
+    if (!t) {
+      const hs = namedHandTs();
+      if (hs.length) {
+        const right = hs.find((x) => /right|rhand|r_hand/i.test(x.nm)) ||
+          hs.find((x) => !/left|lhand|l_hand/i.test(x.nm)) || hs[0];
+        t = right.t;
+      }
+    }
+    if (t) return { t, pos: posOf(t), fwd: fwdOf(t) };
+    const c = camT();
+    if (c) return { t: c, pos: posOf(c), fwd: fwdOf(c), fallback: true };
+    return null;
+  }
+  function wristRay() {
+    const w = wristPose(); if (!w) return null;
+    let f = unitVec(w.fwd);
+    if (!f) {
+      const c = camT();
+      f = c ? (unitVec(fwdOf(c)) || { x: 0, y: 0, z: 1 }) : { x: 0, y: 0, z: 1 };
+    }
+    return { t: w.t, o: w.pos, f, fallback: !!w.fallback };
+  }
+  // Target from the right wrist ray. A player near the ray is picked first;
+  // otherwise the point sits a fixed distance along the wrist direction.
+  function wristAimPoint(dist) {
+    const ray = wristRay(); if (!ray) return null;
+    const o = ray.o, f = ray.f;
+    let best = null, bd = 1e9;
+    for (const p of players()) {
+      const q = posOf(p);
+      const dx = q.x - o.x, dy = q.y - o.y, dz = q.z - o.z;
+      const along = dx * f.x + dy * f.y + dz * f.z;
+      if (along < 0.25 || along > 45) continue;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      const perp = Math.sqrt(Math.max(0, d2 - along * along));
+      if (perp < 0.85 && along < bd) { bd = along; best = { x: q.x, y: q.y, z: q.z, player: p }; }
+    }
+    if (best) return best;
+    const d = dist || 7;
+    return { x: o.x + f.x * d, y: o.y + f.y * d, z: o.z + f.z * d, player: null };
   }
 
   // Build arguments from the real method signature so value types get raw value
@@ -894,6 +1056,830 @@
     }
   }
 
+  // ------------------------------------------------------------------ spawner
+  const GUN_WORD = /gun|rifle|pistol|shotgun|sniper|smg|dmr|lmg|revolver|magnum|glock|beretta|deagle|m4|m16|m14|m60|m9\b|m17|m18|g17|g19|g36|ak47|akm|ak74|an94|mp5|mp7|mp40|uzi|vector|scar|famas|aug|galil|p90|m249|rpk|pkm|sks|svd|vss|pps|stg|mosin|kar98|awp|awm|barrett|remington|benelli|spas|nova|1911|p226|p320|thompson|launcher|bazooka|firearm|colt|ruger|tikka|sako/i;
+  const NADE_WORD = /grenade|nade|frag|satchel|explosive charge|detonator|c4|claymore/i;
+  const GENERIC_NAME = /^(none|default|unknown|any|all|null|empty|invalid|max|min|count|total|length|size|number|index|id|name|type|kind|weapon|weapons|gun|guns|firearm|firearms|item|items|prefab|prefabs|catalog|database|data|holder|spawner|pickup|icon|image|text|label|button|canvas|panel|slot|mesh|material|model|object|asset|template|prototype|base|generic|test|dummy|debug|backup|projectile|bullet|bullets|ammo|magazine|mag|muzzle|barrel|grip|stock|scope|sight|skin|skins|reticle|crosshair|rig|hand|hands|left|right|primary|secondary)$/i;
+  const NOISE_NAME = /icon|hud|canvas|button|label|marker|indicator|highlight|outline|preview|hologram|slot|socket|holder|anchor|spawner|pickup|trigger|audio|sound|sfx|effect|particle|muzzle|trail|ghost|tooltip/i;
+  const NOISE_VALUE = /\b(menu|screen|hud|ui|button|label|title|text|icon|image|preview|select|selected|equipped|locked|unlocked|level|shop|store|inventory|stats|loading|error|warning|success|failed|press|click|tap|buy|sell|owned|new|placeholder|coming soon|comingsoon|not set|no weapon|no gun|weapon menu|weapons list)\b/i;
+
+  function cleanName(raw) {
+    let s = String(raw || '').replace(/\u0000/g, '').trim();
+    for (let i = 0; i < 3; i++) s = s.replace(/\s*\((?:Clone|Instance|\d+)\)\s*$/i, '').trim();
+    for (let i = 0; i < 2; i++) {
+      const t = s.replace(/[\s_\-]+(prefab|template|prototype)$/i, '').trim();
+      if (t === s || t.length < 2) break;
+      s = t;
+    }
+    if (s.length < 2 || s.length > 40) return '';
+    if (!/[A-Za-z]/.test(s)) return '';
+    if (/[<>{}\\]/.test(s)) return '';
+    if (GENERIC_NAME.test(s)) return '';
+    return s;
+  }
+  function isGunName(s, broad) {
+    if (!s || GENERIC_NAME.test(s) || NADE_WORD.test(s) || NOISE_VALUE.test(s)) return false;
+    if (GUN_WORD.test(s)) return true;
+    return !!broad && /^[A-Za-z][A-Za-z0-9 _\-+.]{1,31}$/.test(s);
+  }
+  function readArray(ptr, cap) {
+    if (!ptr || ptr.isNull()) return null;
+    try {
+      const rng = Process.findRangeByAddress(ptr);
+      if (!rng || !rng.protection.includes('r')) return null;
+      const n = ptr.add(ARRLEN).readU32();
+      if (n < 1 || n > 256) return null;
+      const out = [];
+      for (let i = 0; i < n && i < (cap || 64); i++) {
+        let el = null; try { el = ptr.add(ARR0 + i * Process.pointerSize).readPointer(); } catch (e) { break; }
+        if (!el || el.isNull()) continue;
+        let r2 = null; try { r2 = Process.findRangeByAddress(el); } catch (e) { r2 = null; }
+        if (r2) out.push(el);
+      }
+      return out.length ? out : null;
+    } catch (e) { return null; }
+  }
+  function rawFields(k) {
+    const out = [];
+    if (!k || !F.flds || !F.fName) return out;
+    const it = Memory.alloc(Process.pointerSize); it.writePointer(ptr(0));
+    for (let i = 0; i < 240; i++) {
+      let f = null; try { f = F.flds(k, it); } catch (e) { break; }
+      if (!f || f.isNull()) break;
+      let nm = ''; try { nm = cRead(F.fName(f)); } catch (e) { nm = ''; }
+      if (!nm || nm.indexOf('<') >= 0) continue;
+      let flags = 0; try { flags = F.fFlags ? F.fFlags(f) : 0; } catch (e) {}
+      const ft = fieldType(f);
+      out.push({ f, name: nm, tc: ft.tc, type: ft.label, tk: ft.k || null, static: !!(flags & 0x10), off: G.off(f) });
+    }
+    return out;
+  }
+  function rawMethods(k) {
+    const out = [];
+    if (!k || !F.meths || !F.mName) return out;
+    const it = Memory.alloc(Process.pointerSize); it.writePointer(ptr(0));
+    for (let i = 0; i < 300; i++) {
+      let mm = null; try { mm = F.meths(k, it); } catch (e) { break; }
+      if (!mm || mm.isNull()) break;
+      let nm = ''; try { const np = F.mName(mm); nm = np && !np.isNull() ? np.readUtf8String() : ''; } catch (e) { nm = ''; }
+      if (!nm || nm.indexOf('<') >= 0 || nm.indexOf('>') >= 0) continue;
+      const argc = F.mPar ? (F.mPar(mm) >>> 0) : 0;
+      const params = []; const lim = Math.min(argc, 6);
+      for (let j = 0; j < lim; j++) params.push(paramType(mm, j));
+      out.push({ mm, name: nm, argc, params, ret: lastReturnType(mm), static: methodStatic(mm) });
+    }
+    return out;
+  }
+  function gunClassList() {
+    const out = [], seen = new Set();
+    const want = /gun|weapon|firearm|rifle|pistol|shotgun|sniper|smg|launcher|grenade|explosive|throwable|prefab|catalog|loadout|inventory/i;
+    const add = (k, name, ns) => {
+      if (!k || seen.has(k.toString()) || !name || out.length >= 96) return;
+      if (!want.test(name) && !(/(weapon|gun|item)/i.test(name) && /(catalog|database|registry|list|data|info|definition|prefab|spawn)/i.test(name))) return;
+      if (/(ui|hud|panel|button|icon|text|font|anim|audio|sound|effect|particle|preview|display|view|slot|marker|material|shader|mesh|rpc|sync)/i.test(name)) return;
+      seen.add(k.toString());
+      out.push({ k, name, ns: ns || '' });
+    };
+    for (const n of D.names) add(n.k, n.name, n.ns);
+    for (const ci of D.list) add(ci.k, ci.name, ci.ns);
+    for (const nm of ['Grenade', 'FragGrenade', 'GrenadeController', 'WeaponCatalog', 'GunCatalog',
+      'WeaponDatabase', 'GunDatabase', 'ItemDatabase', 'ItemCatalog', 'WeaponList', 'GunList',
+      'WeaponManager', 'GunManager', 'LoadoutManager', 'PlayerInventory', 'InventoryManager',
+      'WeaponSpawner', 'GunSpawner', 'ItemSpawner']) {
+      const k = cls('', nm); if (k) add(k, nm, '');
+    }
+    return out;
+  }
+  function addGunName(raw, nade, info) {
+    info = info || {};
+    const name = cleanName(raw); if (!name) return null;
+    if (NOISE_NAME.test(name) || NOISE_VALUE.test(name)) return null;
+    const list = nade ? D.grenades : D.guns;
+    const map = nade ? D.grenadeMap : D.gunMap;
+    const key = name.toLowerCase();
+    if (!map.has(key) && list.length >= 64) return null;
+    const rank = (s) => s === 'go' ? 4 : (s === 'live' || s === 'live-str') ? 3 : s === 'static-arr' ? 2 : s === 'static-obj' ? 1 : 0;
+    let e = map.get(key);
+    if (!e) {
+      e = { name, key, prefab: null, template: null, cls: info.cls || '', k: info.k || null, enumCls: '',
+            src: info.src || '', value: info.value, idx: list.length + 1 };
+      map.set(key, e); list.push(e);
+    }
+    if (!nade && info.value !== undefined) D.gunEnums.set(key, info.value);
+    if (info.src === 'enum' && info.cls) e.enumCls = info.cls;
+    if (info.prefab && (!e.prefab || rank(info.src) > rank(e.src))) {
+      e.prefab = info.prefab; e.src = info.src || e.src;
+      if (info.k) { e.k = info.k; e.cls = info.cls || e.cls; }
+    }
+    if (info.template && !e.template) { e.template = info.template; if (info.k) e.k = info.k; }
+    if (e.value === undefined && info.value !== undefined) e.value = info.value;
+    return e;
+  }
+  function scanGuns(quiet) {
+    if (D.gunScanning) return;
+    D.gunScanning = true;
+    try {
+      D.guns = []; D.gunMap = new Map(); D.grenades = []; D.grenadeMap = new Map();
+      D.gunEnums = new Map(); D.spawnHooks = [];
+      try { SPAWN_INST.clear(); } catch (e) {}
+      let buf = null; try { buf = Memory.alloc(24); } catch (e) { buf = null; }
+      let fieldErrs = 0;
+      for (const gc of gunClassList()) {
+        const name = gc.name;
+        const isGunCls = /gun|weapon|firearm|rifle|pistol|shotgun|sniper|smg|launcher|catalog|database|registry|loadout|inventory/i.test(name);
+        const isNadeCls = /grenade|explosive|throwable/i.test(name);
+        const enumish = /(type|kind|id|enum|list|catalog|database|registry|names?|definitions?|data|info|prefab)/i.test(name);
+        const fields = rawFields(gc.k);
+        for (const f of fields) {
+          const targetNade = isNadeCls || NADE_WORD.test(f.name);
+          if (!f.static || !buf) continue;
+          try {
+            if (f.tc === 0x0e) {
+              buf.writePointer(ptr(0)); F.fStatic(f.f, buf);
+              const sp = buf.readPointer();
+              if (!validPtr(sp)) continue;
+              const sv = il2Str(sp, 64);
+              if (!sv) continue;
+              const fldName = /(name|id|key|title|model|gun|weapon|type|item)/i.test(f.name);
+              const noise = /desc|description|text|message|tip|info|hint|help|prompt/i.test(f.name);
+              if (targetNade || NADE_WORD.test(sv)) {
+                if (!noise && (isNadeCls || NADE_WORD.test(sv) || /grenade|nade|frag/i.test(f.name))) {
+                  addGunName(sv, true, { src: 'static-str', cls: name, k: gc.k });
+                }
+              } else if (isGunCls && !noise && fldName && isGunName(sv, true) &&
+                         (GUN_WORD.test(sv) || sv.split(/\s+/).length <= 3)) {
+                addGunName(sv, false, { src: 'static-str', cls: name, k: gc.k });
+              }
+            } else if ((isFieldNum(f.tc) || f.tc === 0x55 || f.tc === 0x11 || /enum/i.test(f.type)) &&
+                       /(type|kind|id|enum|names?|list)$/i.test(name) && enumish && (isGunCls || isNadeCls)) {
+              const fn = cleanName(f.name);
+              if (fn) {
+                const isNadeFn = targetNade || (isNadeCls && NADE_WORD.test(fn));
+                if (isNadeFn ? (isNadeCls || NADE_WORD.test(fn)) : (isGunCls && isGunName(fn, true))) {
+                  let val;
+                  try { buf.writeS64(0); F.fStatic(f.f, buf); val = buf.readS32(); } catch (e) { val = undefined; }
+                  addGunName(fn, isNadeFn, { src: 'enum', cls: name, k: gc.k, value: val });
+                }
+              }
+            } else if (f.tc === 0x12 || f.tc === 0x1c || f.tc === 0x1d || f.tc === 0x14) {
+              const isArr = /array|\[\]$/i.test(f.type) || f.tc === 0x1d || f.tc === 0x14;
+              const isStrArr = isArr && /String\[\]$/i.test(f.type);
+              const baseName = /^(GameObject|Component|MonoBehaviour|Transform|Behaviour|ScriptableObject)$/;
+              const basePrefab = /^(GameObject|Component|MonoBehaviour|Transform|Behaviour)$/;
+              let safeName = false, canPrefab = false;
+              if (isArr) {
+                const elemName = String(f.type || '').replace(/\[\]$/i, '');
+                if (isStrArr) { safeName = true; canPrefab = false; }
+                else if (baseName.test(elemName)) { safeName = true; canPrefab = basePrefab.test(elemName); }
+              } else {
+                const tk = f.tk || null;
+                if (tk && UO && F.isAssign) {
+                  try {
+                    safeName = tk.equals(UO) || !!F.isAssign(UO, tk);
+                    canPrefab = !!(F.isAssign(CP, tk) || F.isAssign(GO, tk) || tk.equals(GO) || tk.equals(CP) || tk.equals(TR));
+                  } catch (e) { safeName = false; canPrefab = false; }
+                }
+                if (!safeName) {
+                  const tn = String(f.type || '');
+                  safeName = baseName.test(tn) || tn === 'Object';
+                  canPrefab = basePrefab.test(tn);
+                }
+              }
+              if (!safeName) continue;
+              buf.writePointer(ptr(0)); F.fStatic(f.f, buf);
+              const p = buf.readPointer();
+              if (!validPtr(p)) continue;
+              const fieldsOk = /(name|names|id|ids|gun|guns|weapon|weapons|item|items|list|prefab|prefabs|model|models|title|key|type)/i.test(f.name) &&
+                !/desc|description|text|message|tip|info|hint|help|prompt/i.test(f.name);
+              if (isArr) {
+                const arr = readArray(p, 64);
+                if (!arr) continue;
+                for (const el of arr) {
+                  let nm = '';
+                  if (isStrArr) { if (validPtr(el)) nm = cleanName(il2Str(el, 64)); }
+                  else nm = cleanName(objName(el));
+                  if (!nm || NOISE_NAME.test(nm)) continue;
+                  const asNade = isNadeCls || targetNade || NADE_WORD.test(nm);
+                  const okNade = asNade && (isNadeCls || targetNade || NADE_WORD.test(nm));
+                  const okGun = !asNade && isGunCls && (GUN_WORD.test(nm) || (fieldsOk && isGunName(nm, true)));
+                  if (!okNade && !okGun) continue;
+                  const realPrefab = (!isStrArr && canPrefab) ? prefabOf(el) : null;
+                  addGunName(nm, asNade, { prefab: realPrefab, src: realPrefab ? 'static-arr' : 'static-arr-name', cls: name, k: gc.k });
+                }
+              } else {
+                const nm = cleanName(objName(p)); if (!nm || NOISE_NAME.test(nm)) continue;
+                const asNade = isNadeCls || targetNade || NADE_WORD.test(nm);
+                if (asNade || (isGunCls && isGunName(nm, true))) {
+                  const realPrefab = canPrefab ? prefabOf(p) : null;
+                  addGunName(nm, asNade, { prefab: realPrefab, src: realPrefab ? 'static-obj' : 'static-obj-name', cls: name, k: gc.k });
+                }
+              }
+            }
+          } catch (e) {
+            if (fieldErrs++ < 2) send('[wd:guns] field error ' + name + '.' + f.name + ': ' + e);
+          }
+        }
+        let liveIsComp = false;
+        try {
+          if (gc.k) liveIsComp = !!(gc.k.equals(GO) || gc.k.equals(TR) || gc.k.equals(CP) || (F.isAssign && F.isAssign(CP, gc.k)));
+        } catch (e) { liveIsComp = false; }
+        for (const o of findObjs(gc.k, 80)) {
+          const livePrefab = liveIsComp ? prefabOf(o) : null;
+          const nm = cleanName(objName(o));
+          if (nm) {
+            const nade = isNadeCls || NADE_WORD.test(nm);
+            if (nade || (isGunCls && !NOISE_NAME.test(nm) && isGunName(nm, true))) {
+              addGunName(nm, nade, { prefab: livePrefab, template: livePrefab, src: livePrefab ? 'live' : 'live-name', cls: name, k: gc.k });
+            }
+          }
+          for (const f of fields) {
+            if (f.static || f.tc !== 0x0e || f.off <= 0 || f.off > 0x2000) continue;
+            if (!/name|id|model|type|title|gun|weapon|item|skin|variant/i.test(f.name)) continue;
+            let sp = null; try { sp = o.add(f.off).readPointer(); } catch (e) { continue; }
+            if (!validPtr(sp)) continue;
+            const sv = il2Str(sp, 64); if (!sv) continue;
+            const nade = isNadeCls || NADE_WORD.test(sv) || /grenade|nade|frag/i.test(f.name);
+            if (nade ? (NADE_WORD.test(sv) || isNadeCls || /grenade|nade|frag/i.test(f.name)) : ((isGunCls || /gun|weapon/i.test(f.name)) && isGunName(sv, true))) {
+              addGunName(sv, nade, { prefab: livePrefab, template: livePrefab, src: livePrefab ? 'live-str' : 'live-str-name', cls: name, k: gc.k });
+            }
+          }
+        }
+      }
+      for (const go of findObjs(GO, 3000)) {
+        const nm = cleanName(objName(go));
+        if (!nm || NOISE_NAME.test(nm)) continue;
+        if (NADE_WORD.test(nm)) addGunName(nm, true, { prefab: go, src: 'go', cls: 'GameObject' });
+        else if (isGunName(nm, false)) addGunName(nm, false, { prefab: go, src: 'go', cls: 'GameObject' });
+      }
+      D.guns.sort((a, b) => a.name.localeCompare(b.name));
+      D.grenades.sort((a, b) => a.name.localeCompare(b.name));
+      D.guns.forEach((g, i) => { g.idx = i + 1; if (g.value === undefined && D.gunEnums.has(g.key)) g.value = D.gunEnums.get(g.key); });
+      D.grenades.forEach((g, i) => { g.idx = i + 1; });
+      collectSpawnHooks();
+      D.gunsAt = Date.now();
+      if (!quiet || D.guns.length || D.grenades.length) {
+        send('[wd:guns] guns=' + D.guns.length + ' grenades=' + D.grenades.length +
+          ' names=' + D.guns.slice(0, 24).map((g) => g.name).join(', ') +
+          (D.grenades.length ? ' | nades=' + D.grenades.slice(0, 8).map((g) => g.name).join(', ') : ''));
+      }
+    } catch (e) {
+      try { send('[wd:guns] scan failed ' + e); } catch (e2) {}
+    } finally { D.gunScanning = false; }
+  }
+  function collectSpawnHooks() {
+    D.spawnHooks = [];
+    const seen = new Set();
+    const clsRe = /spawn|factory|manager|game|network|player|inventory|loadout|item|weapon|gun|admin|server|shop|equip|pickup|catalog/i;
+    const weaponish = /gun|weapon|firearm|item|grenade|nade|loadout|inventory/i;
+    const consider = (k, clsName) => {
+      if (!k || !clsRe.test(clsName)) return;
+      for (const md of rawMethods(k)) {
+        if (md.argc > 6) continue;
+        const nm = md.name;
+        const pre = /^(rpc|cmd|server|client|net|local)?(spawn|create|summon|instantiate|give|grant|equip|pickup|drop|throw|request)/i;
+        const allowed = pre.test(nm) ?
+          (weaponish.test(nm) || /^(drop|throw|spawn|give|grant|equip|pickup|request)$/i.test(nm) ||
+           (/^(spawn|create|summon|instantiate|request)/i.test(nm) && md.argc > 0)) :
+          (/^(add|set|pick)/i.test(nm) && /(gun|weapon|firearm|item|grenade|nade|loadout|inventory|equipped)/i.test(nm));
+        if (!allowed) continue;
+        if (/ui|hud|button|icon|text|log|debug|effect|sound|audio|visual/i.test(clsName + ' ' + nm)) continue;
+        if (md.argc === 0 && !/grenade|nade|weapon|gun|item/i.test(nm)) continue;
+        const key = k.toString() + '|' + md.name + '|' + md.argc;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        let score = 0;
+        if (md.params.includes(0x0e)) score += 50;
+        if (md.params.some(isIntType)) score += 20;
+        if (/spawn|give|equip|pickup|add|grant/i.test(md.name)) score += 20;
+        if (/gun|weapon/i.test(md.name)) score += 25;
+        if (/grenade|nade/i.test(md.name)) score += 20;
+        if (/player/i.test(clsName)) score += 15;
+        if (/spawner|manager|game|inventory|loadout/i.test(clsName)) score += 10;
+        if (/catalog|database|ui|hud/i.test(clsName)) score -= 20;
+        D.spawnHooks.push({ k, cls: clsName, mm: md.mm, name: md.name, argc: md.argc, params: md.params, ret: md.ret, static: md.static, score });
+      }
+    };
+    const cands = [], cseen = new Set();
+    const addCand = (k, nm) => {
+      if (!k || !nm || cseen.has(k.toString()) || !clsRe.test(nm)) return;
+      if (/ui|hud|button|icon|text|log|debug|effect|sound|audio|visual/i.test(nm)) return;
+      cseen.add(k.toString());
+      let w = 0;
+      if (/spawn/i.test(nm)) w += 50;
+      if (/gun|weapon/i.test(nm)) w += 30;
+      if (/player/i.test(nm)) w += 25;
+      if (/item|inventory|loadout/i.test(nm)) w += 20;
+      if (/equip|pickup|give/i.test(nm)) w += 15;
+      if (/manager/i.test(nm)) w += 10;
+      if (/catalog|database|registry/i.test(nm)) w += 5;
+      if (/game|network|server|admin|shop/i.test(nm)) w += 3;
+      cands.push({ k, name: nm, w });
+    };
+    for (const n of D.names) addCand(n.k, n.name);
+    for (const ci of D.list) addCand(ci.k, ci.name);
+    for (const guess of ['Spawner', 'ItemSpawner', 'WeaponSpawner', 'GunSpawner', 'ItemManager', 'WeaponManager', 'GunManager', 'GameManager', 'NetworkManager', 'PlayerInventory', 'Inventory', 'Loadout', 'LoadoutManager', 'WeaponCatalog', 'GunCatalog', 'ItemDatabase', 'WeaponDatabase']) {
+      const k = cls('', guess); if (k) addCand(k, guess);
+    }
+    cands.sort((a, b) => b.w - a.w);
+    for (const c of cands.slice(0, 96)) consider(c.k, c.name);
+    D.spawnHooks.sort((a, b) => b.score - a.score);
+    if (D.spawnHooks.length > 48) D.spawnHooks.length = 48;
+  }
+  function ensureGuns(force) {
+    if (D.gunScanning || D.scanning) return;
+    if (force || Date.now() - (D.gunsAt || 0) > 4000) scanGuns(!force);
+  }
+  const SPAWN_INST = new Map();
+  function spawnInstanceFor(h) {
+    const key = h.k.toString(), now = Date.now();
+    const hit = SPAWN_INST.get(key);
+    if (hit && now - hit.at < 1500) return hit.o;
+    let o = null;
+    if (D.player && h.k.equals(D.player.k)) o = S.localPtr || localPlayer();
+    if (!o) { const a = findObjs(h.k, 8); o = a.length ? a[0] : null; }
+    SPAWN_INST.set(key, { o, at: now });
+    return o;
+  }
+  function enumValueFor(name) {
+    const key = String(name || '').toLowerCase();
+    const e = D.gunMap.get(key) || D.grenadeMap.get(key);
+    if (e && typeof e.value === 'number') return e.value;
+    const v = D.gunEnums.get(key);
+    return typeof v === 'number' ? v : null;
+  }
+  function buildSpawnArgs(h, entry, pos, vel) {
+    const n = F.mPar ? (F.mPar(h.mm) >>> 0) : h.argc;
+    const args = [];
+    const ev = enumValueFor(entry.name);
+    let usedEnum = false, usedStr = false, usedVec = false, prefab = entry.prefab || entry.template;
+    const name = entry.name;
+    for (let i = 0; i < n && i < 8; i++) {
+      const tc = paramType(h.mm, i);
+      const pcn = paramClass(h.mm, i);
+      if (tc === 0x0e) {
+        if (!usedStr) { args.push(jstr(name) || ptr(0)); usedStr = true; }
+        else args.push(ptr(0));
+      } else if (/^Vector3$/.test(pcn)) {
+        if (!usedVec && pos) args.push(G.vec(pos.x, pos.y, pos.z));
+        else if (vel) args.push(G.vec(vel.x, vel.y, vel.z));
+        else args.push(G.vec(0, 0, 0));
+        usedVec = true;
+      } else if (/^Quaternion$/.test(pcn)) {
+        args.push(G.quat(0, 0, 0, 1));
+      } else if (tc === 0x02) {
+        args.push(G.b8(false));
+      } else if (tc === 0x0c) {
+        args.push(G.f32(1));
+      } else if (tc === 0x0d) {
+        args.push(G.f64(1));
+      } else if (isIntType(tc)) {
+        const v = (!usedEnum && ev !== null) ? ev : (typeof entry.idx === 'number' ? entry.idx : 1);
+        if (!usedEnum && ev !== null) usedEnum = true;
+        args.push((tc === 0x0a || tc === 0x0b) ? G.i64(v) : G.i32(v));
+      } else if (tc === 0x11) {
+        const enumLike = /(type|kind|id|enum)$/i.test(pcn) || (entry.enumCls && pcn === entry.enumCls) || (ev !== null && !pcn);
+        if (enumLike) {
+          const v = (!usedEnum && ev !== null) ? ev : (typeof entry.idx === 'number' ? entry.idx : 1);
+          if (!usedEnum && ev !== null) usedEnum = true;
+          args.push(G.i32(v));
+        } else {
+          args.push(G.zero64());
+        }
+      } else if (prefab && /^(GameObject|Object)$/.test(pcn)) {
+        args.push(prefab);
+      } else if (pcn && D.player && pcn === D.player.name) {
+        args.push(S.localPtr || localPlayer() || ptr(0));
+      } else {
+        args.push(ptr(0));
+      }
+    }
+    return args;
+  }
+  function trySpawnByApi(entry, wantNade, pos, vel) {
+    const hooks = D.spawnHooks || [];
+    for (let pass = 0; pass < 3; pass++) {
+      if (!wantNade && pass === 2) break;
+      for (const h of hooks) {
+        const nadeHook = /grenade|nade/i.test(h.name);
+        const localHook = /give|equip|pickup|add|set/i.test(h.name) || (D.player && h.k.equals(D.player.k));
+        if (wantNade) {
+          if (pass === 0) { if (!nadeHook) continue; }
+          else if (pass === 1) { if (nadeHook || !localHook) continue; }
+          else {
+            if (nadeHook) continue;
+            if (!(h.params.includes(0x0e) || h.params.some(isIntType))) continue;
+          }
+        } else {
+          if (nadeHook) continue;
+          if (pass === 0) { if (!localHook) continue; }
+          else if (pass === 1) { if (localHook) continue; }
+          if (h.argc === 0) continue;
+          if (!/gun|weapon|item|spawn|give|add|grant|create|equip|pickup|set/i.test(h.name)) continue;
+        }
+        const inst = h.static ? null : spawnInstanceFor(h);
+        if (!h.static && !inst) continue;
+        const args = buildSpawnArgs(h, entry, pos, vel);
+        const r = G.callSafe(h.mm, inst, args);
+        if (LAST_THREW) continue;
+        if (h.ret === 0x02) { if (r && !r.isNull() && !G.bool(r)) continue; }
+        let obj = null;
+        if (r && !r.isNull() && h.ret !== 0x01 && h.ret !== 0x02 && h.ret !== 0x0e &&
+            !(h.ret >= 0x03 && h.ret <= 0x0d) && h.ret !== 0x18 && h.ret !== 0x19 && h.ret !== 0x55) {
+          obj = r;
+        }
+        return { ok: true, obj, hook: h };
+      }
+    }
+    return { ok: false, obj: null, hook: null };
+  }
+  function tfOf(o) {
+    if (!o || o.isNull()) return null;
+    let t = G.callSafe(m.tr, o, []);
+    if (t && !t.isNull() && !LAST_THREW) return t;
+    t = G.callSafe(m.goTr, o, []);
+    if (t && !t.isNull() && !LAST_THREW) return t;
+    return null;
+  }
+  function prefabOf(o) {
+    const t = tfOf(o); if (!t) return null;
+    const g = G.callSafe(m.go, t, []);
+    return g && !g.isNull() ? g : null;
+  }
+  function goNameMatch(nm, key) {
+    if (!nm) return false;
+    const low = nm.toLowerCase();
+    if (low === key) return true;
+    if (!low.startsWith(key)) return false;
+    const rest = low.slice(key.length);
+    if (/icon|ui|preview|model|skin|ammo|mag|slot|holder|pickup|spawner|text|label|button|hud|canvas/i.test(rest)) return false;
+    return low.length <= key.length + 16;
+  }
+  function namedGoSet(name) {
+    const key = String(name || '').toLowerCase();
+    const set = new Set();
+    if (!key) return set;
+    for (const go of findObjs(GO, 3000)) {
+      const nm = cleanName(objName(go));
+      if (goNameMatch(nm, key)) set.add(go.toString());
+    }
+    return set;
+  }
+  function isUnderT(t, handT) {
+    if (!t || !handT) return false;
+    try {
+      let p = t;
+      for (let i = 0; i < 8 && p && !p.isNull(); i++) {
+        if (p.equals(handT)) return true;
+        p = G.callSafe(m.parent, p, []);
+      }
+    } catch (e) {}
+    return false;
+  }
+  // If a void spawn API created a new gun by name, parent it to the right wrist.
+  function attachNamedToHand(name, handT, pos, before, handOnly) {
+    const key = String(name || '').toLowerCase();
+    if (!key) return null;
+    let best = null, bd = 1e9;
+    for (const go of findObjs(GO, 3000)) {
+      const nm = cleanName(objName(go));
+      if (!goNameMatch(nm, key)) continue;
+      const t = tfOf(go); if (!t) continue;
+      if (handT && isUnderT(t, handT)) return { t, go, already: true };
+      if (handOnly) continue;
+      if (before && before.has(go.toString())) continue;
+      const q = posOf(go);
+      const d = pos ? Math.hypot(q.x - pos.x, q.y - pos.y, q.z - pos.z) : 0;
+      if (d < bd) { bd = d; best = { t, go }; }
+    }
+    if (handOnly) return null;
+    if (!best || !handT) return best ? { t: best.t, go: best.go, moved: false, dist: bd } : null;
+    G.callSafe(m.setParent, best.t, [handT, G.b8(false)]);
+    G.callSafe(m.setLpos, best.t, [G.vec(0, 0, 0)]);
+    if (m.setLrot) G.callSafe(m.setLrot, best.t, [G.quat(0, 0, 0, 1)]);
+    return { t: best.t, go: best.go, moved: true, dist: bd };
+  }
+  function placeSpawned(obj, pos, vel, handT, hold) {
+    const t = tfOf(obj); if (!t) return false;
+    const go = G.callSafe(m.go, t, []);
+    const realGo = go && !go.isNull() ? go : null;
+    if (handT) {
+      G.callSafe(m.setParent, t, [handT, G.b8(false)]);
+      G.callSafe(m.setLpos, t, [G.vec(0, 0, 0)]);
+      if (m.setLrot) G.callSafe(m.setLrot, t, [G.quat(0, 0, 0, 1)]);
+    } else if (pos) {
+      G.callSafe(m.setPos, t, [G.vec(pos.x, pos.y, pos.z)]);
+    }
+    if (realGo) {
+      if (m.active) G.callSafe(m.active, realGo, [G.b8(true)]);
+      const rb = G.callSafe(m.comp, realGo, [G.type(RB)]);
+      if (rb && !rb.isNull()) {
+        if (hold && handT) { G.callSafe(m.kin, rb, [G.b8(true)]); G.callSafe(m.grav, rb, [G.b8(false)]); }
+        else {
+          G.callSafe(m.kin, rb, [G.b8(false)]);
+          G.callSafe(m.grav, rb, [G.b8(true)]);
+          if (vel) G.callSafe(m.vel, rb, [G.vec(vel.x, vel.y, vel.z)]);
+        }
+      }
+    }
+    return true;
+  }
+  function instantiateFrom(src, pos, handT, opts) {
+    opts = opts || {};
+    if (!src || src.isNull()) return null;
+    let r = null;
+    if (m.inst1) { r = G.callSafe(m.inst1, null, [src]); if (LAST_THREW) r = null; }
+    if ((!r || r.isNull()) && m.inst2) {
+      r = G.callSafe(m.inst2, null, [src, handT || ptr(0)]);
+      if (LAST_THREW) r = null;
+    }
+    if (!r || r.isNull()) return null;
+    const t = tfOf(r);
+    if (!t) return null;
+    const go = G.callSafe(m.go, t, []);
+    const realGo = go && !go.isNull() ? go : null;
+    placeSpawned(r, pos, opts.velocity || null, handT || null, !!opts.hold);
+    return { t, go: realGo, res: r };
+  }
+  function triggerGrenade(res, entry) {
+    if (!res || !res.go) return false;
+    const classes = [];
+    const addK = (k) => { if (k && !classes.some((x) => x.equals(k))) classes.push(k); };
+    if (entry && entry.k) addK(entry.k);
+    for (const e of D.grenades) addK(e.k);
+    let fired = false;
+    for (const k of classes) {
+      const comp = G.callSafe(m.comp, res.go, [G.type(k)]);
+      if (!comp || comp.isNull()) continue;
+      for (const md of rawMethods(k)) {
+        if (md.argc !== 0) continue;
+        if (!/^(explode|explosion|detonate|trigger|ignite|activate|arm|fuse|startfuse|pop|gooff|blowup|boom)/i.test(md.name)) continue;
+        G.callSafe(md.mm, comp, []);
+        fired = true;
+      }
+    }
+    return fired;
+  }
+  function spawnGrenadeAt(pos, opts) {
+    opts = opts || {};
+    ensureGuns();
+    const list = D.grenades.length ? D.grenades : [];
+    const guesses = ['Grenade', 'FragGrenade', 'Frag Grenade', 'HE Grenade', 'M67']; 
+    const ordered = list.slice().sort((a, b) => ((b.prefab || b.template) ? 1 : 0) - ((a.prefab || a.template) ? 1 : 0));
+    let entry = ordered[0] || { name: guesses[0], idx: 1, prefab: null, template: null, cls: '', k: null, src: 'guess' };
+    if (!entry.prefab && !entry.template) {
+      for (const nm of guesses) { if (!D.grenadeMap.has(nm.toLowerCase())) { entry = { name: nm, idx: 1, prefab: null, template: null, cls: '', k: null, src: 'guess' }; break; } }
+    }
+    let api = trySpawnByApi(entry, true, pos, opts.velocity || null);
+    if (!api.ok) {
+      for (const e of list) {
+        if (e === entry) continue;
+        api = trySpawnByApi(e, true, pos, opts.velocity || null);
+        if (api.ok) { entry = e; break; }
+      }
+    }
+    if (api.ok) {
+      let moved = false;
+      if (api.obj) {
+        moved = placeSpawned(api.obj, pos, opts.velocity || null, null, false);
+        if (opts.explode) {
+          const tf = tfOf(api.obj);
+          const go = tf ? G.callSafe(m.go, tf, []) : null;
+          triggerGrenade({ go: go && !go.isNull() ? go : null, res: api.obj }, entry);
+        }
+      }
+      return { ok: true, moved, obj: api.obj, src: 'api' };
+    }
+    const src = entry.prefab || entry.template;
+    if (src) {
+      const res = instantiateFrom(src, pos, null, { velocity: opts.velocity || null, hold: false });
+      if (res) {
+        if (opts.explode) triggerGrenade(res, entry);
+        return { ok: true, moved: true, obj: res.res, src: 'prefab' };
+      }
+    }
+    return { ok: false, moved: false, obj: null, src: 'none' };
+  }
+  function throwGrenade(drop) {
+    const ray = wristRay();
+    if (!ray) { bad('wrist'); return false; }
+    const target = wristAimPoint(8) || { x: ray.o.x + ray.f.x * 7, y: ray.o.y + ray.f.y * 7, z: ray.o.z + ray.f.z * 7 };
+    let origin, vel;
+    if (drop) {
+      origin = { x: ray.o.x + ray.f.x * 0.25, y: ray.o.y - 0.08, z: ray.o.z + ray.f.z * 0.25 };
+      vel = { x: ray.f.x * 0.6, y: -1.4, z: ray.f.z * 0.6 };
+    } else {
+      origin = { x: target.x, y: target.y + 0.35, z: target.z };
+      const d = unitVec({ x: target.x - origin.x, y: target.y - origin.y, z: target.z - origin.z }) || ray.f;
+      vel = { x: d.x * 2.5, y: d.y * 2.5, z: d.z * 2.5 };
+    }
+    const r = spawnGrenadeAt(origin, { velocity: vel, explode: !drop });
+    if (r.ok) {
+      send('[wd:nade] ' + (drop ? 'drop' : 'spawn') + ' src=' + r.src + ' moved=' + r.moved + ' wrist=' + !ray.fallback);
+      say(drop ? 'drop nade' : 'nade');
+      return true;
+    }
+    bad('grenade');
+    return false;
+  }
+  function nuke() {
+    const ray = wristRay();
+    const target = wristAimPoint(9);
+    if (!target || !ray) { bad('wrist aim'); return 0; }
+    ensureGuns();
+    let placed = 0, ok = 0;
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2;
+      const rad = 0.9 + (i % 2) * 0.35;
+      const p = { x: target.x + Math.cos(a) * rad, y: target.y + 0.45 + (i % 3) * 0.3, z: target.z + Math.sin(a) * rad };
+      const v = { x: -Math.cos(a) * 2.2, y: -1.2, z: -Math.sin(a) * 2.2 };
+      const r = spawnGrenadeAt(p, { velocity: v, explode: true });
+      if (r.ok) ok++;
+      if (r.moved) placed++;
+    }
+    send('[wd:nuke] target=' + [target.x, target.y, target.z].map((n) => n.toFixed(1)).join(',') +
+      ' player=' + (target.player ? 'yes' : 'no') + ' placed=' + placed + ' ok=' + ok + ' viaWrist=' + !ray.fallback);
+    if (placed > 0) { say('nuke ' + placed); return placed; }
+    if (ok > 0) { say('nade ' + ok + ' not placed'); return ok; }
+    bad('grenade');
+    return 0;
+  }
+  function findGunEntry(name) {
+    if (!name) return null;
+    const key = String(name).toLowerCase();
+    if (D.gunMap.has(key)) return D.gunMap.get(key);
+    return D.guns.find((g) => g.key.indexOf(key) >= 0 || key.indexOf(g.key) >= 0) || null;
+  }
+  function spawnInHand(entryOrName) {
+    ensureGuns();
+    if (!D.guns.length) { bad('gun names'); return false; }
+    const g = typeof entryOrName === 'string' ? findGunEntry(entryOrName) : entryOrName;
+    if (!g) { bad('gun name'); return false; }
+    const w = wristPose();
+    const f = w ? (unitVec(w.fwd) || { x: 0, y: 0, z: 1 }) : { x: 0, y: 0, z: 1 };
+    const pos = w ? { x: w.pos.x + f.x * 0.25, y: w.pos.y, z: w.pos.z + f.z * 0.25 } : null;
+    const handT = w && !w.fallback ? w.t : null;
+    const src = g.prefab || g.template;
+    const before = src ? null : namedGoSet(g.name);
+    const api = trySpawnByApi(g, false, pos, null);
+    let apiVoid = false;
+    if (api.ok) {
+      if (api.obj) {
+        if (placeSpawned(api.obj, pos, null, handT, !!handT)) {
+          send('[wd:hand] ' + g.name + ' via=api moved=true wrist=' + !!handT);
+          say(handT ? 'hand ' + g.name : 'gun ' + g.name);
+          return true;
+        }
+      } else {
+        apiVoid = true;
+        if (handT) {
+          const a = attachNamedToHand(g.name, handT, pos, before, !!src);
+          if (a && (a.moved || a.already)) {
+            send('[wd:hand] ' + g.name + ' via=api-hand ' + (a.already ? 'already' : 'moved') + ' wrist=true');
+            say('hand ' + g.name);
+            return true;
+          }
+        }
+      }
+    }
+    if (src) {
+      const res = instantiateFrom(src, pos, handT, { hold: !!handT });
+      if (res) {
+        send('[wd:hand] ' + g.name + ' via=prefab wrist=' + !!handT + (apiVoid ? ' api=void' : ''));
+        say(handT ? 'hand ' + g.name : 'gun ' + g.name);
+        return true;
+      }
+    }
+    if (apiVoid) {
+      send('[wd:hand] ' + g.name + ' via=api unverified wrist=false');
+      say('gun ' + g.name);
+      return true;
+    }
+    bad('gun ' + g.name);
+    return false;
+  }
+  function spawnRandomGuns() {
+    ensureGuns();
+    if (!D.guns.length) { bad('gun names'); return 0; }
+    const target = wristAimPoint(8);
+    if (!target) { bad('wrist aim'); return 0; }
+    const want = 2 + Math.floor(Math.random() * 9);
+    const used = [];
+    let made = 0;
+    for (let i = 0; i < want; i++) {
+      const g = D.guns[Math.floor(Math.random() * D.guns.length)];
+      used.push(g.name);
+      let ok = false;
+      const src = g.prefab || g.template;
+      if (src) {
+        const a = (i / want) * Math.PI * 2;
+        const rad = 0.7 + (i % 3) * 0.35;
+        const p = { x: target.x + Math.cos(a) * rad, y: target.y + 0.35 + (i % 2) * 0.3, z: target.z + Math.sin(a) * rad };
+        const res = instantiateFrom(src, p, null, { velocity: { x: 0, y: 0.4, z: 0 }, hold: false });
+        ok = !!res;
+      }
+      if (!ok) {
+        const r = trySpawnByApi(g, false, target, { x: 0, y: 1, z: 0 });
+        if (r.ok) {
+          ok = true;
+          if (r.obj) {
+            const a = (i / want) * Math.PI * 2;
+            const rad = 0.7 + (i % 3) * 0.35;
+            const p = { x: target.x + Math.cos(a) * rad, y: target.y + 0.35 + (i % 2) * 0.3, z: target.z + Math.sin(a) * rad };
+            placeSpawned(r.obj, p, { x: 0, y: 0.4, z: 0 }, null, false);
+          }
+        }
+      }
+      if (ok) made++;
+    }
+    send('[wd:spawn] random guns ' + made + '/' + want + ': ' + used.join(', '));
+    if (made > 0) { say('guns ' + made); return made; }
+    bad('gun spawn');
+    return 0;
+  }
+  function dumpGunNames() {
+    ensureGuns();
+    for (const g of D.guns) {
+      send('[wd:gun] ' + g.name + ' src=' + (g.src || 'none') + ' prefab=' + (g.prefab ? 'yes' : 'no') +
+        ' template=' + (g.template ? 'yes' : 'no') + (g.value !== undefined ? ' value=' + g.value : ''));
+    }
+    for (const g of D.grenades) {
+      send('[wd:nade-name] ' + g.name + ' src=' + (g.src || 'none') + ' prefab=' + (g.prefab ? 'yes' : 'no') +
+        ' template=' + (g.template ? 'yes' : 'no'));
+    }
+    for (const h of D.spawnHooks.slice(0, 20)) {
+      send('[wd:spawn-hook] ' + h.cls + '.' + h.name + ' argc=' + h.argc + ' params=' + h.params.join(',') + ' score=' + h.score);
+    }
+    send('[wd:guns] total guns=' + D.guns.length + ' grenades=' + D.grenades.length + ' spawnHooks=' + D.spawnHooks.length);
+    say('guns ' + D.guns.length);
+  }
+
+  // ------------------------------------------------------------------- unban
+  const UB = { on: false, clsHook: null, hooks: [], seenCls: new Set(), seenCode: new Set(), names: [] };
+  const BAN_CLS_RE = /ban|moderat|suspend|blocklist|blocked|penal|blacklist/i;
+  const BAN_METH_RE = /ban|suspend|block|penal|blacklist/i;
+  function hookBanClass(k) {
+    if (!k || k.isNull()) return;
+    const id = k.toString();
+    if (UB.seenCls.has(id)) return;
+    const nm = kNameOf(k);
+    if (!nm || !BAN_CLS_RE.test(nm)) return;
+    UB.seenCls.add(id);
+    for (const md of rawMethods(k)) {
+      if (UB.hooks.length >= 96) break;
+      if (!BAN_METH_RE.test(md.name) || md.ret !== 0x02) continue;
+      if (/unban|unblock|unblacklist|removeban|clearban/i.test(md.name)) continue;
+      let code = null; try { code = md.mm.readPointer(); } catch (e) { code = null; }
+      if (!code || code.isNull()) continue;
+      const key = code.toString();
+      if (UB.seenCode.has(key)) continue;
+      const range = Process.findRangeByAddress(code);
+      if (!range || !range.protection.includes('x')) continue;
+      UB.seenCode.add(key);
+      try {
+        const l = Interceptor.attach(code, { onLeave(v) { try { v.replace(ptr(0)); } catch (e) {} } });
+        UB.hooks.push(l);
+        UB.names.push(nm + '.' + md.name);
+        send('[wd:unban] ' + nm + '.' + md.name + ' -> false');
+      } catch (e) {}
+    }
+  }
+  function unbanScanLoaded() {
+    if (!F.imgCount || !F.imgClass) return;
+    for (const im of IMGS) {
+      let n = 0; try { n = F.imgCount(im) >>> 0; } catch (e) { n = 0; }
+      if (n > 60000) n = 60000;
+      for (let i = 0; i < n; i++) {
+        let k = null; try { k = F.imgClass(im, i); } catch (e) { break; }
+        if (!k || k.isNull()) continue;
+        let nm = ''; try { nm = kNameOf(k); } catch (e) { nm = ''; }
+        if (BAN_CLS_RE.test(nm)) hookBanClass(k);
+      }
+    }
+  }
+  function unbanSet(on) {
+    if (!on) {
+      if (UB.clsHook) { try { UB.clsHook.detach(); } catch (e) {} UB.clsHook = null; }
+      for (const l of UB.hooks) { try { l.detach(); } catch (e) {} }
+      UB.hooks = []; UB.seenCls = new Set(); UB.seenCode = new Set(); UB.names = []; UB.on = false;
+      return true;
+    }
+    if (UB.on) return true;
+    const fromName = gexp('il2cpp_class_from_name');
+    if (!fromName || !F.meths || !F.mName) { bad('unban hook'); return false; }
+    try {
+      UB.clsHook = Interceptor.attach(fromName, {
+        onLeave(ret) { try { if (ret && !ret.isNull()) hookBanClass(ret); } catch (e) {} }
+      });
+      UB.on = true;
+      send('[wd:unban] armed; local ban checks return false');
+      setTimeout(() => { try { if (UB.on) unbanScanLoaded(); } catch (e) {} }, 0);
+      return true;
+    } catch (e) {
+      bad('unban hook');
+      return false;
+    }
+  }
+
   // --------------------------------------------------------------------- mods
   function speed() {
     const b = body(); if (!b || !b.rb) return;
@@ -1128,27 +2114,29 @@
     names: [], others: [], list: [], player: null,
     localFields: [], localMethods: [], nameFields: [], nameMethods: [],
     weaponHooks: { recoil: [], spread: [], ammo: [] },
-    killHooks: [], kickHooks: [], unlockHooks: [],
+    killHooks: [], kickHooks: [], unlockHooks: [], spawnHooks: [],
+    guns: [], gunMap: new Map(), grenades: [], grenadeMap: new Map(), gunEnums: new Map(),
+    gunsAt: 0, gunScanning: false,
     roles: { weapons: 0, health: 0, cosmetics: 0, spawners: 0, network: 0 },
     lines: [], roleLines: []
   };
   const FLAGBUF = Memory.alloc(4);
   function tcName(tc) { return TCNAME[tc] || ''; }
   function typeLabel(tc, cn) {
-    if (tc === 0x1d) return (cn || 'array') + '[]';
+    if (tc === 0x1d) return /\[\]$/.test(cn || '') ? cn : (cn || 'array') + '[]';
     if (tc === 0x11 || tc === 0x12) return cn || tcName(tc) || ('t' + tc.toString(16));
     return tcName(tc) || cn || ('t' + tc.toString(16));
   }
   function fieldType(f) {
-    let tc = 0, cn = '';
+    let tc = 0, cn = '', k = null;
     try {
       const t = F.fType ? F.fType(f) : null;
       if (t && !t.isNull()) {
         if (F.tType) tc = F.tType(t);
-        if (F.tClass) { const k = F.tClass(t); if (k && !k.isNull()) cn = kNameOf(k); }
+        if (F.tClass) { k = F.tClass(t); if (k && !k.isNull()) cn = kNameOf(k); else k = null; }
       }
     } catch (e) {}
-    return { tc: tc, label: typeLabel(tc, cn) };
+    return { tc: tc, label: typeLabel(tc, cn), k: k };
   }
   function methodStatic(mm) {
     if (!F.mFlags) return false;
@@ -1160,7 +2148,8 @@
     else if (/^(VRPlayer|NetworkPlayer|WardraftPlayer|PlayerCharacter|PlayerNetwork|PlayerController|LocalPlayer)/i.test(name)) s += 120;
     else if (/player/i.test(name)) s += 55;
     if (/health|vital|damage|hittable/i.test(name)) s += 75;
-    if (/weapon|firearm|rifle|pistol|shotgun|sniper|smg|launcher|blaster|(^|[^a-z])gun([^a-z]|$)|shoot|recoil|ammo|magazine|bullet/i.test(name)) s += 70;
+    if (/weapon|firearm|rifle|pistol|shotgun|sniper|smg|launcher|blaster|grenade|explosive|throwable|(^|[^a-z])gun([^a-z]|$)|shoot|recoil|ammo|magazine|bullet/i.test(name)) s += 70;
+    if (/(weapon|gun|item)/i.test(name) && /(catalog|database|registry|definition|prefab|config|info|data|list)/i.test(name)) s += 40;
     if (/cosmetic|unlock|inventory|wardrobe|skin|shop|purchase|owned|loadout/i.test(name)) s += 65;
     if (/spawn/i.test(name)) s += 45;
     if (/network|room|match|lobby|session/i.test(name)) s += 35;
@@ -1278,7 +2267,7 @@
 
     for (const ci of list) {
       const nm = ci.name;
-      const weaponish = /weapon|firearm|rifle|pistol|shotgun|sniper|smg|launcher|blaster|(^|[^a-z])gun([^a-z]|$)|shoot|recoil|ammo|magazine|bullet|projectile|hitscan/i.test(nm) &&
+      const weaponish = /weapon|firearm|rifle|pistol|shotgun|sniper|smg|launcher|blaster|grenade|explosive|throwable|(^|[^a-z])gun([^a-z]|$)|shoot|recoil|ammo|magazine|bullet|projectile|hitscan/i.test(nm) &&
                        !/ui|hud|icon|view|text|label|audio|sound|anim/i.test(nm);
       const cardish = /cosmetic|unlock|inventory|wardrobe|skin|shop|purchase|owned|collection|loadout/i.test(nm);
       if (weaponish) D.roles.weapons++;
@@ -1431,7 +2420,8 @@
       D.imageCount = 0; D.classCount = 0; D.capped = false; D.note = '';
       D.names = []; D.others = []; D.list = []; D.player = null; D.lines = []; D.roleLines = [];
       D.weaponHooks = { recoil: [], spread: [], ammo: [] };
-      D.killHooks = []; D.kickHooks = []; D.unlockHooks = [];
+      D.killHooks = []; D.kickHooks = []; D.unlockHooks = []; D.spawnHooks = [];
+      D.guns = []; D.gunMap = new Map(); D.grenades = []; D.grenadeMap = new Map(); D.gunEnums = new Map();
       D.localFields = []; D.localMethods = []; D.nameFields = []; D.nameMethods = [];
       D.roles = { weapons: 0, health: 0, cosmetics: 0, spawners: 0, network: 0 };
       if (!F.imgCount || !F.imgClass || !F.imgName) {
@@ -1479,10 +2469,12 @@
       classify();
       buildDump();
       pruneToggles();
+      scanGuns(true);
       const summary = '[wd:scan] images=' + D.imageCount + ' classes=' + D.classCount + ' matches=' + D.names.length +
         ' dumped=' + D.list.length + ' player=' + (D.player ? D.player.name : 'none') +
         ' recoil=' + D.weaponHooks.recoil.length + ' spread=' + D.weaponHooks.spread.length + ' ammo=' + D.weaponHooks.ammo.length +
-        ' unlock=' + D.unlockHooks.length + ' kill=' + D.killHooks.length + ' kick=' + D.kickHooks.length + (D.capped ? ' CAP' : '');
+        ' unlock=' + D.unlockHooks.length + ' kill=' + D.killHooks.length + ' kick=' + D.kickHooks.length +
+        ' guns=' + D.guns.length + ' grenades=' + D.grenades.length + ' spawnHooks=' + D.spawnHooks.length + (D.capped ? ' CAP' : '');
       send(summary);
       for (const l of D.roleLines) { try { send(l); } catch (e) {} }
       for (const l of D.lines) {
@@ -1615,8 +2607,9 @@
   // -------------------------------------------------------------------- pages
   const CATS = [
     ['mods', 'MODS', 'movement + rig'], ['players', 'PLAYERS', 'target + aim'],
-    ['weapons', 'WEAPONS', 'auto weapon hooks'], ['cosmetics', 'COSMETICS', 'auto unlock'],
-    ['chaos', 'CHAOS', 'lobby wide'], ['hooks', 'HOOKS', 'auto hook dump']
+    ['weapons', 'WEAPONS', 'auto weapon hooks'], ['spawn', 'SPAWNER', 'guns + grenades'],
+    ['chaos', 'CHAOS', 'lobby wide'], ['cosmetics', 'COSMETICS', 'auto unlock'],
+    ['hooks', 'HOOKS', 'auto hook dump'], ['acct', 'ACCOUNT', 'unban + tools']
   ];
   function clip(s, n) { s = String(s); return s.length > n ? s.slice(0, n - 1) + '.' : s; }
 
@@ -1625,9 +2618,9 @@
     const cw = (PW - 0.03) / 2;
     CATS.forEach(([id, lb, sb], i) => {
       const x = -PW / 2 + 0.014 + (i % 2) * (cw + 0.006) + cw / 2;
-      const y = 0.052 - Math.floor(i / 2) * 0.052;
-      const b = btn(lb, x, y, cw, 0.044, () => go(id));
-      if (b) addText(sb, 26, T().dim, x - cw / 2 + 0.007, y - 0.013, 0.004, 3, 0);
+      const y = 0.064 - Math.floor(i / 2) * 0.043;
+      const b = btn(lb, x, y, cw, 0.036, () => go(id), { fs: 40 });
+      if (b) addText(sb, 20, T().dim, x - cw / 2 + 0.007, y - 0.011, 0.004, 3, 0);
     });
     const g = btn('SETTINGS', 0, -0.112, PW - 0.028, 0.026, () => go('set'));
     if (g) { g.base = T().line; tint(g, T().line, 1); }
@@ -1815,7 +2808,51 @@
       } },
       { label: 'UNLOCK HOOKS: ' + D.unlockHooks.length, act: () => say('unlock ' + D.unlockHooks.length) },
       { label: 'KILL ' + D.killHooks.length + '  KICK ' + D.kickHooks.length, act: () => say('kill ' + D.killHooks.length + ' kick ' + D.kickHooks.length) },
+      { label: 'GUNS ' + D.guns.length + '  NADES ' + D.grenades.length, act: () => say('guns ' + D.guns.length + ' nades ' + D.grenades.length) },
       { label: 'SCANNED: ' + clip(state, 20), act: () => say(D.note || state) }
+    ]);
+    arrows();
+  }
+
+  function pSpawn() {
+    header('SPAWNER', true);
+    ensureGuns();
+    viewport(-0.005, VIEW_H);
+    const rows = [
+      { label: 'NUKE x10 [WRIST]', danger: true, act: () => { nuke(); } },
+      { label: 'DROP GRENADE [WRIST]', act: () => { throwGrenade(true); } },
+      { label: 'SPAWN GRENADE [WRIST]', act: () => { throwGrenade(false); } },
+      { label: 'RANDOM GUNS [WRIST]', act: () => { spawnRandomGuns(); } },
+      { label: 'SCAN GUN NAMES [' + D.guns.length + '/' + D.grenades.length + ']', act: () => { scanGuns(false); refresh(); } },
+      { label: 'DUMP GUN NAMES', act: () => dumpGunNames() }
+    ];
+    for (const g of D.guns) {
+      rows.push({ label: 'GUN: ' + clip(g.name, 20), act: () => { spawnInHand(g); } });
+    }
+    if (!D.guns.length) {
+      rows.push({ label: 'no gun names yet - scan in match', act: () => { scanGuns(false); refresh(); } });
+    }
+    drawRows(rows);
+    arrows();
+  }
+
+  function pAcct() {
+    header('ACCOUNT', true);
+    viewport(-0.005, VIEW_H);
+    drawRows([
+      { t: 'tog', label: 'UNBAN HOOKS', id: 'unban', act: (on) => {
+        if (!unbanSet(on)) S.toggles.unban = false;
+      } },
+      { label: 'BAN HOOKS: ' + UB.hooks.length, act: () => say('ban hooks ' + UB.hooks.length) },
+      { label: 'DUMP BAN HOOKS', act: () => {
+        if (!UB.names.length) { bad('ban hooks'); return; }
+        for (const n of UB.names) send('[wd:unban] ' + n + ' -> false');
+        send('[wd:unban] total=' + UB.names.length);
+        say('ban hooks ' + UB.names.length);
+      } },
+      { label: 'RESCAN HOOKS', act: () => { scanHooks(false); refresh(); } },
+      { label: 'PANIC', act: () => panic(), danger: true },
+      { label: 'UNLOAD', act: () => globalThis.__WARDRAFT.dispose(), danger: true }
     ]);
     arrows();
   }
@@ -1837,7 +2874,8 @@
   }
 
   const PAGES = { home: pHome, mods: pMods, players: pPlayers, weapons: pWeapons,
-                  cosmetics: pCosmetics, chaos: pChaos, hooks: pHooks, set: pSet };
+                  spawn: pSpawn, acct: pAcct, cosmetics: pCosmetics, chaos: pChaos,
+                  hooks: pHooks, set: pSet };
   function go(p) { S.page = p; S.scroll = 0; refresh(); }
 
   // ------------------------------------------------------------------- render
@@ -1920,6 +2958,7 @@
   function panic() {
     const ghostOn = !!S.toggles.ghost || S.rigNodes.length > 0;
     S.toggles = {};
+    try { if (UB.on) unbanSet(false); } catch (e) {}
     try { if (ghostOn) hideRig(false); } catch (e) {}
     S.rigNodes = []; S.ghostOwner = ''; S.ghostAt = 0;
     try { const b = body(); if (b && b.rb) G.callSafe(m.kin, b.rb, [G.b8(false)]); } catch (e) {}
@@ -2032,10 +3071,17 @@
     if (D.lines.length && (!quiet || D.player)) autoDumped = true;
     autoTries++;
     // Retry a few times if the game domain or player class was not ready yet.
-    if (!S.dead && autoTries < 3 && (!D.player || !D.list.length)) setTimeout(autoScan, 6000);
+    if (!S.dead && autoTries < 3 && (!D.player || !D.list.length || !D.guns.length)) setTimeout(autoScan, 6000);
   }
 
-  globalThis.__WARDRAFT = { dispose, panic, state: S, scan: scanHooks, dump: dumpHooks, hooks: D, pick: pick };
+  globalThis.__WARDRAFT = {
+    dispose, panic, state: S, scan: scanHooks, dump: dumpHooks, hooks: D, pick: pick,
+    scanGuns: () => scanGuns(false),
+    get guns() { return D.guns; }, get grenades() { return D.grenades; },
+    spawnGun: spawnInHand, randomGuns: spawnRandomGuns, nuke: nuke,
+    dropGrenade: () => throwGrenade(true), spawnGrenade: () => throwGrenade(false),
+    unban: unbanSet, wristAim: wristAimPoint
+  };
   bindKeys();
   S.panel = empty('wd_root');
   if (!S.panel) throw new Error('panel');
