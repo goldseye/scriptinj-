@@ -91,6 +91,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
         val dexIn = ArrayList<Pair<String, File>>()
         val dump = File(work, "in")
         dump.mkdirs()
+        var metaPlatform = false
         ZipFile(src).use { z ->
             val entries = z.entries()
             while (entries.hasMoreElements()) {
@@ -102,8 +103,14 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
                     val f = File(dump, n)
                     z.getInputStream(e).use { i -> f.outputStream().use { w -> i.copyTo(w) } }
                     dexIn += n to f
+                } else if (n.endsWith("/libovrplatformloader.so")) {
+                    metaPlatform = true
                 }
             }
+        }
+        if (metaPlatform) {
+            Log.d("$pkg uses the Meta platform SDK; a re-signed copy can fail Meta sign-in")
+            emit(Progress(Stage.PREPARE, 0.06f, "Meta app: sign-in may reject a re-signed copy"))
         }
         if (!manifest.exists()) throw IllegalStateException("the apk has no manifest")
 
@@ -120,19 +127,23 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
         val dexOut = HashMap<String, File>()
         val allSupers = Dex.superMap(dexIn.map { it.second })
         var hits = 0
+        var talsecOff = 0
         dexIn.forEachIndexed { idx, pair ->
             val name = pair.first
             val f = pair.second
             val outF = File(work, "dex-$idx.bin")
-            val h = Dex.injectLoad(f, outF, GADGET, allSupers)
-            if (h > 0) {
-                dexOut[name] = outF
-                hits += h
-            }
+            val st = Dex.injectLoad(f, outF, GADGET, allSupers)
+            if (st.loaderHits > 0 || st.talsecOff > 0) dexOut[name] = outF
+            hits += st.loaderHits
+            talsecOff += st.talsecOff
             val step = 0.14f + 0.10f * (idx + 1).toFloat() / dexIn.size.coerceAtLeast(1).toFloat()
-            emit(Progress(Stage.DEX, step, "$name: $h"))
+            emit(Progress(Stage.DEX, step, "$name: ${st.loaderHits}"))
         }
         if (hits == 0) throw IllegalStateException("no activity or application class was found to load the gadget")
+        if (talsecOff > 0) {
+            Log.d("turned off $talsecOff Talsec start method(s)")
+            emit(Progress(Stage.DEX, 0.25f, "turned off the app's Talsec tamper check"))
+        }
 
         emit(Progress(Stage.LIB, 0.28f, "embedding the gadget"))
         val libDir = File(work, "lib")
@@ -254,9 +265,11 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
             }
 
         val fail = downloadFail
+        val metaNote =
+            if (metaPlatform) " (Meta sign-in may reject a re-signed copy; keep the store copy for online play)" else ""
         if (!o.install) {
-            val doneNote = if (fail == null) "done, saved to Downloads"
-            else "built, but the Downloads copy failed: $fail"
+            val doneNote = if (fail == null) "done, saved to Downloads$metaNote"
+            else "built, but the Downloads copy failed: $fail$metaNote"
             emit(Progress(Stage.DONE, 1f, doneNote))
         } else {
             emit(Progress(Stage.SAVE, 0.90f, "deleting the old copy first"))
@@ -266,9 +279,9 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
             Log.d(res)
             val saved = if (fail == null) "" else " (the Downloads copy failed: $fail)"
             val doneNote = if (res == Installer.OK) {
-                "done, the patched copy is installed$saved"
+                "done, the patched copy is installed$saved$metaNote"
             } else {
-                "built, but the install failed: $res$saved"
+                "built, but the install failed: $res$saved$metaNote"
             }
             emit(Progress(Stage.DONE, 1f, doneNote))
         }

@@ -44,6 +44,8 @@ private const val HELPER_PREFIX = "__geLoad"
 
 // ------------------------------------------------------------------ dex
 object Dex {
+    data class Stats(val loaderHits: Int, val talsecOff: Int)
+
     private fun load(f: File): DexFile = DexFileFactory.loadDexFile(f, Opcodes.forApi(34))
 
     private fun refsLib(impl: MethodImplementation, lib: String): Boolean {
@@ -122,9 +124,43 @@ object Dex {
             f and AccessFlags.CONSTRUCTOR.value != 0
     }
 
+    // Talsec (freeRASP) fingerprints the signing certificate and Frida hooks.
+    // A re-signed copy always fails that check, so its start method is turned
+    // into a no-op before the app can arm it.
+    private fun isTalsec(type: String): Boolean = type.endsWith("/Talsec;", ignoreCase = true)
+
+    private fun isStartVoid(m: Method): Boolean =
+        (m.name == "start" || m.name == "start\$default") && m.returnType == "V"
+
+    private fun noopVoid(m: Method): ImmutableMethod {
+        val impl = m.implementation!!
+        val body = listOf<Instruction>(ImmutableInstruction10x(Opcode.RETURN_VOID))
+        val built = ImmutableMethodImplementation(
+            impl.registerCount, body, emptyList<ImmutableTryBlock>(), emptyList()
+        )
+        return ImmutableMethod(
+            m.definingClass, m.name, m.parameters, m.returnType, m.accessFlags,
+            m.annotations, m.hiddenApiRestrictions, built
+        )
+    }
+
+    private fun rebuild(c: ClassDef, methods: Collection<Method>): ClassDef {
+        val direct = java.util.TreeSet<Method>()
+        val virtual = java.util.TreeSet<Method>()
+        for (m in methods) {
+            if (isDirect(m)) direct.add(m) else virtual.add(m)
+        }
+        return object : ClassDef by c {
+            override fun getMethods(): MutableSet<out Method> = (direct + virtual).toMutableSet()
+            override fun getDirectMethods(): MutableSet<out Method> = direct
+            override fun getVirtualMethods(): MutableSet<out Method> = virtual
+        }
+    }
+
     @JvmOverloads
-    fun injectLoad(inFile: File, outFile: File, lib: String, extraSupers: Map<String, String> = emptyMap()): Int {
+    fun injectLoad(inFile: File, outFile: File, lib: String, extraSupers: Map<String, String> = emptyMap()): Stats {
         var hits = 0
+        var talsecOff = 0
         val dex: DexFile = load(inFile)
         val supers = HashMap<String, String>(extraSupers)
         for (c in dex.classes) {
@@ -135,8 +171,28 @@ object Dex {
         for (c in dex.classes) {
             val act: Boolean = c.type.endsWith("Activity;") || descends(c.type, supers, ACTIVITY_BASES)
             val app: Boolean = c.type.endsWith("Application;") || descends(c.type, supers, APPLICATION_BASES)
-            if (!act && !app) {
+            val talsec = isTalsec(c.type)
+            if (!act && !app && !talsec) {
                 pool.internClass(c)
+                continue
+            }
+            if (!act && !app) {
+                var off = 0
+                val methods = ArrayList<Method>()
+                for (m in c.methods) {
+                    if (isStartVoid(m) && m.implementation != null) {
+                        methods.add(noopVoid(m))
+                        off++
+                    } else {
+                        methods.add(m)
+                    }
+                }
+                if (off == 0) {
+                    pool.internClass(c)
+                    continue
+                }
+                talsecOff += off
+                pool.internClass(rebuild(c, methods))
                 continue
             }
 
@@ -184,6 +240,11 @@ object Dex {
                 }
                 if (m.name == helperName) {
                     methods.add(m)
+                    continue
+                }
+                if (talsec && isStartVoid(m)) {
+                    methods.add(noopVoid(m))
+                    talsecOff++
                     continue
                 }
                 if (callsHelper(m, c.type, helperName)) {
@@ -246,20 +307,10 @@ object Dex {
                 // this DEX file instead of treating it as unpatched.
                 hits += existing
             }
-            val direct = java.util.TreeSet<Method>()
-            val virtual = java.util.TreeSet<Method>()
-            for (m in methods) {
-                if (isDirect(m)) direct.add(m) else virtual.add(m)
-            }
-            val rebuilt: ClassDef = object : ClassDef by c {
-                override fun getMethods(): MutableSet<out Method> = (direct + virtual).toMutableSet()
-                override fun getDirectMethods(): MutableSet<out Method> = direct
-                override fun getVirtualMethods(): MutableSet<out Method> = virtual
-            }
-            pool.internClass(rebuilt)
+            pool.internClass(rebuild(c, methods))
         }
-        if (hits == 0) return 0
+        if (hits == 0 && talsecOff == 0) return Stats(0, 0)
         pool.writeTo(FileDataStore(outFile))
-        return hits
+        return Stats(hits, talsecOff)
     }
 }

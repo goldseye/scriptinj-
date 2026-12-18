@@ -9,10 +9,14 @@ import java.util.zip.ZipFile
 
 private const val BLOCK_V2 = 0x7109871a
 private const val BLOCK_V3: Int = -262969152
+private const val BLOCK_V3_1 = 0x1b93ad61
 
 // ------------------------------------------------------------------ original cert
+// Reads the public signing certificate from the APK. The matching private
+// key is never stored in an APK, so it cannot be read or exported here.
 fun originalCert(apk: File): ByteArray? =
-    signingBlockCert(apk, BLOCK_V2) ?: signingBlockCert(apk, BLOCK_V3) ?: v1Cert(apk)
+    signingBlockCert(apk, BLOCK_V2) ?: signingBlockCert(apk, BLOCK_V3) ?:
+        signingBlockCert(apk, BLOCK_V3_1) ?: v1Cert(apk)
 
 private fun v1Cert(apk: File): ByteArray? = runCatching {
     ZipFile(apk).use { z ->
