@@ -32,7 +32,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -52,6 +54,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
     val ctx = LocalContext.current
     val pal = LocalPal.current
     val scope = rememberCoroutineScope()
+    val clip = LocalClipboardManager.current
     val info by RootTool.state.collectAsState()
     val root by Root.status.collectAsState()
     val temp by TempRoot.state.collectAsState()
@@ -97,6 +100,23 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
     fun sayRoot(text: String, bad: Boolean) {
         note = text
         noteBad = bad
+    }
+
+    fun copyStatus() {
+        val c = info.check
+        val text = buildString {
+            append(info.phase.ifBlank { info.st.name.lowercase() })
+            if (info.detail.isNotBlank()) append(": ").append(info.detail)
+            if (info.tail.isNotEmpty()) append("\n").append(info.tail.joinToString("\n"))
+            if (c != null && c.linked) {
+                append("\n").append("device=").append(c.device).append(" build=").append(c.build)
+                append(" kernel=").append(c.kernel).append(" boot=").append(c.bootId)
+                append(" rooted=").append(c.rooted).append(" ok=").append(c.ok).append(" why=").append(c.why)
+            }
+            append("\nversion=").append(Build.VERSION.RELEASE).append(" sdk=").append(Build.VERSION.SDK_INT)
+        }
+        clip.setText(AnnotatedString(text))
+        sayRoot("status copied", false)
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -232,7 +252,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                     )
                     if (info.tail.isNotEmpty()) {
                         Spacer(Modifier.height(6.dp))
-                        Text(info.tail.joinToString("\n"), color = pal.ink, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                        Text(info.tail.joinToString("\n"), color = pal.ink, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
@@ -251,7 +271,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                             Note(info.detail.ifBlank { info.phase }, bad = info.st == RootTool.St.FAILED)
                             if (info.tail.isNotEmpty()) {
                                 Spacer(Modifier.height(4.dp))
-                                Text(info.tail.joinToString("\n"), color = pal.muted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+                                Text(info.tail.joinToString("\n"), color = pal.muted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                             }
                             Spacer(Modifier.height(8.dp))
                         }
@@ -320,6 +340,9 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                                 }
                             }
                         }
+                        if (info.st != RootTool.St.IDLE && info.detail.isNotBlank()) {
+                            Pill("copy status", false) { copyStatus() }
+                        }
                     }
                 }
             }
@@ -357,7 +380,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                 }
                 if (upd.detail.isNotBlank()) {
                     Spacer(Modifier.height(4.dp))
-                    Text(upd.detail, color = pal.muted, fontSize = 9.sp)
+                    Text(upd.detail, color = pal.muted, fontSize = 10.sp)
                 }
                 Spacer(Modifier.height(8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

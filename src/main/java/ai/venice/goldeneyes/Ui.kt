@@ -66,6 +66,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -248,6 +249,8 @@ fun App(ctx: Context) {
     var teardown by remember { mutableStateOf<Job?>(null) }
     var note by remember { mutableStateOf("") }
     var armNote by remember { mutableStateOf("") }
+    var armBad by remember { mutableStateOf(false) }
+    var linkArmed by remember { mutableStateOf(false) }
     var linkBusy by remember { mutableStateOf("") }
     var tempBusy by remember { mutableStateOf(false) }
     var prog by remember { mutableStateOf<Progress?>(null) }
@@ -358,9 +361,17 @@ fun App(ctx: Context) {
     LaunchedEffect(toastSeq) {
         if (toastSeq == 0) return@LaunchedEffect
         toastOn = true
-        delay(1700)
+        // Long messages need more time to read, short ones stay snappy.
+        delay((1300L + toastText.length * 28L).coerceIn(1700L, 4800L))
         toastOn = false
     }
+    LaunchedEffect(linkArmed) {
+        if (linkArmed) {
+            delay(3000)
+            linkArmed = false
+        }
+    }
+    LaunchedEffect(link.connected) { linkArmed = false }
     DisposableEffect(Unit) {
         onDispose {
             Sounds.release()
@@ -370,7 +381,7 @@ fun App(ctx: Context) {
 
     val sheetOpen = settings || help
 
-    fun leaveLive() {
+    fun leaveLive(clearLog: Boolean = true) {
         val job = scope.launch {
             // Finish the cleanup even if the screen goes away while it runs.
             withContext(NonCancellable) {
@@ -383,7 +394,7 @@ fun App(ctx: Context) {
                     runCatching { Runtime.detach() }
                     runCatching { Wireless.close() }
                     runCatching { LiveService.stop(ctx) }
-                    Log.clear()
+                    if (clearLog) Log.clear()
                 } finally {
                     if (teardown === coroutineContext[Job]) teardown = null
                 }
@@ -434,18 +445,29 @@ fun App(ctx: Context) {
                         connected = link.connected,
                         root = root,
                         note = link.note,
+                        linkArmed = linkArmed,
                         onHelp = { help = true },
                         onSettings = {
                             armNote = ""
+                            armBad = false
                             settings = true
                             work.launch { runCatching { TempRoot.refresh(ctx) } }
                         },
                         onLink = {
                             if (link.connected) {
-                                if (scr == Pg.LIVE) scr = Pg.HOME
-                                leaveLive()
+                                if (!linkArmed) {
+                                    linkArmed = true
+                                    say("tap the link icon again to disconnect wireless debugging")
+                                } else {
+                                    linkArmed = false
+                                    val wasLive = scr == Pg.LIVE
+                                    if (wasLive) scr = Pg.HOME
+                                    leaveLive(clearLog = wasLive)
+                                    say("wireless debugging disconnected")
+                                }
                             } else {
                                 armNote = ""
+                                armBad = false
                                 settings = true
                             }
                         }
@@ -747,7 +769,7 @@ fun App(ctx: Context) {
 
                                     Pg.ROOT -> RootPage(
                                         onBack = { scr = Pg.HOME },
-                                        onOpenSettings = { armNote = ""; settings = true }
+                                        onOpenSettings = { armNote = ""; armBad = false; settings = true }
                                     )
                                 }
                             }
@@ -774,6 +796,7 @@ fun App(ctx: Context) {
                             tempBusy = tempBusy,
                             phase = link.phase,
                             note = armNote,
+                            noteBad = armBad,
                             busy = linkBusy,
                             onDark = { dark = it; Prefs.setDark(ctx, it) },
                             onSound = { sound = it; Prefs.setSound(ctx, it) },
@@ -796,17 +819,18 @@ fun App(ctx: Context) {
                                     }
                                 }
                             },
-                            onNote = { armNote = it },
+                            onNote = { armNote = it; armBad = true },
                             onPair = { code, pPort, dPort ->
                                 if (linkBusy.isEmpty()) {
                                     linkBusy = "pair"
                                     armNote = "pairing, watch the headset"
+                                    armBad = false
                                     work.launch {
                                         try {
                                             runCatching { Wireless.close() }
                                             runCatching { Wireless.pair(ctx, code, pPort, dPort) }
-                                                .onFailure { armNote = it.message ?: "pair failed" }
-                                            armNote = Wireless.state.value.note
+                                                .onFailure { armNote = it.message ?: "pair failed"; armBad = true }
+                                            if (!armBad) armNote = Wireless.state.value.note
                                         } finally {
                                             linkBusy = ""
                                         }
@@ -817,11 +841,12 @@ fun App(ctx: Context) {
                                 if (linkBusy.isEmpty()) {
                                     linkBusy = "connect"
                                     armNote = "connecting"
+                                    armBad = false
                                     work.launch {
                                         try {
                                             runCatching { Wireless.connect(ctx, dPort) }
-                                                .onFailure { armNote = it.message ?: "connect failed" }
-                                            armNote = Wireless.state.value.note
+                                                .onFailure { armNote = it.message ?: "connect failed"; armBad = true }
+                                            if (!armBad) armNote = Wireless.state.value.note
                                         } finally {
                                             linkBusy = ""
                                         }
@@ -832,16 +857,18 @@ fun App(ctx: Context) {
                                 work.launch {
                                     runCatching { Wireless.forget(ctx) }
                                     armNote = "forgotten, pair again"
+                                    armBad = false
                                 }
                             },
                             onRemoveAll = { pkg ->
                                 if (linkBusy.isEmpty()) {
                                     linkBusy = "remove"
                                     armNote = "removing $pkg for all accounts"
+                                    armBad = false
                                     work.launch {
                                         try {
                                             armNote = runCatching { Installer.removeEverywhere(ctx, pkg) }
-                                                .getOrElse { it.message ?: "could not remove $pkg" }
+                                                .getOrElse { armBad = true; it.message ?: "could not remove $pkg" }
                                         } finally {
                                             linkBusy = ""
                                         }
@@ -852,8 +879,10 @@ fun App(ctx: Context) {
                             onGrantRoot = {
                                 work.launch {
                                     armNote = "asking the root manager"
+                                    armBad = false
                                     val ok = runCatching { Root.check(ctx) }.getOrDefault(false)
                                     armNote = if (ok) "root ready, live attach works without wireless" else Root.label()
+                                    armBad = !ok
                                     say(if (ok) "root ready" else Root.label(), ok)
                                 }
                             },
@@ -908,6 +937,7 @@ fun App(ctx: Context) {
                     val p2 = LocalPal.current
                     Box(
                         Modifier
+                            .widthIn(max = 460.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(if (toastGood) p2.panel else p2.bad)
                             .border(1.dp, if (toastGood) p2.line else p2.bad, RoundedCornerShape(14.dp))
@@ -921,7 +951,8 @@ fun App(ctx: Context) {
                             Text(
                                 t,
                                 color = if (toastGood) p2.ink else Color.White,
-                                fontSize = 13.sp
+                                fontSize = 13.sp,
+                                textAlign = TextAlign.Center
                             )
                         }
                     }
@@ -1063,7 +1094,7 @@ internal fun Head(title: String, onBack: () -> Unit, onAction: (@Composable RowS
                 .background(pal.panel)
                 .border(1.dp, pal.line, RoundedCornerShape(9.dp))
                 .padding(horizontal = 10.dp, vertical = 6.dp)
-        ) { Text("back", color = pal.muted, fontSize = 11.sp) }
+        ) { Text("‹ back", color = pal.muted, fontSize = 11.sp) }
         Spacer(Modifier.width(10.dp))
         Text(
             title,
@@ -1173,7 +1204,7 @@ fun RootBanner(root: Root.St, onGrant: () -> Unit) {
 // ------------------------------------------------------------------ chrome
 
 @Composable
-private fun TopBar(connected: Boolean, root: Root.St, note: String, onSettings: () -> Unit, onLink: () -> Unit, onHelp: () -> Unit) {
+private fun TopBar(connected: Boolean, root: Root.St, note: String, linkArmed: Boolean, onSettings: () -> Unit, onLink: () -> Unit, onHelp: () -> Unit) {
     val pal = LocalPal.current
     val on = root == Root.St.READY || connected
     val statusInk by animateColorAsState(if (on) pal.good else pal.muted, tween(240), label = "linkink")
@@ -1217,7 +1248,7 @@ private fun TopBar(connected: Boolean, root: Root.St, note: String, onSettings: 
         }
         TapIcon(Ic.INFO, pal.muted, onHelp)
         Spacer(Modifier.width(7.dp))
-        TapIcon(Ic.LINK, if (connected) pal.gold else pal.muted, onLink)
+        TapIcon(Ic.LINK, if (linkArmed) pal.bad else if (connected) pal.gold else pal.muted, onLink)
         Spacer(Modifier.width(7.dp))
         TapIcon(Ic.GEAR, pal.muted, onSettings)
     }
@@ -1369,7 +1400,7 @@ private fun Tile(index: Int, icon: Ic, title: String, sub: String, enabled: Bool
         if (enabled) {
             Text(">", color = pal.gold, fontSize = 15.sp, fontWeight = FontWeight.Bold)
         } else {
-            Text("needs root", color = pal.muted, fontSize = 9.sp)
+            Text("needs root", color = pal.muted, fontSize = 10.sp)
         }
     }
 }
@@ -1438,6 +1469,10 @@ private fun Picker(
             Text("$hint - pick the game below", color = pal.gold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(4.dp))
         }
+        if (dllOnly && mods.isEmpty()) {
+            Text("no dll mod files found. import one on the dll loader screen, then pick it there.", color = pal.muted, fontSize = 11.sp)
+            Spacer(Modifier.height(4.dp))
+        }
         if (!dllOnly) {
         val names = presetDir(ctx).listFiles()?.filter { it.isFile && it.name.endsWith(".js") }
             ?.sortedBy { it.name.lowercase() }?.map { it.name } ?: emptyList()
@@ -1458,7 +1493,7 @@ private fun Picker(
                 )
             } else {
                 Spacer(Modifier.weight(1f))
-                Text("tap in order to chain", color = pal.muted, fontSize = 9.sp)
+                Text("tap in order to chain", color = pal.muted, fontSize = 10.sp)
             }
         }
         Spacer(Modifier.height(6.dp))
@@ -1508,7 +1543,7 @@ private fun Picker(
                 Text(
                     if (pickedMods.isEmpty()) "optional, tap to load at game start" else "tap in order to load",
                     color = pal.muted,
-                    fontSize = 9.sp,
+                    fontSize = 10.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1608,7 +1643,7 @@ private fun Picker(
                                     .background(pal.gold.copy(alpha = 0.16f))
                                     .padding(horizontal = 6.dp, vertical = 3.dp)
                             ) {
-                                Text("patched", color = pal.gold, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                Text("patched", color = pal.gold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -2277,7 +2312,7 @@ private fun StageStrip(current: Stage) {
                 Text(
                     st.label,
                     color = fg,
-                    fontSize = 8.sp,
+                    fontSize = 10.sp,
                     fontWeight = if (now) FontWeight.Bold else FontWeight.Normal,
                     maxLines = 1
                 )
@@ -2412,6 +2447,16 @@ private fun Help(onClose: () -> Unit) {
 // ------------------------------------------------------------------ settings
 
 @Composable
+private fun WrapRow(content: @Composable FlowRowScope.() -> Unit) {
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        content = content
+    )
+}
+
+@Composable
 private fun Settings(
     dark: Boolean,
     sound: Boolean,
@@ -2427,6 +2472,7 @@ private fun Settings(
     tempBusy: Boolean,
     phase: String,
     note: String,
+    noteBad: Boolean,
     busy: String,
     onDark: (Boolean) -> Unit,
     onSound: (Boolean) -> Unit,
@@ -2513,7 +2559,7 @@ private fun Settings(
     )
     if (note.isNotBlank()) {
         Spacer(Modifier.height(8.dp))
-        Text(note, color = pal.muted, fontSize = 11.sp)
+        Text(note, color = if (noteBad) pal.bad else pal.gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
     }
 
     Spacer(Modifier.height(16.dp))
@@ -2535,14 +2581,13 @@ private fun Settings(
         bad = temp.st == TempRoot.St.FAILED
     )
     Spacer(Modifier.height(8.dp))
-    Row {
+    WrapRow {
         Pill(
             if (tempBusy || temp.st == TempRoot.St.STARTING) "starting..." else "start temp root",
             temp.st == TempRoot.St.ACTIVE
         ) {
             if (!tempBusy && temp.st != TempRoot.St.ACTIVE && temp.st != TempRoot.St.STARTING && !TempRoot.hasSession()) onTempStart()
         }
-        Spacer(Modifier.width(8.dp))
         Pill(
             if (tempBusy || temp.st == TempRoot.St.STOPPING) "stopping..." else "stop temp root",
             false
@@ -2612,7 +2657,7 @@ private fun Settings(
         fontSize = 10.sp
     )
     Spacer(Modifier.height(9.dp))
-    Row {
+    WrapRow {
         Pill(if (busy == "pair") "pairing..." else "pair", busy == "pair") {
             if (locked) return@Pill
             if (code.length != 6) {
@@ -2631,7 +2676,6 @@ private fun Settings(
             }
             onPair(code, pPort, dPort)
         }
-        Spacer(Modifier.width(8.dp))
         Pill(if (busy == "connect") "connecting..." else "connect", false) {
             if (locked) return@Pill
             val dPort = debugPort.toIntOrNull() ?: 0
@@ -2641,7 +2685,6 @@ private fun Settings(
             }
             onConnect(dPort)
         }
-        Spacer(Modifier.width(8.dp))
         Pill("forget", false) {
             if (locked) return@Pill
             code = ""
@@ -2694,11 +2737,9 @@ private fun Settings(
     Spacer(Modifier.height(20.dp))
     Text("stealth (hiding is always on)", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(6.dp))
-    Row {
+    WrapRow {
         Pill("basic", stealth == 0) { onStealth(0) }
-        Spacer(Modifier.width(8.dp))
         Pill("balanced", stealth == 1) { onStealth(1) }
-        Spacer(Modifier.width(8.dp))
         Pill("max", stealth == 2) { onStealth(2) }
     }
     Spacer(Modifier.height(16.dp))
@@ -2728,11 +2769,7 @@ private fun Settings(
     Spacer(Modifier.height(12.dp))
     Text("look", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(6.dp))
-    FlowRow(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
+    WrapRow {
         Pill("dark", dark) { onDark(true) }
         Pill("light", !dark) { onDark(false) }
         Pill("sound on", sound) { onSound(true) }
@@ -2742,31 +2779,24 @@ private fun Settings(
     Spacer(Modifier.height(12.dp))
     Text("accent", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(6.dp))
-    FlowRow(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
+    WrapRow {
         ACCENTS.forEachIndexed { i, a -> Pill(a.name, accent == i) { onAccent(i) } }
     }
 
     Spacer(Modifier.height(12.dp))
     Text("text size", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(6.dp))
-    Row {
+    WrapRow {
         Pill("normal", textSize == 0) { onTextSize(0) }
-        Spacer(Modifier.width(8.dp))
         Pill("large", textSize == 1) { onTextSize(1) }
-        Spacer(Modifier.width(8.dp))
         Pill("huge", textSize == 2) { onTextSize(2) }
     }
 
     Spacer(Modifier.height(12.dp))
     Text("after patch build", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(6.dp))
-    Row {
+    WrapRow {
         Pill("install", installAfter) { onInstallAfter(true) }
-        Spacer(Modifier.width(8.dp))
         Pill("save only", !installAfter) { onInstallAfter(false) }
     }
     Spacer(Modifier.height(5.dp))
