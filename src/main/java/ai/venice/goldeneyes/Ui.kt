@@ -2385,7 +2385,7 @@ private fun Help(onClose: () -> Unit) {
                 "if it fails, restart the headset and try again. nothing is flashed and no boot or system partition is " +
                 "written. when root comes up, temp root starts by itself through the rooted adb shell, so live attach " +
                 "and root features work. never press install or flash in a Magisk app and never add Magisk modules. " +
-                "keep auto update off so the headset stays on a supported build.",
+                "keep auto update off so the headset stays on a supported build. the root headset page has a turn off auto update button that uses root or linked wireless debugging.",
             color = pal.muted,
             fontSize = 12.sp
         )

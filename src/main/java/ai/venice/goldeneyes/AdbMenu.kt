@@ -831,7 +831,7 @@ object AdbMenu {
         }
         "st_i_config" -> configNote.ifBlank { "not sent yet" }
         "st_i_count" -> "$featureCount features"
-        "st_i_build" -> "Goldeneyes ADB menu 2.2.3"
+        "st_i_build" -> "Goldeneyes ADB menu 2.2.4"
         "pl_i_targets" -> "shown in the in-game Players tab"
         "ar_i_note" -> "game method first, then real controller transforms (Gorilla Tag / gtagmenu way, frame synced), then hand stretch. restores on off or panic."
         else -> ""

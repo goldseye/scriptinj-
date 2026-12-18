@@ -38,7 +38,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Root page for Quest 3 and 3S. It explains the limits, checks the headset,
@@ -61,11 +64,20 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
     val working = info.st == RootTool.St.WORKING
     val rooted = root == Root.St.READY || temp.st == TempRoot.St.ACTIVE || check?.rooted == true
     val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    val upd by QuestUpdate.state.collectAsState()
+    var updBusy by remember { mutableStateOf(false) }
+    var updArmed by remember { mutableStateOf(false) }
 
     LaunchedEffect(armed) {
         if (armed) {
             delay(7000)
             armed = false
+        }
+    }
+    LaunchedEffect(updArmed) {
+        if (updArmed) {
+            delay(4000)
+            updArmed = false
         }
     }
     LaunchedEffect(link.connected) {
@@ -75,6 +87,9 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
             runCatching { Root.check(ctx) }
             check = runCatching { RootTool.inspect(ctx) }.getOrNull() ?: check
         }
+    }
+    LaunchedEffect(link.connected, rooted, temp.st) {
+        runCatching { QuestUpdate.refresh() }
     }
 
     fun sayRoot(text: String, bad: Boolean) {
@@ -90,7 +105,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                 Text("root headset", color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                 Text(
                     "temporary root for this boot on Quest 3 and Quest 3S. the same payload as ReLapse runs through " +
-                        "this app's wireless debugging shell. nothing is flashed.",
+                        "this app's wireless debugging shell. nothing is flashed. Quest OS auto update off and on is on this page.",
                     color = pal.muted,
                     fontSize = 11.sp
                 )
@@ -302,6 +317,84 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
         }
         Spacer(Modifier.height(8.dp))
 
+        // Quest OS auto update
+        RCard {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Quest OS auto update", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            upd.text.ifBlank { "read the update state" },
+                            color = when (upd.st) {
+                                QuestUpdate.St.OFF -> pal.good
+                                QuestUpdate.St.PARTIAL -> pal.gold
+                                QuestUpdate.St.NO_ACCESS -> pal.bad
+                                else -> pal.muted
+                            },
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Pill(if (updBusy) "working..." else "refresh", false) {
+                        if (!updBusy) {
+                            updBusy = true
+                            scope.launch {
+                                try { runCatching { QuestUpdate.refresh() } } finally { updBusy = false }
+                            }
+                        }
+                    }
+                }
+                if (upd.detail.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(upd.detail, color = pal.muted, fontSize = 9.sp)
+                }
+                Spacer(Modifier.height(8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Pill(
+                        when {
+                            updBusy -> "working..."
+                            updArmed -> "tap again to turn off"
+                            else -> "turn off auto update"
+                        },
+                        upd.st == QuestUpdate.St.OFF || updArmed
+                    ) {
+                        if (!updBusy) {
+                            if (!updArmed) {
+                                updArmed = true
+                            } else {
+                                updArmed = false
+                                updBusy = true
+                                scope.launch {
+                                    try { runCatching { QuestUpdate.setEnabled(false) } } finally { updBusy = false }
+                                }
+                            }
+                        }
+                    }
+                    Pill(if (updBusy) "working..." else "turn on auto update", upd.st == QuestUpdate.St.ON) {
+                        if (!updBusy) {
+                            updArmed = false
+                            updBusy = true
+                            scope.launch {
+                                try { runCatching { QuestUpdate.setEnabled(true) } } finally { updBusy = false }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    "turn off disables the Quest update service (com.oculus.updater) and sets the Android update setting off. " +
+                        "it uses root, temp root or linked wireless debugging. turn on puts the service back and clears the setting. " +
+                        "if the home menu has trouble after turning it off, tap turn on auto update, or from a PC run: " +
+                        "adb shell pm enable --user 0 com.oculus.updater",
+                    color = pal.muted,
+                    fontSize = 10.sp
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+
         // how it works and limits
         RCard {
             Column {
@@ -331,7 +424,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                 Text("steps and safety", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    "1. Keep auto update OFF. Do not install Horizon OS updates: a newer build patches this exploit. " +
+                    "1. Keep auto update OFF (use the Quest OS auto update card above). Do not install Horizon OS updates: a newer build patches this exploit. " +
                         "Do not update apps or accept system updates while you use this.\n" +
                         "2. Charge the headset and keep it awake on your head or on a flat surface near Wi-Fi.\n" +
                         "3. Turn on developer mode and wireless debugging. In this app's settings, tap pair with code, " +
@@ -380,5 +473,119 @@ private fun CheckLine(key: String, value: String, ok: Boolean) {
             fontFamily = FontFamily.Monospace,
             modifier = Modifier.weight(1f)
         )
+    }
+}
+
+/**
+ * Turns Quest OS (Horizon OS) auto update off and on through the app's root,
+ * temp root or linked wireless debugging shell.
+ *
+ * Off: disables the com.oculus.updater package with pm disable-user and sets
+ * the Android global flag ota_disable_automatic_update to 1. The Quest
+ * settings toggle alone can be ignored, so the package disable is the part
+ * that stops updates. On: enables the package again and clears the flag.
+ */
+object QuestUpdate {
+    enum class St { UNKNOWN, ON, OFF, PARTIAL, NO_ACCESS }
+    data class Info(val st: St = St.UNKNOWN, val text: String = "", val detail: String = "")
+
+    val state = MutableStateFlow(Info(St.UNKNOWN, "tap refresh to read the update state", ""))
+
+    private const val PKG = "com.oculus.updater"
+    private const val STATUS =
+        "/system/bin/pm list packages -d 2>/dev/null; echo ---; " +
+            "/system/bin/settings get global ota_disable_automatic_update 2>&1"
+    private const val OFF =
+        "/system/bin/pm disable-user --user 0 $PKG 2>&1; " +
+            "/system/bin/settings put global ota_disable_automatic_update 1 2>&1"
+    private const val ON =
+        "/system/bin/pm enable --user 0 $PKG 2>&1; " +
+            "/system/bin/settings put global ota_disable_automatic_update 0 2>&1"
+    private val gate = Mutex()
+
+    private fun flagLabel(raw: String): String = when (raw) {
+        "1" -> "off"
+        "0" -> "on"
+        "null" -> "not set"
+        else -> "unknown"
+    }
+
+    internal fun parse(out: String): Info {
+        val before = out.substringBefore("---")
+        val after = out.substringAfter("---", "")
+        val disabled = before.lines().any { it.trim() == "package:$PKG" }
+        val raw = after.lines().map { it.trim() }.firstOrNull { it == "0" || it == "1" || it == "null" } ?: "unknown"
+        val detail = "update service " + (if (disabled) "disabled" else "enabled") + ", system update setting " + flagLabel(raw)
+        return when {
+            disabled -> Info(St.OFF, "auto update is off", detail)
+            raw == "1" -> Info(St.PARTIAL, "update setting is off, update service still enabled", detail)
+            raw == "0" || raw == "null" -> Info(St.ON, "auto update is on", detail)
+            else -> Info(St.UNKNOWN, "could not read the update state", detail)
+        }
+    }
+
+    private fun noAccess() = Info(
+        St.NO_ACCESS,
+        "needs root or wireless debugging",
+        "root is not ready and wireless debugging is not linked. link wireless debugging in settings first."
+    )
+
+    private fun errorLines(out: String): String = out.lines().map { it.trim() }.filter {
+        it.contains("error", true) || it.contains("exception", true) || it.contains("denied", true) ||
+            it.contains("not found", true) || it.contains("failure", true)
+    }.take(2).joinToString("; ").take(140)
+
+    private suspend fun shell(cmd: String): Root.Res? {
+        var last: Root.Res? = null
+        if (Root.ready()) {
+            val r = runCatching { Root.exec(cmd, 25_000) }.getOrNull()
+            if (r != null && r.code == 0) return r
+            last = r
+        }
+        if (Wireless.live()) {
+            val r = runCatching { Wireless.execResult(cmd) }.getOrNull()
+            if (r != null) {
+                val text = listOf(r.out, r.err).filter { it.isNotBlank() }.joinToString("\n").trim()
+                val res = Root.Res(r.code, text)
+                if (res.code == 0 || last == null) return res
+                return Root.Res(res.code, (last.out + "\n" + res.out).trim())
+            }
+        }
+        return last
+    }
+
+    private suspend fun refreshLocked(): Info {
+        val r = shell(STATUS)
+        val info = when {
+            r == null -> noAccess()
+            !r.out.contains("---") -> Info(
+                St.NO_ACCESS,
+                "could not read the update state",
+                r.out.trim().take(140).ifBlank { "the shell returned no output" }
+            )
+            else -> parse(r.out)
+        }
+        state.value = info
+        return info
+    }
+
+    suspend fun refresh(): Info = gate.withLock { refreshLocked() }
+
+    suspend fun setEnabled(on: Boolean): Info = gate.withLock {
+        val cur = state.value
+        state.value = Info(cur.st, if (on) "turning auto update on..." else "turning auto update off...", cur.detail)
+        val r = shell(if (on) ON else OFF)
+        if (r == null) {
+            val info = noAccess()
+            state.value = info
+            return@withLock info
+        }
+        val errs = errorLines(r.out)
+        var info = refreshLocked()
+        if (errs.isNotBlank()) {
+            info = info.copy(detail = (info.detail + ". " + errs).trim().take(240))
+            state.value = info
+        }
+        info
     }
 }
