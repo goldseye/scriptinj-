@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -16,8 +17,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -37,6 +40,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -57,6 +61,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
     val scope = rememberCoroutineScope()
     val clip = LocalClipboardManager.current
     val info by RootTool.state.collectAsState()
+    val rootLast by RootTool.lastRun.collectAsState()
     val root by Root.status.collectAsState()
     val temp by TempRoot.state.collectAsState()
     val link by Wireless.state.collectAsState()
@@ -71,7 +76,18 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
     val upd by QuestUpdate.state.collectAsState()
     var updBusy by remember { mutableStateOf(false) }
     var updArmed by remember { mutableStateOf(false) }
+    var stopArmed by remember { mutableStateOf(false) }
+    var savedLast by remember { mutableStateOf(LastRun.load(ctx)) }
 
+    LaunchedEffect(stopArmed) {
+        if (stopArmed) {
+            delay(4000)
+            stopArmed = false
+        }
+    }
+    LaunchedEffect(info.st) {
+        if (info.st != RootTool.St.WORKING) stopArmed = false
+    }
     LaunchedEffect(armed) {
         if (armed) {
             delay(7000)
@@ -265,6 +281,18 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                         color = pal.muted,
                         fontSize = 10.sp
                     )
+                    if (info.battery >= 0 || info.tempC >= 0.0) {
+                        Spacer(Modifier.height(3.dp))
+                        val live = ArrayList<String>()
+                        if (info.battery >= 0) live += "${info.battery}%"
+                        if (info.tempC >= 0.0) live += String.format(Locale.US, "%.1f°C", info.tempC)
+                        Text(
+                            "power " + live.joinToString("  ·  ") +
+                                "  ·  auto stop at ${RootTool.STOP_BATTERY}% or ${RootTool.STOP_TEMP_C}°C",
+                            color = pal.muted,
+                            fontSize = 10.sp
+                        )
+                    }
                     if (info.tail.isNotEmpty()) {
                         Spacer(Modifier.height(6.dp))
                         Text(info.tail.joinToString("\n"), color = pal.ink, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
@@ -276,6 +304,32 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                         color = pal.muted,
                         fontSize = 10.sp
                     )
+                    val canStop = !info.phase.startsWith("root is live") && !info.phase.startsWith("root is already live")
+                    if (canStop) {
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Pill(
+                                if (stopArmed) "tap again to stop" else "stop run",
+                                stopArmed,
+                                sound = SoundKind.BAD,
+                                danger = true
+                            ) {
+                                if (!stopArmed) {
+                                    stopArmed = true
+                                } else {
+                                    stopArmed = false
+                                    if (RootTool.stop()) sayRoot("stopping the root run and cleaning up", false)
+                                    else sayRoot("the root run already finished", true)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(5.dp))
+                        Text(
+                            "stop kills the payload, cleans up and uses up this boot's one try. restart the headset before you try root again.",
+                            color = pal.muted,
+                            fontSize = 10.sp
+                        )
+                    }
                 } else {
                     when (info.st) {
                         RootTool.St.SUCCESS -> {
@@ -294,6 +348,10 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                     }
                     if (note.isNotBlank()) {
                         Text(note, color = if (noteBad) pal.bad else pal.gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    if (!rooted && (upd.st == QuestUpdate.St.ON || upd.st == QuestUpdate.St.PARTIAL)) {
+                        Note("auto update is on. turn it off in the Quest OS auto update card below before you root, so the build cannot change under you.", bad = true)
                         Spacer(Modifier.height(6.dp))
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -362,7 +420,32 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
+        val lastRoot = (rootLast ?: savedLast)?.takeIf { it.kind == "root" && (info.st == RootTool.St.IDLE || info.st == RootTool.St.READY) }
+        if (lastRoot != null) {
+            Spacer(Modifier.height(8.dp))
+            RCard {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(if (lastRoot.ok) pal.good else pal.bad))
+                        Spacer(Modifier.width(7.dp))
+                        Text("last root run", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Text(LastRun.ago(System.currentTimeMillis(), lastRoot.at), color = pal.muted, fontSize = 10.sp)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (lastRoot.ok) "root came up" else "root did not come up",
+                        color = if (lastRoot.ok) pal.good else pal.bad,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (lastRoot.msg.isNotBlank()) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(lastRoot.msg, color = pal.muted, fontSize = 10.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
 
         // Quest OS auto update
         RCard {

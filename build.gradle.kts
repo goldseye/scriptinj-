@@ -16,8 +16,8 @@ android {
         applicationId = "golds.script.inj"
         minSdk = 29
         targetSdk = 34
-        versionCode = 28
-        versionName = "2.2.7"
+        versionCode = 29
+        versionName = "2.2.8"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

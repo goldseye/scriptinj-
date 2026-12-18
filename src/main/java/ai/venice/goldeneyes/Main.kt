@@ -15,6 +15,54 @@ object Log {
     @Synchronized fun clear() { _l.value = emptyList() }
 }
 
+/** The result of the last patch, spawn, inject, live or root run. It survives screen changes and app restarts. */
+object LastRun {
+    data class Item(val kind: String, val title: String, val ok: Boolean, val msg: String, val at: Long)
+    private const val PREFS = "ge_last_run"
+
+    fun save(ctx: Context, kind: String, title: String, ok: Boolean, msg: String): Item {
+        val item = Item(kind, title.trim().take(120), ok, msg.trim().take(600), System.currentTimeMillis())
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString("kind", item.kind)
+            .putString("title", item.title)
+            .putBoolean("ok", item.ok)
+            .putString("msg", item.msg)
+            .putLong("at", item.at)
+            .apply()
+        return item
+    }
+
+    fun load(ctx: Context): Item? {
+        val p = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val kind = p.getString("kind", null) ?: return null
+        val at = p.getLong("at", 0L)
+        if (at <= 0L) return null
+        return Item(
+            kind, p.getString("title", "") ?: "", p.getBoolean("ok", false),
+            p.getString("msg", "") ?: "", at
+        )
+    }
+
+    fun label(kind: String): String = when (kind) {
+        "patch" -> "patch"
+        "spawn" -> "spawn"
+        "inject" -> "inject"
+        "live" -> "live"
+        "root" -> "root"
+        else -> kind
+    }
+
+    fun ago(now: Long, at: Long): String {
+        val d = (now - at).coerceAtLeast(0L) / 1000L
+        return when {
+            d < 60 -> "just now"
+            d < 3600 -> "${d / 60}m ago"
+            d < 86400 -> "${d / 3600}h ago"
+            else -> "${d / 86400}d ago"
+        }
+    }
+}
+
 data class Target(val pkg: String, val label: String, val apk: String)
 data class Options(val target: Target, val script: String, val stealth: Int, val delay: Int, val install: Boolean = true, val mods: List<String> = emptyList())
 

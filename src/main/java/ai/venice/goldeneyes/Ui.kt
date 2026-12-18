@@ -252,6 +252,11 @@ fun App(ctx: Context) {
     var armBad by remember { mutableStateOf(false) }
     var linkArmed by remember { mutableStateOf(false) }
     var linkBusy by remember { mutableStateOf("") }
+    var lastRun by remember { mutableStateOf(LastRun.load(ctx)) }
+    val rootLast by RootTool.lastRun.collectAsState()
+    LaunchedEffect(rootLast) {
+        if (rootLast != null) lastRun = rootLast
+    }
     var tempBusy by remember { mutableStateOf(false) }
     var prog by remember { mutableStateOf<Progress?>(null) }
     var toastOn by remember { mutableStateOf(false) }
@@ -358,6 +363,10 @@ fun App(ctx: Context) {
             load()
         }
     }
+    // pick up a run that finished on a sub-screen, or a root result saved earlier
+    LaunchedEffect(scr) {
+        if (scr == Pg.HOME) lastRun = LastRun.load(ctx)
+    }
     LaunchedEffect(toastSeq) {
         if (toastSeq == 0) return@LaunchedEffect
         toastOn = true
@@ -446,6 +455,7 @@ fun App(ctx: Context) {
                         root = root,
                         note = link.note,
                         linkArmed = linkArmed,
+                        onRoot = { scr = Pg.ROOT },
                         onHelp = { help = true },
                         onSettings = {
                             armNote = ""
@@ -503,6 +513,7 @@ fun App(ctx: Context) {
                                         root = root,
                                         hideRoot = hideRoot,
                                         defaultName = defaultName,
+                                        lastRun = lastRun,
                                         onTile = { which ->
                                             when (which) {
                                                 1 -> { mode = 1; pickScripts = listOf(defaultName); pickInstall = installAfter; pickFilter = ""; pickHint = ""; scr = Pg.PICK }
@@ -562,6 +573,11 @@ fun App(ctx: Context) {
                                             busy = true
                                             scr = Pg.WORK
                                             patchJob = scope.launch {
+                                                val runKind = if (mode == 1) "patch" else "spawn"
+                                                val runLabel = t.label
+                                                val runExtras = (pickScripts + (if (mode == 1) pickMods else emptyList()))
+                                                    .joinToString(" + ")
+                                                var cancelled = false
                                                 val self = coroutineContext[Job]
                                                 busy = true
                                                 try {
@@ -634,7 +650,16 @@ fun App(ctx: Context) {
                                                         resultOk = res.startsWith("attached")
                                                         if (!resultOk) Log.d(res)
                                                     }
+                                                } catch (e: CancellationException) {
+                                                    cancelled = true
+                                                    throw e
                                                 } finally {
+                                                    if (!cancelled && note.isNotBlank()) {
+                                                        lastRun = LastRun.save(
+                                                            ctx, runKind, runLabel, resultOk,
+                                                            note + if (runExtras.isNotBlank()) "\n" + runExtras else ""
+                                                        )
+                                                    }
                                                     if (patchJob === self) {
                                                         busy = false
                                                         patchJob = null
@@ -653,6 +678,11 @@ fun App(ctx: Context) {
                                         onPaste = ::paste,
                                         onCopy = ::copy,
                                         onSay = ::say,
+                                        onDefault = { name ->
+                                            defaultName = name
+                                            Prefs.setDefaultScript(ctx, name)
+                                            say("$name is the default")
+                                        },
                                         onRenamed = { old, name ->
                                             if (defaultName == old) {
                                                 defaultName = name
@@ -1216,11 +1246,17 @@ fun RootBanner(root: Root.St, onGrant: () -> Unit) {
 // ------------------------------------------------------------------ chrome
 
 @Composable
-private fun TopBar(connected: Boolean, root: Root.St, note: String, linkArmed: Boolean, onSettings: () -> Unit, onLink: () -> Unit, onHelp: () -> Unit) {
+private fun TopBar(connected: Boolean, root: Root.St, note: String, linkArmed: Boolean, onRoot: () -> Unit, onSettings: () -> Unit, onLink: () -> Unit, onHelp: () -> Unit) {
     val pal = LocalPal.current
-    val on = root == Root.St.READY || connected
-    val statusInk by animateColorAsState(if (on) pal.good else pal.muted, tween(240), label = "linkink")
+    val rootInfo by RootTool.state.collectAsState()
+    val rooting = rootInfo.st == RootTool.St.WORKING
+    val on = root == Root.St.READY || connected || rooting
+    val statusInk by animateColorAsState(if (rooting) pal.gold else if (on) pal.good else pal.muted, tween(240), label = "linkink")
     val statusText = when {
+        rooting -> {
+            val s = rootInfo.elapsed
+            "rooting headset  ·  ${s / 60}m ${s % 60}s  ·  tap to open"
+        }
         root == Root.St.READY -> "root ready"
         connected -> "linked"
         root == Root.St.DENIED -> "root denied - open live to retry"
@@ -1246,8 +1282,11 @@ private fun TopBar(connected: Boolean, root: Root.St, note: String, linkArmed: B
                 letterSpacing = 1.8.sp
             )
             Spacer(Modifier.height(2.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Dot(on, pal.good, pal.muted)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = if (rooting) Modifier.tap(SoundKind.OPEN, onRoot) else Modifier
+            ) {
+                Dot(on, if (rooting) pal.gold else pal.good, pal.muted)
                 Spacer(Modifier.width(6.dp))
                 Text(
                     statusText,
@@ -1304,7 +1343,7 @@ private fun AnimatedVisibilityScope.Sheet(onClose: () -> Unit, content: @Composa
 // ------------------------------------------------------------------ home
 
 @Composable
-private fun Home(connected: Boolean, root: Root.St, hideRoot: Boolean, defaultName: String, onTile: (Int) -> Unit, onHelp: () -> Unit) {
+private fun Home(connected: Boolean, root: Root.St, hideRoot: Boolean, defaultName: String, lastRun: LastRun.Item?, onTile: (Int) -> Unit, onHelp: () -> Unit) {
     val pal = LocalPal.current
     var appear by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { appear = true }
@@ -1317,6 +1356,51 @@ private fun Home(connected: Boolean, root: Root.St, hideRoot: Boolean, defaultNa
             color = pal.muted,
             fontSize = 12.sp
         )
+        if (lastRun != null) {
+            Spacer(Modifier.height(12.dp))
+            val ok = lastRun.ok
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .tap(SoundKind.OPEN) { onTile(6) }
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(pal.panel)
+                    .border(1.dp, if (ok) pal.line else pal.bad, RoundedCornerShape(12.dp))
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(if (ok) pal.good else pal.bad))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "last run  ·  " + LastRun.label(lastRun.kind),
+                            color = pal.muted,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(LastRun.ago(System.currentTimeMillis(), lastRun.at), color = pal.muted, fontSize = 10.sp)
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        lastRun.title.ifBlank { LastRun.label(lastRun.kind) } + if (ok) "" else "  ·  failed",
+                        color = if (ok) pal.ink else pal.bad,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (lastRun.msg.isNotBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(lastRun.msg, color = pal.muted, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(">", color = pal.gold, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            }
+        }
         Spacer(Modifier.height(18.dp))
         SectionLabel("start")
         Spacer(Modifier.height(8.dp))
@@ -1678,6 +1762,7 @@ private fun Scripts(
     onPaste: ((String) -> Unit) -> Unit,
     onCopy: (String) -> Unit,
     onSay: (String, Boolean) -> Unit,
+    onDefault: (String) -> Unit,
     onRenamed: (String, String) -> Unit,
     onUse: (String, String) -> Unit
 ) {
@@ -2002,6 +2087,11 @@ private fun Scripts(
                 verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 Pill("paste", false) { onPaste { text = it } }
+                val isDefault = opened == defaultName
+                Pill(if (isDefault) "default" else "make default", isDefault) {
+                    val name = opened
+                    if (name != null) onDefault(name)
+                }
                 Pill("rename", renaming) {
                     renameText = opened ?: ""
                     renaming = !renaming
@@ -2347,6 +2437,40 @@ private fun HelpSection(title: String, body: String) {
 @Composable
 private fun Help(onClose: () -> Unit) {
     val pal = LocalPal.current
+    val ctx = LocalContext.current
+    var query by remember { mutableStateOf("") }
+    val sections = remember {
+        listOf(
+            "patch a game" to ("a copy of the game is rebuilt with a hidden loader and a renamed gadget inside. pick one or more scripts to put in it, or turn install off to keep the apk in Downloads only. search the game list, and look for the patched mark on copies made here.\n\n" +
+                "the copy is signed with a new key. in the copy, the guard answers the game's signing certificate checks with the original signature, read from the installed game before the rebuild. the private signing key is not inside the apk and cannot be read.\n\n" +
+                "the app deletes the old copy first, waits until it is gone, then installs the patched copy, so the old copy's app data goes too. with root or wireless debugging on, it also clears the old copy on other accounts. if this app may not install apps, the system installer opens and you tap install there. this path needs no root and no wireless link."),
+            "live" to ("the game is left alone and the script attaches to the running process. the first time, allow the superuser prompt on screen, or get temporary root on the root headset screen. after that the injector runs straight from root, so no wireless link is needed. scripts can be sent, swapped and stopped while the game plays.\n\n" +
+                "without root, link wireless debugging and use a patched copy: picking a script swaps it in the running game. hide root features in settings hides the root-only buttons while no root is found."),
+            "inject" to ("pick an installed game, or type a package, process name or pid. tap scripts to chain them in tap order, and they are sent as one payload with one guard. auto watches the process and attaches again when the game restarts or the injector stops. it uses the same root access as live mode; allow the prompt once.\n\n" +
+                "build patched copy is the no-root path for an installed package. if the Files app says the app conflicts with an existing package, the old copy is still on another account of the headset: remove it for all accounts in settings, or link wireless debugging and install from here."),
+            "scripts" to ("scripts live in one folder. import one or several at once, or write and paste code. search the list, then tap a script to edit it. the header shows the file name, line and character count, and saved or unsaved changes. save writes the file; the back pill saves unsaved edits before it leaves.\n\n" +
+                "paste, make default, rename, duplicate, copy code and share sit under the editor, and delete asks for a second tap. make default sets the script the patch and spawn screens start with. use for patch, spawn or inject jumps straight to that flow with the script picked. restore shipped scripts in settings puts the stock copies back; your own scripts stay."),
+            "dll loader" to ("loads native dll mods when a patched game starts, like MelonLoader does on PC. a dll mod is a native arm64 library named .dll or .so. import dll files on the dll loader screen: each one goes into the patched copy as a native library and the guard loads it after the game engine is up.\n\n" +
+                "this screen loads dll mods only and never attaches a script. pick the dll mods in the patch picker. managed .net .dll files need MelonLoader's .net runtime and are refused with a clear message. dll mods only load in a patched copy; live attach and spawn do not load them. each load is logged in logcat as [ge] dll loaded or [ge] dll failed. the guard and tomahawk.js hide this app and bypass Tomahawk anti-cheat checks."),
+            "adb menu" to ("a debug menu for Unity IL2CPP games. turn menu power on to start the shell and find the game. no headlock is used anywhere: stale headlock props are cleared on connect and when Gorilla Tag comes to the front.\n\n" +
+                "on Gorilla Tag it loads gtagmenu.js (wrist fly with body velocity, long arms) and X or Start opens its panel; in every other Unity game it loads goldeneyes.js. the overlay is optional. the page drives every feature and keybind, and the Settings tab has the diagnostics, headlock fix and full reset. the shell comes from root, a wireless link, or the localhost:5555 port Ocular Migraine opens."),
+            "pairing" to ("wireless debugging is optional when the app has root. it lets the app reach the headset through its adb shell instead. to pair, turn wireless debugging on, open pair with code on the headset and keep that dialog open. type the six digits and the pair port in settings, then connect with the debug port shown on the wireless debugging screen. leave a port blank and the app finds it.\n\n" +
+                "if pairing fails, close the pair dialog and open it again for a new code and port. a headset reboot can clear its trusted keys; pair again when the headset rejects the key. once paired it reconnects on its own."),
+            "root headset" to ("gives this app temporary root until the headset restarts. it runs the same kernel race payload as ReLapse (uar466) over the app's wireless debugging shell, and only on a Meta Quest 3 build 53145330037100520 or Quest 3S build 4183210024500610 with one of the known 5.10.252 kernels. any other maker, device, build or kernel is refused.\n\n" +
+                "before it starts, the app checks that the battery is at least ${RootTool.MIN_BATTERY}% and the headset is below ${RootTool.MAX_TEMP_C}°C. if either reading is missing, it refuses to run. it checks the payload hash before and after the push and again in the same command that starts it, waits for a quiet CPU, and writes a one-try marker for this boot in two places so it cannot run twice in one boot. if it fails, restart the headset and try again. nothing is flashed and no boot or system partition is written. the race stops early if the battery drops to ${RootTool.STOP_BATTERY}% or the headset reaches ${RootTool.STOP_TEMP_C}°C. the working card shows live battery and heat while the race runs, and stop run asks for a second tap: it kills the payload, cleans up and uses up the boot's try. when root comes up, temp root starts by itself through the rooted adb shell, so live attach and root features work.\n\n" +
+                "never press install or flash in a Magisk app and never add Magisk modules. keep auto update off with the button on the root headset page so the headset stays on a supported build. the home screen keeps the last run result. no tool can promise zero risk: a kernel race can still crash the headset, but a crash only needs a restart."),
+            "guard and stealth" to ("the hiding guard always runs. it scrubs thread names and the memory map, redirects proc reads, hides root traces and strips helper lines from process and file probes. stealth picks extra hiding depth. the delay is how long after launch the certificate check waits.\n\n" +
+                "in a patched copy the guard answers in-app signing certificate checks with the original signature, for every game, and the versionCode stays the store value, so java signature checks see the original certificate. the private signing key is never inside an apk and cannot be read. checks that read the apk file directly, native checks, and server checks like Meta sign-in can still refuse a patched copy. live attach leaves the signature alone.")
+        )
+    }
+    val q = query.trim()
+    val shown = if (q.isEmpty()) sections else sections.filter { it.first.contains(q, true) || it.second.contains(q, true) }
+    val version = remember {
+        runCatching {
+            val pi = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+            (pi.versionName ?: "") + " (build " + pi.longVersionCode + ")"
+        }.getOrDefault("")
+    }
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -2359,64 +2483,27 @@ private fun Help(onClose: () -> Unit) {
             Pill("close", false, onClick = onClose)
         }
         Spacer(Modifier.height(12.dp))
-        Note("this is short on purpose. it is the whole thing. buttons that confirm ask for a second tap.")
-        Spacer(Modifier.height(16.dp))
-        HelpSection(
-            "patch a game",
-            "a copy of the game is rebuilt with a hidden loader and a renamed gadget inside. pick one or more scripts to put in it, or turn install off to keep the apk in Downloads only. search the game list, and look for the patched mark on copies made here.\n\n" +
-                "the copy is signed with a new key. in the copy, the guard answers the game's signing certificate checks with the original signature, read from the installed game before the rebuild. the private signing key is not inside the apk and cannot be read.\n\n" +
-                "the app deletes the old copy first, waits until it is gone, then installs the patched copy, so the old copy's app data goes too. with root or wireless debugging on, it also clears the old copy on other accounts. if this app may not install apps, the system installer opens and you tap install there. this path needs no root and no wireless link."
+        Note("short on purpose. search it, or scroll. buttons that confirm ask for a second tap.")
+        Spacer(Modifier.height(10.dp))
+        SearchField(query, "search help", { query = it }, Modifier.fillMaxWidth())
+        Spacer(Modifier.height(6.dp))
+        Text(
+            if (q.isEmpty()) "${sections.size} sections" else "${shown.size} of ${sections.size} sections",
+            color = pal.muted,
+            fontSize = 10.sp
         )
-        Spacer(Modifier.height(16.dp))
-        HelpSection(
-            "live",
-            "the game is left alone and the script attaches to the running process. the first time, allow the superuser prompt on screen, or get temporary root on the root headset screen. after that the injector runs straight from root, so no wireless link is needed. scripts can be sent, swapped and stopped while the game plays.\n\n" +
-                "without root, link wireless debugging and use a patched copy: picking a script swaps it in the running game. hide root features in settings hides the root-only buttons while no root is found."
-        )
-        Spacer(Modifier.height(16.dp))
-        HelpSection(
-            "inject",
-            "pick an installed game, or type a package, process name or pid. tap scripts to chain them in tap order, and they are sent as one payload with one guard. auto watches the process and attaches again when the game restarts or the injector stops. it uses the same root access as live mode; allow the prompt once.\n\n" +
-                "build patched copy is the no-root path for an installed package. if the Files app says the app conflicts with an existing package, the old copy is still on another account of the headset: remove it for all accounts in settings, or link wireless debugging and install from here."
-        )
-        Spacer(Modifier.height(16.dp))
-        HelpSection(
-            "scripts",
-            "scripts live in one folder. import one or several at once, or write and paste code. search the list, then tap a script to edit it. the header shows the file name, line and character count, and saved or unsaved changes. save writes the file; the back pill saves unsaved edits before it leaves.\n\n" +
-                "paste, rename, duplicate, copy code and share sit under the editor, and delete asks for a second tap. use for patch, spawn or inject jumps straight to that flow with the script picked. restore shipped scripts in settings puts the stock copies back; your own scripts stay."
-        )
-        Spacer(Modifier.height(16.dp))
-        HelpSection(
-            "dll loader",
-            "loads native dll mods when a patched game starts, like MelonLoader does on PC. a dll mod is a native arm64 library named .dll or .so. import dll files on the dll loader screen: each one goes into the patched copy as a native library and the guard loads it after the game engine is up.\n\n" +
-                "this screen loads dll mods only and never attaches a script. pick the dll mods in the patch picker. managed .net .dll files need MelonLoader's .net runtime and are refused with a clear message. dll mods only load in a patched copy; live attach and spawn do not load them. each load is logged in logcat as [ge] dll loaded or [ge] dll failed. the guard and tomahawk.js hide this app and bypass Tomahawk anti-cheat checks."
-        )
-        Spacer(Modifier.height(16.dp))
-        HelpSection(
-            "adb menu",
-            "a debug menu for Unity IL2CPP games. turn menu power on to start the shell and find the game. no headlock is used anywhere: stale headlock props are cleared on connect and when Gorilla Tag comes to the front.\n\n" +
-                "on Gorilla Tag it loads gtagmenu.js (wrist fly with body velocity, long arms) and X or Start opens its panel; in every other Unity game it loads goldeneyes.js. the overlay is optional. the page drives every feature and keybind, and the Settings tab has the diagnostics, headlock fix and full reset. the shell comes from root, a wireless link, or the localhost:5555 port Ocular Migraine opens."
-        )
-        Spacer(Modifier.height(16.dp))
-        HelpSection(
-            "pairing",
-            "wireless debugging is optional when the app has root. it lets the app reach the headset through its adb shell instead. to pair, turn wireless debugging on, open pair with code on the headset and keep that dialog open. type the six digits and the pair port in settings, then connect with the debug port shown on the wireless debugging screen. leave a port blank and the app finds it.\n\n" +
-                "if pairing fails, close the pair dialog and open it again for a new code and port. a headset reboot can clear its trusted keys; pair again when the headset rejects the key. once paired it reconnects on its own."
-        )
-        Spacer(Modifier.height(16.dp))
-        HelpSection(
-            "root headset",
-            "gives this app temporary root until the headset restarts. it runs the same kernel race payload as ReLapse (uar466) over the app's wireless debugging shell, and only on a Meta Quest 3 build 53145330037100520 or Quest 3S build 4183210024500610 with one of the known 5.10.252 kernels. any other maker, device, build or kernel is refused.\n\n" +
-                "before it starts, the app checks that the battery is at least ${RootTool.MIN_BATTERY}% and the headset is below ${RootTool.MAX_TEMP_C}°C. if either reading is missing, it refuses to run. it checks the payload hash before and after the push and again in the same command that starts it, waits for a quiet CPU, and writes a one-try marker for this boot in two places so it cannot run twice in one boot. if it fails, restart the headset and try again. nothing is flashed and no boot or system partition is written. the race stops early if the battery drops to ${RootTool.STOP_BATTERY}% or the headset reaches ${RootTool.STOP_TEMP_C}°C. when root comes up, temp root starts by itself through the rooted adb shell, so live attach and root features work.\n\n" +
-                "never press install or flash in a Magisk app and never add Magisk modules. keep auto update off with the button on the root headset page so the headset stays on a supported build. no tool can promise zero risk: a kernel race can still crash the headset, but a crash only needs a restart."
-        )
-        Spacer(Modifier.height(16.dp))
-        HelpSection(
-            "guard and stealth",
-            "the hiding guard always runs. it scrubs thread names and the memory map, redirects proc reads, hides root traces and strips helper lines from process and file probes. stealth picks extra hiding depth. the delay is how long after launch the certificate check waits.\n\n" +
-                "in a patched copy the guard answers in-app signing certificate checks with the original signature, for every game, and the versionCode stays the store value, so java signature checks see the original certificate. the private signing key is never inside an apk and cannot be read. checks that read the apk file directly, native checks, and server checks like Meta sign-in can still refuse a patched copy. live attach leaves the signature alone."
-        )
+        Spacer(Modifier.height(14.dp))
+        if (shown.isEmpty()) {
+            Empty("no help section matches \"$q\"")
+        } else {
+            shown.forEachIndexed { i, (title, body) ->
+                HelpSection(title, body)
+                if (i < shown.size - 1) Spacer(Modifier.height(16.dp))
+            }
+        }
         Spacer(Modifier.height(20.dp))
+        Text("Goldeneyes Script Client $version", color = pal.muted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+        Spacer(Modifier.height(10.dp))
         Pill("close", false, onClick = onClose)
         Spacer(Modifier.height(24.dp))
     }
@@ -2807,6 +2894,15 @@ private fun Settings(
     )
 
     Spacer(Modifier.height(20.dp))
+    val ctx = LocalContext.current
+    val version = remember {
+        runCatching {
+            val pi = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+            (pi.versionName ?: "") + " (build " + pi.longVersionCode + ")"
+        }.getOrDefault("")
+    }
+    Text("Goldeneyes Script Client $version", color = pal.muted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+    Spacer(Modifier.height(10.dp))
     Note("the hiding guard is always on. leave stealth on balanced unless the game checks hard.")
     Spacer(Modifier.height(16.dp))
     Pill("close", false, onClick = onClose)

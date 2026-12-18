@@ -228,6 +228,7 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
                 } else {
                     status = res
                 }
+                LastRun.save(ctx, "live", t.label + if (lastPreset.isNotBlank()) "  ·  $lastPreset" else "", !failed, status)
                 fire(if (failed) SoundKind.BAD else SoundKind.OK)
                 return
             }
@@ -271,6 +272,7 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
             val res = Runtime.attach(pid, guarded)
             failed = !res.startsWith("attached")
             status = res
+            LastRun.save(ctx, "live", t.label + if (lastPreset.isNotBlank()) "  ·  $lastPreset" else "", !failed, res)
             fire(if (failed) SoundKind.BAD else SoundKind.OK)
         } finally {
             sending = false
@@ -306,6 +308,7 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
             val ok = doneNote.startsWith("done")
             failed = !ok
             status = "patch: ${doneNote.ifBlank { "finished" }}"
+            LastRun.save(ctx, "patch", t.label, ok, status + if (lastPreset.isNotBlank()) "  ·  $lastPreset" else "")
             fire(if (ok) SoundKind.OK else SoundKind.BAD)
         } catch (e: CancellationException) {
             throw e

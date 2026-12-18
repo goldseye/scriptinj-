@@ -132,7 +132,15 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
         val body = guardedBody() ?: return@withLock "pick at least one script with code"
         val armed = Runtime.ensure(ctx)
         if (!armed.startsWith("ready")) return@withLock armed
-        Runtime.attach(pid, body)
+        val out = Runtime.attach(pid, body)
+        runCatching {
+            LastRun.save(
+                ctx, "inject",
+                target.trim() + if (chosen.isNotEmpty()) "  ·  " + chosen.joinToString(" + ") else "",
+                out.startsWith("attached"), out
+            )
+        }
+        out
     }
 
     fun resolveTarget(): Target? {
@@ -272,6 +280,7 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
                 val ok = doneNote.startsWith("done")
                 failed = !ok
                 status = "patch: ${doneNote.ifBlank { "finished" }}"
+                LastRun.save(ctx, "patch", t.label, ok, status + if (chosen.isNotEmpty()) "  ·  " + chosen.joinToString(" + ") else "")
                 fire(if (ok) SoundKind.OK else SoundKind.BAD)
             } catch (e: CancellationException) {
                 throw e
