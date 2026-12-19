@@ -2,7 +2,9 @@
 //  YEETWORK 2.9  —  Yeeps Hide and Seek 2.33.4 wrist menu
 //  loader: goldseye/scriptinj-    install: src/main/assets/presets/Yeeps.js
 // ============================================================================
-//  v3.1 — Start+X open, typed call args, strict kill/unlock hooks,
+//  v3.2 — Yeeps 2.33.4 metadata names: MasterPlayer.AttemptKill,
+//  Player.get_isMaster, Player ID getters, body rigidbody fallback.
+//  Start+X open, typed call args, strict kill/unlock hooks,
 //  camera-safe ghost sync, live-checked gravity restore, respawn-safe mods.
 //  every mod reversible; panic restores everything.
 // ============================================================================
@@ -13,7 +15,7 @@
 
   const PW = 0.40, PH = 0.30, ROW_H = 0.026, ROW_GAP = 0.002;
   const ROWS = 5, VIEW_H = ROWS * ROW_H + (ROWS - 1) * ROW_GAP;
-  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v3.1';
+  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v3.2';
   const CHAR_SIZE = 0.0028;
   const PTR64 = Process.pointerSize === 8;
   const BOX = PTR64 ? 0x10 : 0x8;
@@ -614,6 +616,13 @@
       return il2Str(sp, 32) || null;
     } catch (e) { return null; }
   }
+  function methodStr(k, obj, name, max) {
+    const mm = G.meth(k, name, 0);
+    if (!mm || lastReturnType(mm) !== 0x0e) return null;
+    const r = G.callSafe(mm, obj, []);
+    if (!r || r.isNull()) return null;
+    return il2Str(r, max || 72) || null;
+  }
   function nameOf(p) {
     for (const n of ['Username', 'PlayerName', 'DisplayName', 'Name']) {
       const f = G.fld(G.Player, n);
@@ -623,6 +632,8 @@
       const s = strAt(p, off);
       if (s) return s;
     }
+    const s = methodStr(G.Player, p, 'get_userID') || methodStr(G.Player, p, 'get_accountID');
+    if (s) return s;
     return 'player';
   }
   function camT() {
@@ -657,6 +668,13 @@
     if (!G.Player) return null;
     const all = instances(G.Player);
     if (!all.length) return null;
+    const im = G.meth(G.Player, 'get_isMaster', 0);
+    if (im) {
+      for (const p of all) {
+        const r = G.callSafe(im, p, []);
+        if (r && !r.isNull() && G.bool(r)) return p;
+      }
+    }
     const f = G.fld(G.Player, 'isLocal') || G.fld(G.Player, 'IsLocal') || G.fld(G.Player, 'isMine');
     if (f) {
       const off = G.off(f);
@@ -685,7 +703,20 @@
   function body() {
     const p = S.localPtr || localPlayer();
     if (!p) return null;
-    const rb = G.callSafe(m.compC, p, [G.type(RB)]);
+    let rb = G.callSafe(m.compC, p, [G.type(RB)]);
+    if (!rb || rb.isNull()) {
+      const bt = G.meth(G.Player, 'GetBodyTransform', 0);
+      if (bt) {
+        const tr = G.callSafe(bt, p, []);
+        if (tr && !tr.isNull()) {
+          const go = G.callSafe(m.go, tr, []);
+          if (go && !go.isNull()) {
+            const brb = G.callSafe(m.comp, go, [G.type(RB)]);
+            if (brb && !brb.isNull()) rb = brb;
+          }
+        }
+      }
+    }
     return { p: p, rb: rb && !rb.isNull() ? rb : null };
   }
 
@@ -736,6 +767,12 @@
   const KILL_RE = /^(kill|killplayer|killtarget|die|damage|damageplayer|takedamage|hurt|slay)$/i;
   function kill(t, quiet) {
     if (!t) { if (!quiet) bad('kill'); return false; }
+    const ak = G.meth(G.MasterPlayer, 'AttemptKill', 1);
+    if (ak && canPassPlayer(ak, 0)) {
+      for (const mp of instances(G.MasterPlayer)) {
+        if (G.did(ak, mp, [t])) return true;
+      }
+    }
     if (G.Status) {
       const own = statusObj(t);
       const list = methodsMatching(G.Status, KILL_RE, 2);
@@ -1490,8 +1527,10 @@ mobSpawnEgg_grazingYak mobSpawnEgg_wasp mobSpawnEgg_bitingBat mobSpawnEgg_grazin
       { label: 'DUMP HOOKS', act: () => {
         const kk = G.meth(G.Player, 'Kick', 0) || G.meth(G.Player, 'kick', 0) ||
                    G.meth(G.MasterPlayer, 'KickPlayer', 1) || G.meth(G.MasterPlayer, 'Kick', 1);
+        const ak = G.meth(G.MasterPlayer, 'AttemptKill', 1);
+        const im = G.meth(G.Player, 'get_isMaster', 0);
         send('[menu] player=' + !!G.Player + ' spawner=' + !!(G.Spawner || G.ItemMgr) + ' status=' + !!G.Status +
-             ' kick=' + !!kk + ' input=' + BSRC);
+             ' kick=' + !!kk + ' kill=' + !!ak + ' local=' + !!im + ' input=' + BSRC);
         say('dumped');
       } },
       { label: 'CLEAR COOLDOWNS', act: () => { S.cd = {}; say('cd clear'); } },

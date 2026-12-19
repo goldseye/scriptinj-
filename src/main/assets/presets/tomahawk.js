@@ -1,14 +1,21 @@
 // Tomahawk anti-cheat bypass.
 //
 // Works with the guard: the guard hides Goldeneyes, Ocular Migraine, Frida,
-// root files and props from the game. On top of that this script finds the
-// game's Tomahawk / anti-cheat il2cpp classes and forces their detection
-// checks to answer "clean". If no guard is active it also installs Java
-// hiding for package, process and task lists.
+// root files and props from the game. On top of that this script hooks the
+// TomahawkGamePlugin and TomahawkCore checks confirmed by Yeeps 2.33.4
+// metadata (T_CV, T_CVR, T_FC, IsFailed, ForceTerminate,
+// tomahawkCoreIsFailed, tomahawkCoreGetErrorCount, ...), then walks all
+// loaded anti-cheat il2cpp classes and forces their detection checks to
+// answer "clean". If no guard is active it also installs Java hiding for
+// package, process and task lists.
 (function () {
   'use strict';
   if (globalThis.__GE_TOMAHAWK && globalThis.__GE_TOMAHAWK.on) return;
-  const T = { on: true, java: false, classes: 0, hooks: [] };
+  const T = {
+    on: true, java: false, classes: 0, hooks: [], keep: [],
+    ptrSeen: new Set(), nativeSeen: new Set(), exact: 0, native: 0,
+    seenTomahawk: false
+  };
   globalThis.__GE_TOMAHAWK = T;
 
   function log(m) {
@@ -184,11 +191,22 @@
     } catch (e) { return false; }
   }
 
+  function claim(mm) {
+    try {
+      const mp = mm.readPointer();
+      if (!isExec(mp)) return null;
+      const key = mp.toString();
+      if (T.ptrSeen.has(key)) return null;
+      T.ptrSeen.add(key);
+      return mp;
+    } catch (e) { return null; }
+  }
+
   function hookMethod(mm, label, wantTrue, F) {
     try {
-      if (T.hooks.length >= 120) return false;
-      const mp = mm.readPointer();
-      if (!isExec(mp)) return false;
+      if (T.hooks.length >= 200) return false;
+      const mp = claim(mm);
+      if (!mp) return false;
       Interceptor.attach(mp, {
         onLeave(retval) {
           try { retval.replace(ptr(wantTrue ? 1 : 0)); } catch (e) {}
@@ -198,6 +216,135 @@
       log('hook ' + label + ' = ' + (wantTrue ? 'true' : 'false'));
       return true;
     } catch (e) { return false; }
+  }
+
+  function hookRet(mm, label, value) {
+    try {
+      const mp = claim(mm);
+      if (!mp) return false;
+      Interceptor.attach(mp, {
+        onLeave(retval) {
+          try { retval.replace(ptr(value)); } catch (e) {}
+        }
+      });
+      T.hooks.push(label + ' -> ' + value);
+      log('hook ' + label + ' = ' + value);
+      return true;
+    } catch (e) { return false; }
+  }
+
+  function replaceVoid(mm, label) {
+    try {
+      const mp = claim(mm);
+      if (!mp) return false;
+      const cb = new NativeCallback(function () {}, 'void', []);
+      T.keep.push(cb);
+      Interceptor.replace(mp, cb);
+      T.hooks.push(label + ' -> no-op');
+      log('hook ' + label + ' = no-op');
+      return true;
+    } catch (e) { return false; }
+  }
+
+  function hookTomCVR(mm, label) {
+    try {
+      const mp = claim(mm);
+      if (!mp) return false;
+      Interceptor.attach(mp, {
+        onEnter(args) {
+          this.b = args[0];
+          try { this.c = args[1].toInt32(); } catch (e) { this.c = 0; }
+        },
+        onLeave(retval) {
+          try {
+            if (this.b && !this.b.isNull() && this.c > 0) this.b.writeU8(0);
+          } catch (e) {}
+          try { retval.replace(ptr(0)); } catch (e) {}
+        }
+      });
+      T.hooks.push(label + ' -> 0 (reason cleared)');
+      log('hook ' + label + ' = 0 (reason cleared)');
+      return true;
+    } catch (e) { return false; }
+  }
+
+  const TOM_RET = {
+    T_CV: 0, T_FC: 0, MapNativeCVResult: 0,
+    IsFailed: 0, tomahawkCoreIsFailed: 0, tomahawkCoreGetErrorCount: 0
+  };
+
+  function exactTomahawk(F, k, classLabel) {
+    if (!/TomahawkGamePlugin/i.test(classLabel)) return;
+    T.seenTomahawk = true;
+    const it = Memory.alloc(Process.pointerSize);
+    it.writePointer(ptr(0));
+    for (let j = 0; j < 128; j++) {
+      let mm; try { mm = F.meths(k, it); } catch (e) { break; }
+      if (!mm || mm.isNull()) break;
+      const mn = readC(F.mName(mm));
+      if (!mn) continue;
+      let ok = false;
+      if (mn === 'T_CVR') ok = hookTomCVR(mm, classLabel + '.' + mn);
+      else if (mn === 'ForceTerminate') ok = replaceVoid(mm, classLabel + '.' + mn);
+      else if (Object.prototype.hasOwnProperty.call(TOM_RET, mn)) ok = hookRet(mm, classLabel + '.' + mn, TOM_RET[mn]);
+      if (ok) T.exact++;
+    }
+  }
+
+  const NATIVE_RET = {
+    tomahawkCoreIsFailed: 0,
+    tomahawkCoreGetErrorCount: 0,
+    T_CV: 0,
+    T_FC: 0
+  };
+
+  function findExport(name) {
+    try {
+      if (typeof Module.findGlobalExportByName === 'function') {
+        const p = Module.findGlobalExportByName(name);
+        if (p && !p.isNull()) return p;
+      }
+    } catch (e) {}
+    try {
+      const p = Module.findExportByName(null, name);
+      if (p && !p.isNull()) return p;
+    } catch (e) {}
+    return null;
+  }
+
+  function hookTomahawkNative() {
+    if (!T.seenTomahawk) return;
+    for (const nm of Object.keys(NATIVE_RET).concat(['T_CVR'])) {
+      if (T.nativeSeen.has(nm)) continue;
+      const p = findExport(nm);
+      if (!p) continue;
+      T.nativeSeen.add(nm);
+      try {
+        if (nm === 'T_CVR') {
+          Interceptor.attach(p, {
+            onEnter(args) {
+              this.b = args[0];
+              try { this.c = args[1].toInt32(); } catch (e) { this.c = 0; }
+            },
+            onLeave(rv) {
+              try {
+                if (this.b && !this.b.isNull() && this.c > 0) this.b.writeU8(0);
+              } catch (e) {}
+              try { rv.replace(ptr(0)); } catch (e) {}
+            }
+          });
+          T.native++;
+          log('native hook T_CVR = 0 (reason cleared)');
+        } else {
+          const ret = NATIVE_RET[nm];
+          Interceptor.attach(p, {
+            onLeave(rv) { try { rv.replace(ptr(ret)); } catch (e) {} }
+          });
+          T.native++;
+          log('native hook ' + nm + ' = ' + ret);
+        }
+      } catch (e) { T.nativeSeen.delete(nm); }
+    }
   }
 
   const seenImg = new Set();
@@ -222,6 +369,12 @@
         seen.add(key);
         const nm = readC(F.clsName(k));
         const ns = F.kNs ? readC(F.kNs(k)) : '';
+        const fullName = ns ? ns + '.' + nm : nm;
+        if (/TomahawkGamePlugin/i.test(fullName)) {
+          try { exactTomahawk(F, k, fullName); } catch (e) { log('exact error: ' + e); }
+          classes++;
+          continue;
+        }
         if (!CLASS_RE.test(nm) && !CLASS_RE.test(ns)) continue;
         classes++;
         // Hook UnityEngine.Application.genuine as well.
@@ -318,9 +471,12 @@
         try { scan(F, images, seen); } catch (e) { log('scan error: ' + e); }
       }
     }
+    if (T.seenTomahawk) {
+      try { hookTomahawkNative(); } catch (e) { log('native error: ' + e); }
+    }
     // Keep watching for a while: anti-cheat assemblies can load late or on join.
     if (tries < 80 || images.length === 0) setTimeout(step, 2000);
-    else log('done, ' + T.hooks.length + ' hooks on ' + T.classes + ' classes');
+    else log('done, ' + T.hooks.length + ' hooks on ' + T.classes + ' classes, exact=' + T.exact + ', native=' + T.native);
   }
 
   if (typeof Java !== 'undefined' && Java.available) {
