@@ -409,7 +409,18 @@
   }
 
   // On a patched copy the gadget starts before Unity loads libil2cpp.
-  let bootTries = 0;
+  let bootTries = 0, initTries = 0, initBusy = false;
+  function startInit(F) {
+    if (initBusy) return;
+    initBusy = true;
+    try { init(F); initBusy = false; }
+    catch (e) {
+      initBusy = false;
+      initTries++;
+      try { send('[gt] init failed (' + initTries + '): ' + e); } catch (e2) {}
+      if (initTries < 5) setTimeout(() => startInit(F), 4000);
+    }
+  }
   function boot() {
     const F = resolveF();
     let ready = false;
@@ -429,7 +440,9 @@
       setTimeout(boot, 500);
       return;
     }
-    init(F);
+    // A patched copy starts before Unity finishes loading its first scene.
+    // Let the scene settle before starting the menu, so tracking stays free.
+    setTimeout(() => startInit(F), bootTries > 0 ? 5000 : 200);
   }
 
   function init(F) {
@@ -814,12 +827,12 @@
     scroll: 0, maxScroll: 0, viewTop: 0, viewBot: 0, rows: [], tracked: [],
     content: null, panel: null, bg: null, hover: -1, clickAt: 0, hold: false, dragKey: null,
     toggles: {}, status: '', statusAt: 0, speed: 1, jump: 1, lastSpeed: 1, speedKey: '',
-    rigScale: 1, lastRigScale: -1, rigScaleKey: '', rigBase: null,
+    rigScale: 1, lastRigScale: 1, rigScaleKey: '', rigBase: null,
     armReach: 1, armOn: false, armMaxOff: -1, armBaseMax: 1, armSync: {}, armHooked: false,
     armHook: null, armTryAt: 0, armFld: null, armHeadT: null,
     localPtr: null, target: null, pCache: [], pAt: 0, grav: {}, memo: {},
     tick: null, keys: {}, rigNodes: [], rigRends: [], ghostOwner: '', ghostAt: 0,
-    platAt: 0, teleAt: 0, cd: {}, cAt: 0, aimAt: 0, aimLatch: false,
+    platAt: 0, teleAt: 0, cd: {}, cAt: 0, aimAt: 0, aimLatch: false, wasActive: false,
     panelScale: 1, footTx: null, footDefault: '', footShown: '',
     flySpeed: 0, cfgPaths: null, cfgPath: '', cfgRaw: '', cfgAt: 0, cfgLoads: 0, cfgCmdN: 0
   };
@@ -1247,6 +1260,7 @@
     return true;
   }
   function speed() {
+    if (S.speed === 1 && S.lastSpeed === 1) { S.speedKey = ''; return; }
     const b = body(); if (!b || !b.rb) return;
     const key = b.rb.toString();
     if (S.speedKey !== key) {
@@ -1442,6 +1456,11 @@
     } catch (e) { S.armHook = null; }
   }
 
+  function modsOn() {
+    if (S.speed !== 1 || S.lastSpeed !== 1 || S.rigScale !== 1 || S.armOn) return true;
+    for (const k in S.toggles) if (S.toggles[k]) return true;
+    return false;
+  }
   function mods(now) {
     const b = body();
     if (b && b.rb) {
@@ -1497,9 +1516,12 @@
     }
   }
   function aimFire(now) {
+    if (!S.toggles.aimKick && !S.toggles.aimFling && !S.toggles.aimPull) {
+      S.aimLatch = false;
+      return;
+    }
     const on = held('rt');
     if (!on) { S.aimLatch = false; return; }
-    if (!S.toggles.aimKick && !S.toggles.aimFling && !S.toggles.aimPull) return;
     if (S.open) return;
     if (S.aimLatch) return;
     S.aimLatch = true;
@@ -1974,21 +1996,34 @@
     const now = Date.now();
     try { tickConfig(now); } catch (e) {}
     if (S.dead) return;
-    S.localPtr = gtPlayer();
-    if (!S.armHooked) installArmHook();
-    mods(now);
-    contact(now);
-    aimFire(now);
 
     const menu = held('menu');
     if (menu && !S.keys.menu) {
       S.open = !S.open;
       S.scroll = 0;
       S.aimLatch = true;
-      if (S.open) { S.hold = true; S.dragKey = null; S.pAt = 0; setActive(S.panel, true); placePanel(); render(); }
-      else { S.hold = false; S.dragKey = null; clearTracked(); setActive(S.panel, false); }
+      if (S.open) {
+        if (!ensurePanel()) {
+          S.open = false; S.hold = false; S.dragKey = null;
+          say('panel not ready');
+        } else {
+          S.hold = true; S.dragKey = null; S.pAt = 0; setActive(S.panel, true); placePanel(); render();
+        }
+      } else { S.hold = false; S.dragKey = null; clearTracked(); setActive(S.panel, false); }
     }
     S.keys.menu = menu;
+
+    const active = S.open || modsOn();
+    if (active) {
+      S.localPtr = gtPlayer();
+      if (!S.armHooked && (S.toggles.longarms || S.toggles.fly || S.toggles.noclip || S.armOn)) installArmHook();
+      mods(now);
+      contact(now);
+      aimFire(now);
+    } else if (S.wasActive) {
+      S.pCache = []; S.pAt = 0; S.target = null;
+    }
+    S.wasActive = active;
 
     if (S.open) {
       const p = pick();
@@ -2027,8 +2062,12 @@
     if (S.open && S.status && now - S.statusAt >= 2600 && S.footShown !== S.footDefault) {
       footText(S.footDefault);
     }
-    if (held('lstick') && held('rstick') && !S.keys.panic) { S.keys.panic = true; panic(); }
-    if (!held('lstick') || !held('rstick')) S.keys.panic = false;
+    if (now - (S.panicAt || 0) >= 90) {
+      S.panicAt = now;
+      const ls = held('lstick'), rs = held('rstick');
+      if (ls && rs && !S.keys.panic) { S.keys.panic = true; panic(); }
+      S.keys.panic = ls && rs ? S.keys.panic : false;
+    }
   }
 
   // ------------------------------------------------------------- app config
@@ -2159,17 +2198,24 @@
     send('[gt] unloaded');
   }
 
+  function ensurePanel() {
+    if (S.panel && S.bg) return true;
+    try {
+      if (!S.panel) S.panel = empty('gt_root');
+      if (!S.panel) return false;
+      S.bg = prim(5, PW, PH, T().bg, 0.97, 'gt_bg');
+      if (!S.bg) { kill1(S.panel); S.panel = null; return false; }
+      G.callSafe(m.setParent, S.bg.t, [S.panel.t, G.b8(false)]);
+      G.callSafe(m.setLpos, S.bg.t, [G.vec(0, 0, 0)]);
+      setActive(S.panel, false);
+      return true;
+    } catch (e) { return false; }
+  }
+
   globalThis.__GORILLAMENU = { dispose, panic, state: S, dump: dumpHooks };
   bindKeys();
-  S.panel = empty('gt_root');
-  if (!S.panel) throw new Error('panel');
-  S.bg = prim(5, PW, PH, T().bg, 0.97, 'gt_bg');
-  if (!S.bg) throw new Error('panel');
-  G.callSafe(m.setParent, S.bg.t, [S.panel.t, G.b8(false)]);
-  G.callSafe(m.setLpos, S.bg.t, [G.vec(0, 0, 0)]);
-  setActive(S.panel, false);
-  try { tickConfig(Date.now()); } catch (e) {}
   S.tick = setInterval(tick, 33);
+  try { tickConfig(Date.now()); } catch (e) {}
   send('[gt] GOLDENEYES ' + VERSION + ' up, input ' + BSRC + ' player=' + (GC.Player ? clsLabel(GC.Player) : 'missing') + ' cfg=' + (S.cfgPath || 'waiting'));
   }
 

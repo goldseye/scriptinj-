@@ -428,7 +428,18 @@
   }
 
   // On a patched copy the gadget starts before Unity loads libil2cpp.
-  let bootTries = 0;
+  let bootTries = 0, initTries = 0, initBusy = false;
+  function startInit(F) {
+    if (initBusy) return;
+    initBusy = true;
+    try { init(F); initBusy = false; }
+    catch (e) {
+      initBusy = false;
+      initTries++;
+      try { send('[wd] init failed (' + initTries + '): ' + e); } catch (e2) {}
+      if (initTries < 5) setTimeout(() => startInit(F), 4000);
+    }
+  }
   function boot() {
     const F = resolveF();
     let ready = false;
@@ -448,7 +459,9 @@
       setTimeout(boot, 500);
       return;
     }
-    init(F);
+    // A patched copy starts before Unity finishes loading its first scene.
+    // Let the scene settle before starting the menu, so tracking stays free.
+    setTimeout(() => startInit(F), bootTries > 0 ? 5000 : 200);
   }
 
   function init(F) {
@@ -3224,7 +3237,8 @@
       classify();
       buildDump();
       pruneToggles();
-      scanGuns(true);
+      // Gun names use Unity prefab calls. Leave that to ensureGuns() when the
+      // menu or an action needs it, after the game has finished loading.
       const summary = '[wd:scan] images=' + D.imageCount + ' classes=' + D.classCount + ' matches=' + D.names.length +
         ' dumped=' + D.list.length + ' player=' + (D.player ? D.player.name : 'none') +
         ' recoil=' + D.weaponHooks.recoil.length + ' spread=' + D.weaponHooks.spread.length + ' ammo=' + D.weaponHooks.ammo.length +
@@ -3761,8 +3775,14 @@
       S.open = !S.open;
       S.scroll = 0;
       S.aimLatch = true;
-      if (S.open) { S.hold = true; S.dragKey = null; setActive(S.panel, true); placePanel(); render(); }
-      else { S.hold = false; S.dragKey = null; clearTracked(); setActive(S.panel, false); }
+      if (S.open) {
+        if (!ensurePanel()) {
+          S.open = false; S.hold = false; S.dragKey = null;
+          say('panel not ready');
+        } else {
+          S.hold = true; S.dragKey = null; setActive(S.panel, true); placePanel(); render();
+        }
+      } else { S.hold = false; S.dragKey = null; clearTracked(); setActive(S.panel, false); }
     }
     S.keys.menu = menu;
 
@@ -3822,8 +3842,12 @@
     }
 
     // panic chord
-    if (held('lstick') && held('rstick') && !S.keys.panic) { S.keys.panic = true; panic(); }
-    if (!held('lstick') || !held('rstick')) S.keys.panic = false;
+    if (now - (S.panicAt || 0) >= 90) {
+      S.panicAt = now;
+      const ls = held('lstick'), rs = held('rstick');
+      if (ls && rs && !S.keys.panic) { S.keys.panic = true; panic(); }
+      S.keys.panic = ls && rs ? S.keys.panic : false;
+    }
   }
 
   // -------------------------------------------------------------------- boot
@@ -3850,7 +3874,7 @@
     if (D.lines.length && (!quiet || D.player)) autoDumped = true;
     autoTries++;
     // Retry a few times if the game domain or player class was not ready yet.
-    if (!S.dead && autoTries < 3 && (!D.player || !D.list.length || !D.guns.length)) setTimeout(autoScan, 6000);
+    if (!S.dead && autoTries < 3 && (!D.player || !D.list.length)) setTimeout(autoScan, 8000);
   }
 
   globalThis.__WARDRAFT = {
@@ -3861,17 +3885,25 @@
     dropGrenade: () => throwGrenade(true), spawnGrenade: () => throwGrenade(false),
     unban: unbanSet, wristAim: wristAimPoint
   };
+  function ensurePanel() {
+    if (S.panel && S.bg) return true;
+    try {
+      if (!S.panel) S.panel = empty('wd_root');
+      if (!S.panel) return false;
+      S.bg = prim(5, PW, PH, T().bg, 0.97, 'wd_bg');
+      if (!S.bg) { kill1(S.panel); S.panel = null; return false; }
+      G.callSafe(m.setParent, S.bg.t, [S.panel.t, G.b8(false)]);
+      G.callSafe(m.setLpos, S.bg.t, [G.vec(0, 0, 0)]);
+      setActive(S.panel, false);
+      return true;
+    } catch (e) { return false; }
+  }
+
   bindKeys();
-  S.panel = empty('wd_root');
-  if (!S.panel) throw new Error('panel');
-  S.bg = prim(5, PW, PH, T().bg, 0.97, 'wd_bg');
-  if (!S.bg) throw new Error('panel');
-  G.callSafe(m.setParent, S.bg.t, [S.panel.t, G.b8(false)]);
-  G.callSafe(m.setLpos, S.bg.t, [G.vec(0, 0, 0)]);
-  setActive(S.panel, false);
   S.tick = setInterval(tick, 33);
   send('[wd] WARDRAFT ' + VERSION + ' up, input ' + BSRC + ', auto hook scan armed');
-  setTimeout(autoScan, 1500);
+  // Wait for the game to finish loading before the first metadata scan.
+  setTimeout(autoScan, bootTries > 0 ? 10000 : 3000);
   }
 
   boot();

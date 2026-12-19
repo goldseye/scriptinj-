@@ -423,7 +423,18 @@
 
   // On a patched copy the gadget starts before Unity loads libil2cpp.
   // Wait for the library and its domain, then start the menu.
-  let bootTries = 0;
+  let bootTries = 0, initTries = 0, initBusy = false;
+  function startInit(F) {
+    if (initBusy) return;
+    initBusy = true;
+    try { init(F); initBusy = false; }
+    catch (e) {
+      initBusy = false;
+      initTries++;
+      try { send('[ge] init failed (' + initTries + '): ' + e); } catch (e2) {}
+      if (initTries < 5) setTimeout(() => startInit(F), 4000);
+    }
+  }
   function boot() {
     const F = resolveF();
     let ready = false;
@@ -443,7 +454,9 @@
       setTimeout(boot, 500);
       return;
     }
-    init(F);
+    // A patched copy starts before Unity finishes loading its first scene.
+    // Let the scene settle before starting the menu, so tracking stays free.
+    setTimeout(() => startInit(F), bootTries > 0 ? 5000 : 200);
   }
 
   function init(F) {
@@ -1164,6 +1177,7 @@
   }
   function tickSpeed() {
     if (!m.getVel || !m.vel) return;
+    if (S.speed <= 1.001 && S.speedApplied <= 1.001) { S.speedOut = null; return; }
     const rb = playerRb();
     if (!rb) { S.speedKey = ''; S.speedOut = null; S.speedApplied = 1; return; }
     const key = rb.toString();
@@ -1995,11 +2009,17 @@
       S.scroll = 0;
       S.clickAt = 0;
       if (S.open) {
-        S.hold = true; S.dragKey = null; S.tgtAt = 0;
-        S.page = 'home';
-        setActive(S.panel, true);
-        placePanel();
-        render();
+        if (!ensurePanel()) {
+          S.open = false;
+          S.hold = false; S.dragKey = null;
+          say('panel not ready');
+        } else {
+          S.hold = true; S.dragKey = null; S.tgtAt = 0;
+          S.page = 'home';
+          setActive(S.panel, true);
+          placePanel();
+          render();
+        }
       } else {
         S.hold = false; S.dragKey = null;
         clearTracked();
@@ -2047,27 +2067,32 @@
     if (S.open && S.status && now - S.statusAt >= 2600 && S.footShown !== S.footDefault) {
       footText(S.footDefault);
     }
-    const ls = held('lstick'), rs = held('rstick');
-    if (ls && rs && !S.keys.panic) { S.keys.panic = true; panic(); }
-    if (!ls || !rs) S.keys.panic = false;
+    if (now - (S.panicAt || 0) >= 90) {
+      S.panicAt = now;
+      const ls = held('lstick'), rs = held('rstick');
+      if (ls && rs && !S.keys.panic) { S.keys.panic = true; panic(); }
+      if (!ls || !rs) S.keys.panic = false;
+    }
   }
   function tickMods() {
     const now = Date.now();
-    const root = ensureRoot();
-    const dt = deltaTime();
-    if (S.toggles.fly && !S.open && held('rg') && root) {
-      const cam = camT();
-      if (cam) {
-        const f = fwdOf(cam), p = posOfT(root);
-        const sp = FLY_SPEED * (1 + (S.speed - 1) * 0.5) * dt;
-        G.callSafe(m.setPos, root, [G.vec(p.x + f.x * sp, p.y + f.y * sp, p.z + f.z * sp)]);
-        const rb = playerRb();
-        if (rb && m.vel) G.callSafe(m.vel, rb, [G.vec(0, 0, 0)]);
+    if (S.toggles.fly && !S.open) {
+      const root = ensureRoot();
+      if (root && held('rg')) {
+        const cam = camT();
+        if (cam) {
+          const dt = deltaTime();
+          const f = fwdOf(cam), p = posOfT(root);
+          const sp = FLY_SPEED * (1 + (S.speed - 1) * 0.5) * dt;
+          G.callSafe(m.setPos, root, [G.vec(p.x + f.x * sp, p.y + f.y * sp, p.z + f.z * sp)]);
+          const rb = playerRb();
+          if (rb && m.vel) G.callSafe(m.vel, rb, [G.vec(0, 0, 0)]);
+        }
       }
     }
-    if (S.gravMode !== 'normal' || S.gravApplied !== 'normal') applyGravity(false);
+    if (S.gravMode !== 'normal' || (S.gravApplied && S.gravApplied !== 'normal')) applyGravity(false);
     tickNoclip();
-    tickSpeed();
+    if (S.speed > 1.001 || S.speedApplied > 1.001) tickSpeed();
     if (S.toggles.plat) platformTick(now);
   }
   function tick() {
@@ -2093,18 +2118,26 @@
     send('[ug] unloaded');
   }
 
+  function ensurePanel() {
+    if (S.panel && S.bg) return true;
+    try {
+      if (!S.panel) S.panel = empty('ug_root');
+      if (!S.panel) return false;
+      S.bg = prim(5, PW, PH, T().bg, 0.97, 'ug_bg');
+      if (!S.bg) { kill1(S.panel); S.panel = null; return false; }
+      G.callSafe(m.setParent, S.bg.t, [S.panel.t, G.b8(false)]);
+      G.callSafe(m.setLpos, S.bg.t, [G.vec(0, 0, 0)]);
+      setActive(S.panel, false);
+      return true;
+    } catch (e) { return false; }
+  }
+
   bindKeys();
   globalThis.__UGMENU = { dispose: dispose, panic: panic, state: S, dump: dumpClasses, targets: () => targets(true) };
-  S.panel = empty('ug_root');
-  if (!S.panel) throw new Error('panel');
-  S.bg = prim(5, PW, PH, T().bg, 0.97, 'ug_bg');
-  if (!S.bg) throw new Error('panel');
-  G.callSafe(m.setParent, S.bg.t, [S.panel.t, G.b8(false)]);
-  G.callSafe(m.setLpos, S.bg.t, [G.vec(0, 0, 0)]);
-  setActive(S.panel, false);
   S.tick = setInterval(tick, 33);
-  const cs0 = candidates();
-  send('[ug] UG ' + VERSION + ' up, input ' + BSRC + ' classes=' + cs0.length + ' root=' + !!ensureRoot());
+  let cs0 = [];
+  try { cs0 = candidates(); } catch (e) {}
+  send('[ug] UG ' + VERSION + ' up, input ' + BSRC + ' classes=' + cs0.length);
   }
 
   boot();

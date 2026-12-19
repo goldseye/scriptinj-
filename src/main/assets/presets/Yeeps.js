@@ -411,7 +411,18 @@
   }
 
   // On a patched copy the gadget starts before Unity loads libil2cpp.
-  let bootTries = 0;
+  let bootTries = 0, initTries = 0, initBusy = false;
+  function startInit(F) {
+    if (initBusy) return;
+    initBusy = true;
+    try { init(F); initBusy = false; }
+    catch (e) {
+      initBusy = false;
+      initTries++;
+      try { send('[menu] init failed (' + initTries + '): ' + e); } catch (e2) {}
+      if (initTries < 5) setTimeout(() => startInit(F), 4000);
+    }
+  }
   function boot() {
     const F = resolveF();
     let ready = false;
@@ -431,7 +442,9 @@
       setTimeout(boot, 500);
       return;
     }
-    init(F);
+    // A patched copy starts before Unity finishes loading its first scene.
+    // Let the scene settle before starting the menu, so tracking stays free.
+    setTimeout(() => startInit(F), bootTries > 0 ? 5000 : 200);
   }
 
   function init(F) {
@@ -743,7 +756,7 @@
     localPtr: null, target: null, pCache: [], pAt: 0, cd: {}, memo: {}, grav: {},
     aimLatch: false, aimAt: 0, cAt: 0, burstQ: [], burstT: 0, tick: null, keys: {},
     kb: null, kbAt: 0, rigNodes: [], ghostOwner: '', ghostAt: 0, platAt: 0, panelScale: 1,
-    footTx: null, footDefault: '', footShown: ''
+    footTx: null, footDefault: '', footShown: '', wasActive: false
   };
   const T = () => THEMES[S.theme];
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -1343,6 +1356,7 @@ mobSpawnEgg_grazingYak mobSpawnEgg_wasp mobSpawnEgg_bitingBat mobSpawnEgg_grazin
 
   // --------------------------------------------------------------------- mods
   function speed() {
+    if (S.speed === 1 && S.lastSpeed === 1) { S.speedKey = ''; return; }
     const b = body(); if (!b || !b.rb) return;
     const key = b.rb.toString();
     if (S.speedKey !== key) {
@@ -1359,6 +1373,7 @@ mobSpawnEgg_grazingYak mobSpawnEgg_wasp mobSpawnEgg_bitingBat mobSpawnEgg_grazin
     G.callSafe(m.vel, b.rb, [G.vec(v.x * ratio, v.y, v.z * ratio)]);
   }
   function scaleBody() {
+    if (S.scale === 1 && S.arms === 1 && S.lastScale === 1 && S.lastArms === 1) { S.scaleKey = ''; return; }
     const b = body(); if (!b) return;
     const t = tfAny(b.p); if (!t) return;
     const key = b.p.toString();
@@ -1491,14 +1506,21 @@ mobSpawnEgg_grazingYak mobSpawnEgg_wasp mobSpawnEgg_bitingBat mobSpawnEgg_grazin
   }
   function dropPlatforms() { while (PLAT.length) kill1(PLAT.pop()); }
 
+  function modsOn() {
+    if (S.speed !== 1 || S.lastSpeed !== 1 || S.scale !== 1 || S.arms !== 1 || S.burstQ.length) return true;
+    for (const k in S.toggles) if (S.toggles[k]) return true;
+    return false;
+  }
   function mods(now) {
-    const b = body();
-    if (b && b.rb) {
-      if (S.toggles.noclip) G.callSafe(m.kin, b.rb, [G.b8(true)]);
-      if (S.toggles.fly) {
-        const c = camT();
-        const f = c ? fwdOf(c) : { x: 0, y: 0, z: 1 };
-        G.callSafe(m.vel, b.rb, [G.vec(f.x * 3, f.y * 3 + 1.2, f.z * 3)]);
+    if (S.toggles.noclip || S.toggles.fly) {
+      const b = body();
+      if (b && b.rb) {
+        if (S.toggles.noclip) G.callSafe(m.kin, b.rb, [G.b8(true)]);
+        if (S.toggles.fly) {
+          const c = camT();
+          const f = c ? fwdOf(c) : { x: 0, y: 0, z: 1 };
+          G.callSafe(m.vel, b.rb, [G.vec(f.x * 3, f.y * 3 + 1.2, f.z * 3)]);
+        }
       }
     }
     if (S.toggles.plat && now - (S.platAt || 0) > 120) { S.platAt = now; platform(); }
@@ -1563,9 +1585,12 @@ mobSpawnEgg_grazingYak mobSpawnEgg_wasp mobSpawnEgg_bitingBat mobSpawnEgg_grazin
     }
   }
   function aimFire(now) {
+    if (!S.toggles.aimKick && !S.toggles.aimFling && !S.toggles.aimKill) {
+      S.aimLatch = false;
+      return;
+    }
     const on = held('rt');
     if (!on) { S.aimLatch = false; return; }
-    if (!S.toggles.aimKick && !S.toggles.aimFling && !S.toggles.aimKill) return;
     if (S.open || S.kb) return;
     if (S.aimLatch) return;
     S.aimLatch = true;
@@ -2050,11 +2075,6 @@ mobSpawnEgg_grazingYak mobSpawnEgg_wasp mobSpawnEgg_bitingBat mobSpawnEgg_grazin
   function tick() {
     if (S.dead) return;
     const now = Date.now();
-    S.localPtr = localPlayer();
-    mods(now);
-    contact(now);
-    aimFire(now);
-    if (S.kb) kbPoll(now);
 
     const menu = held('menu');
     if (menu && !S.keys.menu) {
@@ -2062,10 +2082,28 @@ mobSpawnEgg_grazingYak mobSpawnEgg_wasp mobSpawnEgg_bitingBat mobSpawnEgg_grazin
       S.scroll = 0;
       S.aimLatch = true;
       kbClose();
-      if (S.open) { S.hold = true; S.dragKey = null; setActive(S.panel, true); placePanel(); render(); }
-      else { S.hold = false; S.dragKey = null; clearTracked(); setActive(S.panel, false); }
+      if (S.open) {
+        if (!ensurePanel()) {
+          S.open = false; S.hold = false; S.dragKey = null;
+          say('panel not ready');
+        } else {
+          S.hold = true; S.dragKey = null; setActive(S.panel, true); placePanel(); render();
+        }
+      } else { S.hold = false; S.dragKey = null; clearTracked(); setActive(S.panel, false); }
     }
     S.keys.menu = menu;
+
+    const active = S.open || modsOn();
+    if (active) {
+      S.localPtr = localPlayer();
+      mods(now);
+      contact(now);
+      aimFire(now);
+      if (S.kb) kbPoll(now);
+    } else if (S.wasActive) {
+      S.pCache = []; S.pAt = 0; S.target = null;
+    }
+    S.wasActive = active;
 
     if (S.open) {
       const p = pick();
@@ -2106,8 +2144,12 @@ mobSpawnEgg_grazingYak mobSpawnEgg_wasp mobSpawnEgg_bitingBat mobSpawnEgg_grazin
     }
 
     // panic chord
-    if (held('lstick') && held('rstick') && !S.keys.panic) { S.keys.panic = true; panic(); }
-    if (!held('lstick') || !held('rstick')) S.keys.panic = false;
+    if (now - (S.panicAt || 0) >= 90) {
+      S.panicAt = now;
+      const ls = held('lstick'), rs = held('rstick');
+      if (ls && rs && !S.keys.panic) { S.keys.panic = true; panic(); }
+      S.keys.panic = ls && rs ? S.keys.panic : false;
+    }
   }
 
   // -------------------------------------------------------------------- boot
@@ -2125,15 +2167,22 @@ mobSpawnEgg_grazingYak mobSpawnEgg_wasp mobSpawnEgg_bitingBat mobSpawnEgg_grazin
     send('[menu] unloaded');
   }
 
+  function ensurePanel() {
+    if (S.panel && S.bg) return true;
+    try {
+      if (!S.panel) S.panel = empty('ye_root');
+      if (!S.panel) return false;
+      S.bg = prim(5, PW, PH, T().bg, 0.97, 'ye_bg');
+      if (!S.bg) { kill1(S.panel); S.panel = null; return false; }
+      G.callSafe(m.setParent, S.bg.t, [S.panel.t, G.b8(false)]);
+      G.callSafe(m.setLpos, S.bg.t, [G.vec(0, 0, 0)]);
+      setActive(S.panel, false);
+      return true;
+    } catch (e) { return false; }
+  }
+
   globalThis.__YEETWORK = { dispose, panic, state: S, spawn: spawnId };
   bindKeys();
-  S.panel = empty('ye_root');
-  if (!S.panel) throw new Error('panel');
-  S.bg = prim(5, PW, PH, T().bg, 0.97, 'ye_bg');
-  if (!S.bg) throw new Error('panel');
-  G.callSafe(m.setParent, S.bg.t, [S.panel.t, G.b8(false)]);
-  G.callSafe(m.setLpos, S.bg.t, [G.vec(0, 0, 0)]);
-  setActive(S.panel, false);
   S.tick = setInterval(tick, 33);
   send('[menu] YEETWORK ' + VERSION + ' up, input ' + BSRC);
   }

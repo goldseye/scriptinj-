@@ -512,7 +512,18 @@
     return F;
   }
 
-  let bootTries = 0;
+  let bootTries = 0, initTries = 0, initBusy = false;
+  function startInit(F) {
+    if (initBusy) return;
+    initBusy = true;
+    try { init(F); initBusy = false; }
+    catch (e) {
+      initBusy = false;
+      initTries++;
+      try { send('[goldeneyes] init failed (' + initTries + '): ' + e); } catch (e2) {}
+      if (initTries < 5) setTimeout(() => startInit(F), 4000);
+    }
+  }
   function boot() {
     let F = null;
     try { F = resolveF(); } catch (e) { F = null; }
@@ -533,7 +544,9 @@
       setTimeout(boot, 500);
       return;
     }
-    try { init(F); } catch (e) { try { send('[goldeneyes] init failed: ' + e); } catch (e2) {} }
+    // A patched copy starts before Unity finishes loading its first scene.
+    // Let the scene settle before starting the menu, so tracking stays free.
+    setTimeout(() => startInit(F), bootTries > 0 ? 5000 : 200);
   }
 
   function init(F) {
@@ -3656,9 +3669,14 @@
         S.clickAt = 0; S.hold = false; S.dragId = '';
         if (S.open) {
           S.tab = 0; S.scroll = 0; S.status = '';
-          placePanel();
-          setActive(S.panel, true);
-          render();
+          if (!ensurePanel()) {
+            S.open = false; S.hold = false; S.dragId = '';
+            say('panel not ready');
+          } else {
+            placePanel();
+            setActive(S.panel, true);
+            render();
+          }
         } else {
           clearTracked();
           setActive(S.panel, false);
@@ -3796,15 +3814,22 @@
       }
     } catch (e) {}
     bindKeys();
+    function ensurePanel() {
+      if (S.panel && S.bg) return true;
+      try {
+        if (!S.panel) S.panel = empty('goldeneyes_root');
+        if (!S.panel) return false;
+        S.panel.t = S.panel.t || G.callSafe(m.goTr, S.panel.o, []);
+        S.bg = prim(5, PW, PH, COL.bg, 0.98, 'goldeneyes_bg');
+        if (!S.bg) { kill1(S.panel); S.panel = null; return false; }
+        G.callSafe(m.setParent, S.bg.t, [S.panel.t, G.b8(false)]);
+        G.callSafe(m.setLpos, S.bg.t, [G.vec(0, 0, 0)]);
+        setActive(S.panel, false);
+        return true;
+      } catch (e) { return false; }
+    }
+
     globalThis.__GOLDENEYES_MENU = { dispose: dispose, panic: panic, state: S };
-    S.panel = empty('goldeneyes_root');
-    if (!S.panel) throw new Error('panel');
-    S.panel.t = S.panel.t || G.callSafe(m.goTr, S.panel.o, []);
-    S.bg = prim(5, PW, PH, COL.bg, 0.98, 'goldeneyes_bg');
-    if (!S.bg) throw new Error('panel bg');
-    G.callSafe(m.setParent, S.bg.t, [S.panel.t, G.b8(false)]);
-    G.callSafe(m.setLpos, S.bg.t, [G.vec(0, 0, 0)]);
-    setActive(S.panel, false);
     tickConfig(Date.now());
     S.tickId = setInterval(tick, 33);
     let imgN = 0, candN = 0;

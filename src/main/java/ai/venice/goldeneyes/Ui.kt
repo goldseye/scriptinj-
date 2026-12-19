@@ -267,6 +267,7 @@ fun App(ctx: Context) {
     var defaultName by remember { mutableStateOf(Prefs.defaultScript(ctx)) }
     var pickScripts by remember { mutableStateOf(listOf(defaultName)) }
     var pickMods by remember { mutableStateOf(listOf<String>()) }
+    var pickAuto by remember { mutableStateOf(false) }
     var pickFilter by remember { mutableStateOf("") }
     var pickHint by remember { mutableStateOf("") }
     var injectSeed by remember { mutableStateOf<String?>(null) }
@@ -541,13 +542,14 @@ fun App(ctx: Context) {
                                         onOpenBuild = { scr = Pg.WORK },
                                         onTile = { which ->
                                             when (which) {
-                                                1 -> { mode = 1; pickScripts = listOf(defaultName); pickInstall = installAfter; pickFilter = ""; pickHint = ""; scr = Pg.PICK }
+                                                1 -> { mode = 1; pickScripts = listOf(defaultName); pickMods = emptyList(); pickAuto = true; pickInstall = installAfter; pickFilter = ""; pickHint = ""; scr = Pg.PICK }
                                                 2 -> openLive()
                                                 3 -> scr = Pg.SCRIPTS
                                                 4 -> {
                                                     if (root == Root.St.READY || link.connected) {
                                                         mode = 2
                                                         pickScripts = listOf(defaultName)
+                                                        pickAuto = true
                                                         pickInstall = true
                                                         pickFilter = ""
                                                         pickHint = ""
@@ -586,7 +588,7 @@ fun App(ctx: Context) {
                                         error = scanError,
                                         title = if (mode == 1) (if (pickScripts.isEmpty()) "Which game do you want to mod with DLL mods?" else "Which game do you want to mod?") else "Which game should start with mods?",
                                         scripts = pickScripts,
-                                        onScripts = { pickScripts = it },
+                                        onScripts = { pickAuto = false; pickScripts = it },
                                         install = pickInstall,
                                         showInstall = mode == 1,
                                         onInstall = { pickInstall = it },
@@ -604,6 +606,28 @@ fun App(ctx: Context) {
                                                 scr = Pg.WORK
                                                 return@onPick
                                             }
+                                            // The starting mod may belong to one game only. If the
+                                            // user did not pick a mod for this game, use the
+                                            // one built for it and never another game's mod.
+                                            var runScripts = pickScripts
+                                            if (pickAuto) {
+                                                val gamePick = gameModFor(ctx, t.pkg, t.label)?.takeIf { File(presetDir(ctx), it).isFile }
+                                                val genericSeed = (defaultName == "goldeneyes.js" || defaultName == "menu.js") && File(presetDir(ctx), defaultName).isFile
+                                                val auto = when {
+                                                    gamePick != null -> listOf(gamePick)
+                                                    genericSeed -> listOf(defaultName)
+                                                    else -> emptyList()
+                                                }
+                                                if (auto.isEmpty() && (mode == 2 || pickMods.isEmpty())) {
+                                                    pickHint = "No mod is built for ${t.label}. Pick a mod above, then tap the game again."
+                                                    say(pickHint, false)
+                                                    return@onPick
+                                                }
+                                                runScripts = auto
+                                                pickScripts = auto
+                                            }
+                                            val scriptsToRun = runScripts
+                                            val modsToRun = if (mode == 1) pickMods else emptyList()
                                             note = ""
                                             prog = null
                                             resultOk = true
@@ -612,21 +636,21 @@ fun App(ctx: Context) {
                                             patchJob = scope.launch {
                                                 val runKind = if (mode == 1) "patch" else "spawn"
                                                 val runLabel = t.label
-                                                val runExtras = (pickScripts + (if (mode == 1) pickMods else emptyList()))
+                                                val runExtras = (scriptsToRun + modsToRun)
                                                     .joinToString(" + ")
                                                 var cancelled = false
                                                 val self = coroutineContext[Job]
                                                 busy = true
                                                 try {
-                                                    val modsForPatch = if (mode == 1) pickMods else emptyList()
-                                                    if (pickScripts.isEmpty() && modsForPatch.isEmpty()) {
+                                                    val modsForPatch = modsToRun
+                                                    if (scriptsToRun.isEmpty() && modsForPatch.isEmpty()) {
                                                         note = if (mode == 1) "pick at least one script or dll mod" else "pick at least one script"
                                                         resultOk = false
                                                         Log.d(note)
                                                         return@launch
                                                     }
                                                     val parts = ArrayList<String>()
-                                                    for (n in pickScripts) {
+                                                    for (n in scriptsToRun) {
                                                         val scriptFile = File(presetDir(ctx), n)
                                                         if (!scriptFile.isFile) {
                                                             note = "the picked script $n is missing, pick one again"
@@ -732,6 +756,7 @@ fun App(ctx: Context) {
                                             when (dest) {
                                                 "patch" -> {
                                                     mode = 1
+                                                    pickAuto = false
                                                     pickScripts = listOf(name)
                                                     pickInstall = installAfter
                                                     pickFilter = ""
@@ -741,6 +766,7 @@ fun App(ctx: Context) {
                                                 "spawn" -> {
                                                     if (root == Root.St.READY || link.connected) {
                                                         mode = 2
+                                                        pickAuto = false
                                                         pickScripts = listOf(name)
                                                         pickInstall = true
                                                         pickFilter = ""
@@ -807,6 +833,7 @@ fun App(ctx: Context) {
                                         onPatch = {
                                             val present = Mods.list(ctx).map { it.name }.toSet()
                                             mode = 1
+                                            pickAuto = false
                                             pickScripts = emptyList()
                                             pickMods = pickMods.filter { it in present }
                                             pickInstall = installAfter
@@ -822,6 +849,7 @@ fun App(ctx: Context) {
                                         onSay = ::say,
                                         onPatch = {
                                             mode = 1
+                                            pickAuto = false
                                             pickScripts = listOf("goldeneyes.js")
                                             pickInstall = installAfter
                                             pickFilter = ""
