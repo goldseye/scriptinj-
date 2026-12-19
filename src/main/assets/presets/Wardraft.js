@@ -1,5 +1,5 @@
 // ============================================================================
-//  WARDRAFT v1.3  —  adaptive VR panel + metadata-verified IL2CPP hooks
+//  WARDRAFT v1.4  —  adaptive VR panel + metadata-verified IL2CPP hooks
 //  loader: goldseye/scriptinj-    install: src/main/assets/presets/Wardraft.js
 // ============================================================================
 //  Hook classes and signatures below were verified from the WARDRAFT 1.0.0
@@ -7,7 +7,7 @@
 //  Magazine, TubeMagazine, ItemNetwork/ItemPrefabLibrary, ArsenalStore,
 //  HubVerdicts and related classes. Runtime scans only supply catalog/prefab
 //  fallbacks. WARDRAFT 1.0.0 has no client-side kick method in its metadata.
-//  Movement and rig toggles are restored by PANIC. Weapon writes stop on panic.
+//  Movement, rig and ESP toggles are restored by PANIC. Weapon writes stop on panic.
 // ============================================================================
 
 // GE-ANTIBAN-START
@@ -330,7 +330,7 @@
 
   const PW = 0.40, PH = 0.30, ROW_H = 0.026, ROW_GAP = 0.002;
   const ROWS = 5, VIEW_H = ROWS * ROW_H + (ROWS - 1) * ROW_GAP;
-  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v1.3';
+  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v1.4';
   const CHAR_SIZE = 0.0028;
   const PTR64 = Process.pointerSize === 8;
   const BOX = PTR64 ? 0x10 : 0x8;
@@ -338,6 +338,12 @@
   const ARRLEN = PTR64 ? 0x18 : 0xc, ARR0 = PTR64 ? 0x20 : 0x10;
   const LIST_W = PW - 0.06;
   const TOUCH_R = 0.85, TOUCH_CD = 450, AIM_DEG = 13, AIM_MAX = 30, AIM_CD = 350;
+  const ESP_COLS = [
+    { name: 'PINK', hex: '#FF1AD9', r: 1, g: 0.1, b: 0.85 },
+    { name: 'CYAN', hex: '#00F0FF', r: 0, g: 0.94, b: 1 },
+    { name: 'LIME', hex: '#7CFF00', r: 0.49, g: 1, b: 0 },
+    { name: 'GOLD', hex: '#FFD400', r: 1, g: 0.83, b: 0 }
+  ];
   // Unity KeyCode.JoystickButton0 is 350; 357 is Start on Oculus Touch.
   const LEGACY = { menu: 357, a: 350, b: 351, lg: 354, rg: 355, lstick: 358, rstick: 359 };
 
@@ -626,7 +632,10 @@
     scale: G.meth(TR, 'set_localScale', 1),
     prim: G.meth(GO, 'CreatePrimitive', 1), active: G.meth(GO, 'SetActive', 1),
     addComp: G.meth(GO, 'AddComponent', 1),
-    mat: G.meth(RN, 'get_material', 0), col: G.meth(MT, 'set_color', 1),
+    mat: G.meth(RN, 'get_material', 0), mats: G.meth(RN, 'get_materials', 0),
+    col: G.meth(MT, 'set_color', 1), colGet: G.meth(MT, 'get_color', 0),
+    colGetName: G.meth(MT, 'GetColor', 1), hasProp: G.meth(MT, 'HasProperty', 1), colName: null,
+    compsInChild: G.meth(CP, 'GetComponentsInChildren', 1) || G.meth(GO, 'GetComponentsInChildren', 1),
     main: G.meth(CM, 'get_main', 0), trig: G.meth(CO, 'set_isTrigger', 1),
     vel: G.meth(RB, 'set_velocity', 1), getVel: G.meth(RB, 'get_velocity', 0), kin: G.meth(RB, 'set_isKinematic', 1),
     grav: G.meth(RB, 'set_useGravity', 1),
@@ -735,6 +744,14 @@
              G.meth(FT, 'CreateDynamicFontFromOSFont', 2);
     m.key = scanMethod(IN, 'GetKey', 1, (mm) => paramType(mm, 0) !== 0x0e) ||
             G.meth(IN, 'GetKey', 1);
+    const sc = scanMethod(MT, 'SetColor', 2, (mm) => paramType(mm, 0) === 0x0e);
+    if (sc) m.colName = sc;
+    const gcn = scanMethod(MT, 'GetColor', 1, (mm) => paramType(mm, 0) === 0x0e);
+    if (gcn) m.colGetName = gcn;
+    const hp = scanMethod(MT, 'HasProperty', 1, (mm) => paramType(mm, 0) === 0x0e);
+    if (hp) m.hasProp = hp;
+    const gc = scanMethod(CP, 'GetComponentsInChildren', 1, (mm) => paramType(mm, 0) !== 0x02);
+    if (gc) m.compsInChild = gc;
   }
   m.inst1 = instMethod(1);
   m.inst2 = instMethod(2);
@@ -750,7 +767,8 @@
     localPtr: null, target: null, pCache: [], pAt: 0, cd: {}, grav: {},
     aimLatch: false, aimAt: 0, cAt: 0, tick: null, keys: {},
     rigNodes: [], ghostOwner: '', ghostAt: 0, panelScale: 1, selfGrav: false, platAt: 0,
-    footTx: null, footDefault: '', footShown: ''
+    footTx: null, footDefault: '', footShown: '',
+    espAt: 0, espCol: 0, tinted: new Map(), tags: new Map()
   };
   const T = () => THEMES[S.theme];
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -855,7 +873,7 @@
     G.callSafe(m.tCol, h.tm, [cp]);
   }
 
-  function text(str, size, c, anchor, align) {
+  function text(str, size, c, anchor, align, charSize) {
     const go = empty(null);
     if (!go) return null;
     const tm = G.callSafe(m.addComp, go.o, [G.type(TM)]);
@@ -863,7 +881,7 @@
     const f = fontFor(size);
     if (f) G.callSafe(m.tFont, tm, [f]);
     G.callSafe(m.tSize, tm, [G.i32(size)]);
-    G.callSafe(m.tChar, tm, [G.f32(CHAR_SIZE)]);
+    G.callSafe(m.tChar, tm, [G.f32(charSize === undefined ? CHAR_SIZE : charSize)]);
     G.callSafe(m.tAnchor, tm, [G.i32(anchor === undefined ? 3 : anchor)]);
     G.callSafe(m.tAlign, tm, [G.i32(align === undefined ? 0 : align)]);
     const js = jstr(String(str));
@@ -2474,6 +2492,178 @@
     speed(); scaleBody(); applyWeaponMods();
   }
 
+  // --------------------------------------------------------------------- ESP
+  function boxedColor(r) {
+    if (!r || r.isNull() || LAST_THREW) return null;
+    try {
+      return {
+        r: r.add(BOX).readFloat(),
+        g: r.add(BOX + 4).readFloat(),
+        b: r.add(BOX + 8).readFloat(),
+        a: r.add(BOX + 12).readFloat()
+      };
+    } catch (e) { return null; }
+  }
+  function readColor(mm) {
+    if (m.hasProp && m.colGetName) {
+      const nm = jstr('_BaseColor');
+      if (nm) {
+        const h = G.callSafe(m.hasProp, mm, [nm]);
+        if (h && !h.isNull() && !LAST_THREW && G.bool(h)) {
+          const c = boxedColor(G.callSafe(m.colGetName, mm, [nm]));
+          if (c) return c;
+        }
+      }
+    }
+    if (!m.colGet) return null;
+    return boxedColor(G.callSafe(m.colGet, mm, []));
+  }
+  function writeColor(mm, c) {
+    if (!mm || !c) return;
+    const cp = SCR.add(240);
+    cp.writeFloat(c.r); cp.add(4).writeFloat(c.g); cp.add(8).writeFloat(c.b); cp.add(12).writeFloat(c.a);
+    G.callSafe(m.col, mm, [cp]);
+    if (m.colName && m.hasProp) {
+      const nm = jstr('_BaseColor');
+      if (nm) {
+        const h = G.callSafe(m.hasProp, mm, [nm]);
+        if (h && !h.isNull() && !LAST_THREW && G.bool(h)) {
+          G.callSafe(m.colName, mm, [nm, SCR.add(240)]);
+        }
+      }
+    }
+  }
+  function rendererMaterials(rp) {
+    const out = [];
+    if (m.mats) {
+      const arr = G.callSafe(m.mats, rp, []);
+      if (arr && !arr.isNull() && !LAST_THREW) {
+        let n = 0;
+        try { n = arr.add(ARRLEN).readU32(); } catch (e) { n = 0; }
+        for (let i = 0; i < n && i < 8; i++) {
+          let mp = null;
+          try { mp = arr.add(ARR0 + i * Process.pointerSize).readPointer(); } catch (e) { mp = null; }
+          if (mp && !mp.isNull()) out.push(mp);
+        }
+      }
+    }
+    if (!out.length && m.mat) {
+      const mm = G.callSafe(m.mat, rp, []);
+      if (mm && !mm.isNull() && !LAST_THREW) out.push(mm);
+    }
+    return out;
+  }
+  function espRgb() { const c = ESP_COLS[S.espCol] || ESP_COLS[0]; return { r: c.r, g: c.g, b: c.b, a: 1 }; }
+  function espHex() { return (ESP_COLS[S.espCol] || ESP_COLS[0]).hex; }
+  function recolorEsp() {
+    const c = espRgb();
+    for (const entry of Array.from(S.tinted.values())) writeColor(entry.m, c);
+    const hx = espHex();
+    for (const entry of Array.from(S.tags.values())) tcol(entry.h, hx);
+  }
+  function tintTarget(p) {
+    if (!m.compsInChild || !RN) return;
+    let arr = null;
+    try { arr = G.callSafe(m.compsInChild, p, [G.type(RN)]); } catch (e) { arr = null; }
+    if (!arr || arr.isNull() || LAST_THREW) return;
+    let n = 0;
+    try { n = arr.add(ARRLEN).readU32(); } catch (e) { return; }
+    const key = p.toString();
+    for (let i = 0; i < n && i < 24; i++) {
+      let rp = null;
+      try { rp = arr.add(ARR0 + i * Process.pointerSize).readPointer(); } catch (e) { rp = null; }
+      if (!rp || rp.isNull()) continue;
+      for (const mp of rendererMaterials(rp)) {
+        const mk = mp.toString();
+        const want = espRgb();
+        if (S.tinted.has(mk)) {
+          // The game can rewrite material colors (skin changes, respawn).
+          // Put the ESP color back; the saved original stays unchanged.
+          const cur = readColor(mp);
+          if (cur && (Math.abs(cur.r - want.r) > 0.02 || Math.abs(cur.g - want.g) > 0.02 ||
+                      Math.abs(cur.b - want.b) > 0.02 || Math.abs(cur.a - want.a) > 0.02)) {
+            writeColor(mp, want);
+          }
+          continue;
+        }
+        const orig = readColor(mp);
+        if (!orig) continue;
+        S.tinted.set(mk, { m: mp, c: orig, p: key });
+        writeColor(mp, want);
+      }
+    }
+  }
+  function pruneTinted(list) {
+    const alive = new Set();
+    for (const p of list) alive.add(p.toString());
+    for (const entry of Array.from(S.tinted.entries())) {
+      if (alive.has(entry[1].p)) continue;
+      writeColor(entry[1].m, entry[1].c);
+      S.tinted.delete(entry[0]);
+    }
+  }
+  function restoreEsp() {
+    if (!S.tinted.size) return;
+    // Keep every saved color until here, so a target that goes inactive and
+    // comes back never has its ESP color saved as the original.
+    for (const entry of Array.from(S.tinted.entries())) {
+      writeColor(entry[1].m, entry[1].c);
+      S.tinted.delete(entry[0]);
+    }
+  }
+  function clearTags() {
+    for (const entry of Array.from(S.tags.entries())) kill1(entry[1].h);
+    S.tags.clear();
+  }
+  function applyTags(list) {
+    const cam = camT();
+    const camP = cam ? posOf(cam) : null;
+    const camF = cam ? fwdOf(cam) : null;
+    const alive = new Set();
+    let idx = 0;
+    for (const p of list) {
+      if (idx >= 16) break;
+      idx++;
+      const key = p.toString();
+      alive.add(key);
+      const q = posOf(p);
+      let label = clip(nameOf(p), 20);
+      if (camP) {
+        const d = Math.hypot(q.x - camP.x, q.y - camP.y, q.z - camP.z);
+        if (isFinite(d)) label += '  ' + Math.round(d) + 'm';
+      }
+      let tag = S.tags.get(key);
+      if (!tag) {
+        const h = text(label, 44, espHex(), 4, 1, 0.0045);
+        if (!h) continue;
+        tag = { h, txt: label };
+        S.tags.set(key, tag);
+      } else if (tag.txt !== label) {
+        tag.txt = label;
+        G.callSafe(m.tText, tag.h.tm, [jstr(label)]);
+      }
+      G.callSafe(m.setPos, tag.h.t, [G.vec(q.x, q.y + 1.9, q.z)]);
+      if (camF) G.callSafe(m.setFwd, tag.h.t, [G.vec(camF.x, camF.y, camF.z)]);
+    }
+    for (const entry of Array.from(S.tags.entries())) {
+      if (alive.has(entry[0])) continue;
+      kill1(entry[1].h);
+      S.tags.delete(entry[0]);
+    }
+  }
+  function tickVisuals(now) {
+    const esp = !!S.toggles.esp;
+    const tags = !!S.toggles.nametags;
+    if (!esp && S.tinted.size) restoreEsp();
+    if (!tags && S.tags.size) clearTags();
+    if (!esp && !tags) return;
+    if (now - (S.espAt || 0) < 700) return;
+    S.espAt = now;
+    const list = players();
+    if (esp) { pruneTinted(list); for (const p of list) tintTarget(p); }
+    if (tags) applyTags(list);
+  }
+
   // ------------------------------------------------------------- aim + target
   function aimTarget() {
     const c = camT(); if (!c) return null;
@@ -2829,6 +3019,9 @@
     off('aimKick', D.kickHooks.length);
     // A rescan can change the player class; drop stale fast-path state.
     S.localPtr = null; S.pAt = 0; S.pCache = []; S.target = null; S.ghostAt = 0;
+    try { restoreEsp(); } catch (e) {}
+    try { clearTags(); } catch (e) {}
+    S.espAt = 0;
   }
 
   function scanHooks(quietDump) {
@@ -3037,7 +3230,7 @@
 
   // -------------------------------------------------------------------- pages
   const CATS = [
-    ['mods', 'MODS', 'movement + rig'], ['players', 'PLAYERS', 'target + aim'],
+    ['mods', 'MODS', 'movement + rig'], ['players', 'PLAYERS', 'target + aim + esp'],
     ['weapons', 'WEAPONS', 'auto weapon hooks'], ['spawn', 'SPAWNER', 'guns + grenades'],
     ['chaos', 'CHAOS', 'lobby wide'], ['cosmetics', 'COSMETICS', 'auto unlock'],
     ['hooks', 'HOOKS', 'auto hook dump'], ['acct', 'ACCOUNT', 'unban + tools']
@@ -3062,6 +3255,21 @@
     const ps = players();
     const tgt = target();
     const rows = [];
+    rows.push({ t: 'tog', label: 'ESP TINT', id: 'esp', act: (on) => {
+      S.espAt = 0;
+      if (on && (!m.compsInChild || !m.col)) { S.toggles.esp = false; bad('esp tint'); return; }
+      if (!on) { try { restoreEsp(); } catch (e) {} }
+    } });
+    rows.push({ t: 'tog', label: 'ESP NAMETAGS', id: 'nametags', act: (on) => {
+      S.espAt = 0;
+      if (!on) { try { clearTags(); } catch (e) {} }
+    } });
+    rows.push({ label: 'ESP COLOR: ' + ESP_COLS[S.espCol].name, act: () => {
+      S.espCol = (S.espCol + 1) % ESP_COLS.length;
+      recolorEsp();
+      say('esp ' + ESP_COLS[S.espCol].name.toLowerCase());
+      refresh();
+    } });
     ps.forEach((p) => rows.push({
       label: (tgt && p.equals(tgt) ? '> ' : '') + clip(nameOf(p), 20),
       act: () => { S.target = p; say('target ' + nameOf(p)); refresh(); }
@@ -3380,6 +3588,9 @@
   function panic() {
     const ghostOn = !!S.toggles.ghost || S.rigNodes.length > 0;
     S.toggles = {};
+    try { restoreEsp(); } catch (e) {}
+    try { clearTags(); } catch (e) {}
+    S.espAt = 0;
     try { if (UB.on) unbanSet(false); } catch (e) {}
     try { if (ghostOn) hideRig(false); } catch (e) {}
     S.rigNodes = []; S.ghostOwner = ''; S.ghostAt = 0;
@@ -3417,6 +3628,7 @@
     mods(now);
     contact(now);
     aimFire(now);
+    tickVisuals(now);
 
     const menu = held('menu');
     if (menu && !S.keys.menu) {

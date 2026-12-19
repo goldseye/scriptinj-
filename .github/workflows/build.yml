@@ -20,6 +20,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: anti-ban drift check
+        run: node scripts/check-antiban.js --check
+
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
