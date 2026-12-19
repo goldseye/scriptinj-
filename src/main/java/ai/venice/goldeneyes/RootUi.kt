@@ -522,7 +522,12 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                             }
                         }
                         !link.connected -> {
-                            BigAction("Open connection settings", BigKind.PRIMARY, Modifier.fillMaxWidth()) { onOpenSettings() }
+                            BigAction("Pair wireless debugging", BigKind.PRIMARY, Modifier.fillMaxWidth()) { onOpenSettings() }
+                            Spacer(Modifier.height(8.dp))
+                            Pill("Open Android settings", false) {
+                                val res = openAndroidSettings(ctx)
+                                if (res.isNotEmpty()) sayRoot(res, true)
+                            }
                         }
                         busy || c == null || !checkLinked -> {
                             BigAction("Checking...", BigKind.PRIMARY, Modifier.fillMaxWidth(), enabled = false) {}
@@ -608,7 +613,13 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                     ) {
                         if (!done1) {
                             Spacer(Modifier.height(6.dp))
-                            Pill("open settings", false) { onOpenSettings() }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Pill("Pair in app settings", false) { onOpenSettings() }
+                                Pill("Open Android settings", false) {
+                                    val res = openAndroidSettings(ctx)
+                                    if (res.isNotEmpty()) sayRoot(res, true)
+                                }
+                            }
                         }
                     }
                     StepRow(

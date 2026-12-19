@@ -1,8 +1,12 @@
 package ai.venice.goldeneyes
 
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,10 +48,10 @@ object LastRun {
     }
 
     fun label(kind: String): String = when (kind) {
-        "patch" -> "patch"
-        "spawn" -> "spawn"
-        "inject" -> "inject"
-        "live" -> "live"
+        "patch" -> "installed modded copy"
+        "spawn" -> "started game with mods"
+        "inject" -> "modded running game"
+        "live" -> "live mods"
         "root" -> "root"
         else -> kind
     }
@@ -67,15 +71,58 @@ data class Target(val pkg: String, val label: String, val apk: String)
 data class Options(val target: Target, val script: String, val stealth: Int, val delay: Int, val install: Boolean = true, val mods: List<String> = emptyList())
 
 enum class Stage(val label: String) {
-    PREPARE("reading the apk"),
-    MANIFEST("patching manifest"),
-    DEX("injecting the loader"),
-    LIB("embedding the gadget"),
-    BUILD("rebuilding the apk"),
-    SIGN("signing"),
-    VERIFY("checking the signature"),
-    SAVE("saving"),
+    PREPARE("reading the game"),
+    MANIFEST("preparing the game"),
+    DEX("adding mod support"),
+    LIB("adding the mod loader"),
+    BUILD("building the copy"),
+    SIGN("signing the copy"),
+    VERIFY("checking the copy"),
+    SAVE("saving the copy"),
     DONE("done")
+}
+
+/** A plain name for a mod file, so the screens do not show raw code names. */
+fun modName(fileName: String): String {
+    val stem = fileName.substringAfterLast('/').removeSuffix(".js")
+    return when (stem.lowercase()) {
+        "tomahawk" -> "Tomahawk bypass"
+        "goldeneyes" -> "Goldeneyes menu"
+        "gtagmenu" -> "Gorilla Tag menu"
+        "wardraft" -> "Wardraft mods"
+        "animalcompany" -> "Animal Company mods"
+        "yeeps" -> "Yeeps mods"
+        "gilla" -> "Gilla mods"
+        "unban" -> "Unban"
+        "menu" -> "Simple menu"
+        "capuchin" -> "Capuchin mods"
+        "lethalape" -> "Lethal Ape mods"
+        "mbg" -> "MBG mods"
+        "monkrot" -> "MonkRot mods"
+        "scarybaboon" -> "Scary Baboon mods"
+        "ug" -> "UG mods"
+        "dump-hooks" -> "Hook dumper"
+        else -> stem.replace('-', ' ').replace('_', ' ')
+    }
+}
+
+/** Opens the headset's Android settings. Returns an empty string on success. */
+fun openAndroidSettings(ctx: Context): String {
+    val tries = listOf(
+        Intent(Settings.ACTION_SETTINGS),
+        Intent().setComponent(ComponentName("com.android.settings", "com.android.settings.Settings")),
+        Intent(Settings.ACTION_WIRELESS_SETTINGS),
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName))
+    )
+    for (intent in tries) {
+        try {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(intent)
+            return ""
+        } catch (_: Throwable) {
+        }
+    }
+    return "Could not open Android settings on this headset."
 }
 
 data class Progress(val stage: Stage, val fraction: Float, val note: String = "")

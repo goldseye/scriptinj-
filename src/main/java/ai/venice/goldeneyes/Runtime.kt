@@ -54,6 +54,9 @@ object Runtime {
     }
 
     /** Runs one helper command with the best backend that is up. */
+    internal suspend fun shell(cmd: String): String = sh(cmd)
+
+    /** Runs one helper command with the best backend that is up. */
     private suspend fun sh(cmd: String): String {
         if (localRoot) {
             // Root can go away when temp root stops. Do not keep sending
@@ -180,9 +183,22 @@ object Runtime {
         if (!Wireless.validPackageName(pkg)) return@withContext "invalid package name"
         if (!Wireless.live()) return@withContext "wireless debugging is not linked; pair it in settings"
         val dir = liveDir(pkg)
+        val stopping = text.trimStart().startsWith("// ge-live-stop")
+        // A script sent while the game is closed is staged for its next start.
+        // Cleanup watches pending packages and takes over when the game opens.
+        val running = if (stopping) false else pidOf(pkg).isNotBlank()
         runCatching { Wireless.exec("mkdir -p " + sq(dir) + " 2>/dev/null; echo") }
         val sent = Wireless.pushText(liveDir(pkg) + "/.ge-live.js", text)
-        if (sent.startsWith("pushed")) "sent to the patched game (live swap)" else sent
+        if (sent.startsWith("pushed")) {
+            if (stopping) {
+                GameCleanup.untrackLive(ctx, pkg)
+            } else if (running) {
+                GameCleanup.trackLive(ctx, pkg)
+            } else {
+                GameCleanup.stageLive(ctx, pkg)
+            }
+            "sent to the patched game (live swap)"
+        } else sent
     }
 
     /**
@@ -307,6 +323,7 @@ object Runtime {
             "setsid '$INJECT' -p $pid -s " + sq(scriptPath) +
                 " > " + sq(logPath) + " 2>&1 &"
         )
+        appCtx?.let { runCatching { GameCleanupService.start(it) } }
     }
 
     /**
@@ -323,6 +340,7 @@ object Runtime {
             "setsid '$INJECT' -f " + sq(pkg) + " -s " + sq(scriptPath) +
                 " > " + sq(logPath) + " 2>&1 < /dev/null &"
         )
+        appCtx?.let { runCatching { GameCleanupService.start(it) } }
     }
 
     /** Stops only the injector running the given script, so other sessions stay alive. */

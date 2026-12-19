@@ -82,30 +82,52 @@ fun listGuardApps(ctx: Context): List<Target> = launchApps(ctx, MAX_GUARD_APPS, 
 
 internal data class SpawnCheck(val ok: Boolean, val pid: String, val msg: String)
 
-private fun shellPkg(p: String): Boolean =
+internal fun isShellPkg(p: String): Boolean =
     p == "android" || p.startsWith("android.") || p.startsWith("com.android.") ||
         p.startsWith("com.oculus.vrshell") || p.startsWith("com.oculus.systemux") ||
         p.startsWith("com.oculus.shellenv") || p.startsWith("com.oculus.panelapp") ||
         p.startsWith("com.oculus.guardian")
 
+private const val FG_CMD =
+    "dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 3; " +
+        "dumpsys activity activities 2>/dev/null | grep -E 'mResumedActivity|topResumedActivity' | head -n 3"
+
+/** Packages named on the active, resumed or focused activity lines right now. */
+internal suspend fun visiblePackages(): List<String> {
+    var out = runCatching { Runtime.shell(FG_CMD) }.getOrDefault("")
+    if (out.isBlank()) out = runCatching { Root.exec(FG_CMD, 3500).out.trim() }.getOrDefault("")
+    if (out.isBlank()) return emptyList()
+    val re = Regex("([A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+)/")
+    return re.findAll(out).map { it.groupValues[1] }.distinct().toList()
+}
+
+/** Games that already have a running process, with the visible one first. */
+suspend fun listRunningTargets(ctx: Context): List<Target> {
+    val all = runCatching { listGuardApps(ctx) }.getOrDefault(emptyList())
+    if (all.isEmpty()) return emptyList()
+    var out = runCatching { Runtime.shell("ps -A 2>/dev/null") }.getOrDefault("")
+    if (out.isBlank()) out = runCatching { Root.exec("ps -A 2>/dev/null", 3500).out.trim() }.getOrDefault("")
+    if (out.isBlank()) return emptyList()
+    val names = HashSet<String>()
+    for (line in out.lines()) {
+        val tok = line.trim().split(Regex("\\s+")).lastOrNull() ?: continue
+        if (tok.isNotBlank()) names += tok.substringBefore(':')
+    }
+    val vis = visiblePackages()
+    val found = all.filter { it.pkg in names }
+    return found.sortedBy { t ->
+        val idx = vis.indexOf(t.pkg)
+        if (idx >= 0) idx else if (t.pkg == vis.firstOrNull { !isShellPkg(it) }) 0 else 1000
+    }
+}
+
 // Returns whether the target package is on a resumed or focused line, and the
 // first package seen when it is not.
 private suspend fun foregroundOf(target: String): Pair<Boolean, String> {
-    val out = runCatching {
-        Root.exec(
-            "dumpsys activity activities 2>/dev/null | grep -E 'mResumedActivity|topResumedActivity|ResumedActivity' | head -n 4; " +
-                "dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 3",
-            3500
-        ).out
-    }.getOrDefault("")
-    if (out.isBlank()) return false to ""
-    val re = Regex("([A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+)/")
-    var other = ""
-    for (m in re.findAll(out)) {
-        val p = m.groupValues[1]
-        if (p == target) return true to p
-        if (other.isBlank() && !p.startsWith("android/")) other = p
-    }
+    val list = visiblePackages()
+    if (list.isEmpty()) return false to ""
+    if (target in list) return true to target
+    val other = list.firstOrNull { !it.startsWith("android/") } ?: ""
     return false to other
 }
 
@@ -160,7 +182,7 @@ internal suspend fun checkSpawned(pkg: String, label: String, logPath: String): 
         val why = runCatching { Runtime.logOf(logPath) }.getOrDefault("").replace('\n', ' ').trim()
         return SpawnCheck(false, pid, "the guard did not stay attached" + (if (why.isBlank()) "" else ": ${why.take(240)}"))
     }
-    if (!front && other.isNotBlank() && !shellPkg(other)) {
+    if (!front && other.isNotBlank() && !isShellPkg(other)) {
         val why = runCatching { Runtime.logOf(logPath) }.getOrDefault("").replace('\n', ' ').trim()
         return SpawnCheck(false, pid, "the game is running in the background but did not open (screen shows $other)" +
             (if (why.isBlank()) "" else ": ${why.take(240)}"))

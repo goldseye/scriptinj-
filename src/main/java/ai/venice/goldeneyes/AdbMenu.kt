@@ -652,6 +652,14 @@ object AdbMenu {
             return
         }
         if (preRootPid.isNotBlank()) preRootPid = ""
+        if (pid == attachedPid && attachedPkg == pkg) {
+            // Cleanup stops the injector when the game leaves the screen. When
+            // the same game comes back, attach the menu again.
+            if (Runtime.injectorAlive()) return
+            attachedPid = ""
+            attachedPkg = ""
+            attachTryAt = 0
+        }
         if (now() - attachTryAt < 15000) return
         if (patchedInstalled(ctx, pkg)) {
             if (attachNote.isBlank()) attachNote = if (gt)
@@ -659,7 +667,6 @@ object AdbMenu {
             else "patched copy: if it was patched with goldeneyes.js the menu runs inside it, otherwise patch it with the menu"
             return
         }
-        if (pid == attachedPid && attachedPkg == pkg) return
         attachTryAt = now()
         if (attachedPid.isNotBlank() && attachedPid != pid) {
             attachedPid = ""
@@ -902,7 +909,7 @@ object AdbMenu {
         }
         "st_i_config" -> configNote.ifBlank { "not sent yet" }
         "st_i_count" -> "$featureCount features"
-        "st_i_build" -> "Goldeneyes game menu 2.3.11"
+        "st_i_build" -> "Goldeneyes game menu 2.4.0"
         "pl_i_targets" -> "shown in the in-game Players tab"
         "ar_i_note" -> "game method first, then real controller transforms (Gorilla Tag / gtagmenu way, frame synced), then hand stretch. restores on off or panic."
         else -> ""

@@ -144,9 +144,10 @@ fun AdbMenuPage(
             Column(Modifier.weight(1f)) {
                 Text("Goldeneyes game menu", color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "a script menu for Unity IL2CPP games, not an ADB-only tool. it injects goldeneyes.js (or gtagmenu.js on Gorilla Tag) into the game. the root or wireless ADB shell carries the script and sets display props; the gameplay mods run as the injected script, so head tracking and hands stay normal.",
+                    "A mod menu for Unity games. It adds the menu mod to the running game, with buttons and keys for flight, long arms, teleport and more. Your head and hands stay normal. This is an extra tool for advanced users, under More tools.",
                     color = pal.muted,
-                    fontSize = 11.sp
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp
                 )
             }
         }
@@ -156,10 +157,10 @@ fun AdbMenuPage(
         Box2 {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("menu power", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text("Menu power", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        if (enabled) "on. it injects its script when a Unity game is running and starts the shell for display props. no headlock." else "off. turn on to start the shell, find the game and inject the menu script.",
+                        if (enabled) "On. It adds the menu mod when a supported Unity game is running." else "Off. Turn on to find the game and add the menu mod.",
                         color = pal.muted,
                         fontSize = 10.sp
                     )

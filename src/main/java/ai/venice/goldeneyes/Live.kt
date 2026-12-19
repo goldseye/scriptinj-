@@ -48,7 +48,7 @@ import kotlinx.coroutines.withContext
 // process instead. With root this needs no wireless debugging link.
 @Composable
 fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boolean = false, onOpenRoot: () -> Unit = {}, onBack: () -> Unit) {
-    var status by remember { mutableStateOf("pick a game to launch, then tap a script to send it") }
+    var status by remember { mutableStateOf("Pick a game to open, then tap a mod to send it.") }
     var failed by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf<Target?>(null) }
     var runningPkg by remember { mutableStateOf<String?>(null) }
@@ -118,7 +118,7 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
                     val live = withContext(Dispatchers.IO) { runCatching { Runtime.wirelessOnly(ctx) }.getOrDefault(false) }
                     if (live) {
                         failed = false
-                        status = "wireless debugging linked. tap a patched game and a script to swap it live. arm is only needed for root attach."
+                        status = "Wireless debugging is linked. Pick a modded game and a mod, or build a modded copy below."
                         fire(SoundKind.OK)
                     } else {
                         failed = true
@@ -132,7 +132,7 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
             val res = Runtime.ensure(ctx)
             if (res.startsWith("ready")) {
                 failed = false
-                status = "ready, pick a game"
+                status = "Ready. Pick a game below."
                 fire(SoundKind.OK)
             } else {
                 failed = true
@@ -167,7 +167,7 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
                     return
                 }
             }
-            status = "launching ${t.label}"
+            status = "Opening ${t.label}..."
             val launched = Runtime.launch(t.pkg)
             if (!launched.contains("Events injected") && !launched.contains(":Monkey")) {
                 Log.d("launch said: ${launched.take(160)}")
@@ -181,13 +181,13 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
             }
             if (pid.isBlank()) {
                 failed = true
-                status = "the game never showed up"
+                status = "The game did not open. Try again."
                 fire(SoundKind.BAD)
                 return
             }
             runningPkg = t.pkg
             failed = false
-            status = "pid $pid, tap a script to send it"
+            status = "${t.label} is open. Tap a mod to send it."
             fire(SoundKind.OK)
         } finally {
             launching = null
@@ -201,7 +201,7 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
             val t = picked
             if (t == null) {
                 failed = true
-                status = "pick a game first"
+                status = "Pick a game first."
                 fire(SoundKind.BAD)
                 return
             }
@@ -216,11 +216,11 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
                 val patched = withContext(Dispatchers.IO) { runCatching { patchedInstalled(ctx, t.pkg) }.getOrDefault(false) }
                 if (!patched) {
                     failed = true
-                    status = "${t.label} is a stock copy. live swap needs a patched copy; tap build patched copy below first (no root)."
+                    status = "${t.label} needs a modded copy first. Tap Build modded copy below, then try again."
                     fire(SoundKind.BAD)
                     return
                 }
-                status = "sending " + (if (lastPreset.isNotBlank()) lastPreset else "the script") + " to ${t.label}"
+                status = "Sending " + (if (lastPreset.isNotBlank()) modName(lastPreset) else "the mod") + " to ${t.label}..."
                 val res = withContext(Dispatchers.IO) {
                     Runtime.pushLive(ctx, t.pkg, antiBanWrap(ctx, body))
                 }
@@ -228,9 +228,9 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
                 if (!failed) {
                     val pid = runCatching { Runtime.pidOf(t.pkg) }.getOrDefault("")
                     if (pid.isNotBlank()) runningPkg = t.pkg
-                    status = if (pid.isBlank()) "$res. it loads when the game starts" else "$res. ${t.label} is running"
+                    status = if (pid.isBlank()) "${t.label} has the mod. It loads when the game starts." else "Mods are on ${t.label}. Close the game to stop them."
                 } else {
-                    status = res
+                    status = "Could not send the mod: $res"
                 }
                 LastRun.save(ctx, "live", t.label + if (lastPreset.isNotBlank()) "  ·  $lastPreset" else "", !failed, status)
                 fire(if (failed) SoundKind.BAD else SoundKind.OK)
@@ -247,12 +247,12 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
             if (pid.isBlank()) {
                 runningPkg = null
                 failed = true
-                status = "the game is not running, tap it above to launch it"
+                status = "The game is not open. Tap it above to open it."
                 fire(SoundKind.BAD)
                 return
             }
             runningPkg = t.pkg
-            status = "pushing the script"
+            status = "Preparing your mods..."
             val prepared = withContext(Dispatchers.IO) {
                 runCatching {
                     val base = guardFor(ctx, t.pkg, t.apk, body, Prefs.delay(ctx), Prefs.stealth(ctx), false)
@@ -261,7 +261,7 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
             }
             val guarded = prepared.getOrElse {
                 failed = true
-                status = "could not prepare the script: ${it.message ?: it.javaClass.simpleName}"
+                status = "Could not prepare the mods: ${it.message ?: it.javaClass.simpleName}"
                 fire(SoundKind.BAD)
                 return
             }
@@ -272,10 +272,10 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
                 fire(SoundKind.BAD)
                 return
             }
-            status = "attaching to ${t.label}"
+            status = "Adding mods to ${t.label}..."
             val res = Runtime.attach(pid, guarded)
             failed = !res.startsWith("attached")
-            status = res
+            status = if (failed) "Could not add mods: $res" else "Mods are on ${t.label}. Close the game to stop them."
             LastRun.save(ctx, "live", t.label + if (lastPreset.isNotBlank()) "  ·  $lastPreset" else "", !failed, res)
             fire(if (failed) SoundKind.BAD else SoundKind.OK)
         } finally {
@@ -290,28 +290,28 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
         val t = picked
         if (t == null) {
             failed = true
-            status = "pick a game first"
+            status = "Pick a game first."
             fire(SoundKind.BAD)
             return
         }
         if (lastBody.isBlank()) {
             failed = true
-            status = "tap a script first, then build patched copy"
+            status = "Tap a mod first, then build a modded copy."
             fire(SoundKind.BAD)
             return
         }
         patching = true
         failed = false
-        status = "patch: preparing ${t.label}"
+        status = "Building a modded copy of ${t.label}..."
         try {
             var doneNote = ""
             pipeline(ctx, Options(t, lastBody, Prefs.stealth(ctx), Prefs.delay(ctx), true)).collect { p ->
-                if (p.note.isNotBlank()) status = "patch: ${p.note}"
+                if (p.note.isNotBlank()) status = p.stage.label
                 if (p.stage == Stage.DONE) doneNote = p.note
             }
             val ok = doneNote.startsWith("done")
             failed = !ok
-            status = "patch: ${doneNote.ifBlank { "finished" }}"
+            status = if (ok) "Done. ${t.label} now has a modded copy." else "Could not build the copy: ${doneNote.ifBlank { "unknown error" }}"
             LastRun.save(ctx, "patch", t.label, ok, status + if (lastPreset.isNotBlank()) "  ·  $lastPreset" else "")
             fire(if (ok) SoundKind.OK else SoundKind.BAD)
         } catch (e: CancellationException) {
@@ -338,9 +338,9 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
                     .border(1.dp, pal.line, RoundedCornerShape(9.dp))
                     .padding(horizontal = 10.dp, vertical = 6.dp)
                     .tap(SoundKind.CLOSE) { onBack() }
-            ) { Text("back", color = pal.muted, fontSize = 11.sp) }
+            ) { Text("‹ back", color = pal.muted, fontSize = 11.sp) }
             Spacer(Modifier.width(10.dp))
-            Text("live", color = pal.ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text("Send mods while you play", color = pal.ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.weight(1f))
             val upNow = root == Root.St.READY || link.connected
             PulseDot(upNow, pal.gold, if (root == Root.St.DENIED) pal.bad else pal.muted)
@@ -374,7 +374,15 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
                     .background(pal.gold)
                     .padding(horizontal = 18.dp, vertical = 12.dp)
                     .tap(SoundKind.OK) { if (!arming) scope.launch { up() } }
-            ) { Text(if (arming) "connecting..." else "connect headset", color = pal.bg, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+            ) { Text(if (arming) "Connecting..." else "Connect headset", color = pal.bg, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+            Spacer(Modifier.height(8.dp))
+            Pill("Open Android settings", false) {
+                val res = openAndroidSettings(ctx)
+                if (res.isNotEmpty()) {
+                    failed = true
+                    status = res
+                }
+            }
         }
 
         Spacer(Modifier.height(10.dp))
@@ -391,16 +399,16 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
 
         Spacer(Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("game", color = pal.muted, fontSize = 11.sp)
+            Text("Game", color = pal.muted, fontSize = 11.sp)
             Spacer(Modifier.width(8.dp))
-            Text("tap one to launch it", color = pal.muted, fontSize = 10.sp)
+            Text("Tap a game to open it", color = pal.muted, fontSize = 10.sp)
         }
         Spacer(Modifier.height(6.dp))
         if (apps == null) {
-            Empty("scanning games...", pulse = true)
+            Empty("Looking for games...", pulse = true)
         } else if (apps.isEmpty()) {
             Text(
-                if (error.isNotBlank()) "could not scan games: $error" else "no game found",
+                if (error.isNotBlank()) "Could not scan games: $error" else "No supported game found.",
                 color = pal.muted,
                 fontSize = 11.sp
             )
@@ -434,13 +442,13 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
 
         Spacer(Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("script", color = pal.muted, fontSize = 11.sp)
+            Text("Mods", color = pal.muted, fontSize = 11.sp)
             Spacer(Modifier.width(8.dp))
-            Text("tap one to send it to the running game", color = pal.muted, fontSize = 10.sp)
+            Text("Tap a mod to send it to the open game", color = pal.muted, fontSize = 10.sp)
         }
         Spacer(Modifier.height(6.dp))
         if (presets.isEmpty()) {
-            Text("no presets in the folder", color = pal.muted, fontSize = 11.sp)
+            Text("No mods yet. Add one on the Mods page.", color = pal.muted, fontSize = 11.sp)
         } else {
             FlowRow(
                 Modifier.fillMaxWidth(),
@@ -450,20 +458,20 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
                 presets.forEach { f ->
                     val on = f.name == lastPreset
                     Pill(
-                        f.name,
+                        modName(f.name),
                         on,
                         onClick = {
                             if (arming) {
-                                status = "wait for arm to finish"
+                                status = "Please wait a moment."
                                 failed = false
                             } else if (launching != null) {
-                                status = "wait for the launch"
+                                status = "Please wait for the game to open."
                                 failed = false
                             } else if (!sending) {
                                 val body = runCatching { f.readText() }.getOrDefault("")
                                 if (body.isBlank()) {
                                     failed = true
-                                    status = f.name + " is empty"
+                                    status = modName(f.name) + " is empty."
                                     fire(SoundKind.BAD)
                                 } else {
                                     lastBody = body
@@ -487,13 +495,13 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
                 .padding(horizontal = 11.dp, vertical = 8.dp)
                 .tap(SoundKind.CLICK) {
                     if (arming) {
-                        status = "wait for arm to finish"
+                        status = "Please wait a moment."
                         failed = false
                     } else if (launching != null) {
-                        status = "wait for the launch"
+                        status = "Please wait for the game to open."
                         failed = false
                     } else if (sending) {
-                        status = "wait for the script to finish"
+                        status = "Please wait for the mods to finish."
                         failed = false
                     } else if (!patching) {
                         scope.launch { patchCopy() }
@@ -501,8 +509,8 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
                 }
         ) {
             Text(
-                if (patching) "building patched copy..."
-                else "build patched copy (no root)" + if (lastPreset.isNotBlank()) " ($lastPreset)" else "",
+                if (patching) "Building modded copy..."
+                else "Build modded copy (no root needed)" + if (lastPreset.isNotBlank()) " (${modName(lastPreset)})" else "",
                 color = if (patching) pal.muted else pal.ink,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold
@@ -524,7 +532,7 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
                                 val live = withContext(Dispatchers.IO) { runCatching { Runtime.wirelessOnly(ctx) }.getOrDefault(false) }
                                 if (live) {
                                     val res = withContext(Dispatchers.IO) { Runtime.pushLive(ctx, t.pkg, Runtime.LIVE_STOP) }
-                                    status = if (res.startsWith("sent")) "script stopped in the patched game" else res
+                                    status = if (res.startsWith("sent")) "All mods stopped." else "Could not stop the mods: $res"
                                     failed = !res.startsWith("sent")
                                     lastPreset = ""
                                     lastBody = ""
@@ -546,17 +554,16 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
                             lastPreset = ""
                             lastBody = ""
                             failed = left
-                            status = if (left) "the running script did not stop" else "script stopped"
+                            status = if (left) "Mods did not stop. Try Stop mods again." else "All mods stopped."
                             fire(if (failed) SoundKind.BAD else SoundKind.CLOSE)
                         }
                     }
-            ) { Text("stop script", color = pal.bad, fontSize = 11.sp) }
+            ) { Text("Stop mods", color = pal.bad, fontSize = 11.sp) }
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            "live attach leaves the game untouched. with root, accept the prompt on screen. without root, link wireless " +
-                "debugging and use a patched copy: build patched copy below makes one, then tap a script to swap it in the " +
-                "running game live.",
+            "This keeps the game unchanged. With root, allow the prompt on screen. Without root, link Wireless debugging " +
+                "and tap Build modded copy first. Then tap a mod to send it to the open game. Closing the game stops all mods.",
             color = pal.muted,
             fontSize = 10.sp
         )

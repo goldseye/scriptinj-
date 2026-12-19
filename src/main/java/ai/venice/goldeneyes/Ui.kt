@@ -331,6 +331,12 @@ fun App(ctx: Context) {
     }
 
     LaunchedEffect(Unit) { load() }
+    // Pick up any live mod session or staged mod from before the app closed.
+    LaunchedEffect(Unit) {
+        if (GameCleanup.livePackages(ctx).isNotEmpty() || GameCleanup.pendingPackages(ctx).isNotEmpty()) {
+            runCatching { GameCleanupService.start(ctx) }
+        }
+    }
     // Ask the root manager once at start. A granted app answers with no prompt;
     // a headset without root answers at once and patch mode stays in use.
     LaunchedEffect(Unit) { runCatching { RootTool.recover(ctx) } }
@@ -431,13 +437,7 @@ fun App(ctx: Context) {
         }
     }
 
-    BackHandler(enabled = sheetOpen) {
-        fire(SoundKind.CLOSE)
-        if (help) help = false else settings = false
-    }
-    BackHandler(enabled = !sheetOpen && scr != Pg.HOME) {
-        fire(SoundKind.CLOSE)
-        if (scr == Pg.LIVE) leaveLive()
+    fun stopWork() {
         if (scr == Pg.WORK) {
             patchJob?.cancel()
             patchJob = null
@@ -448,9 +448,23 @@ fun App(ctx: Context) {
             pickFilter = ""
             pickHint = ""
         }
+    }
+
+    fun goHome() {
+        if (scr == Pg.LIVE) leaveLive()
+        stopWork()
         scr = Pg.HOME
         prog = null
         note = ""
+    }
+
+    BackHandler(enabled = sheetOpen) {
+        fire(SoundKind.CLOSE)
+        if (help) help = false else settings = false
+    }
+    BackHandler(enabled = !sheetOpen && scr != Pg.HOME) {
+        fire(SoundKind.CLOSE)
+        goHome()
     }
 
     GeTheme(dark, accent, textSize) {
@@ -545,10 +559,14 @@ fun App(ctx: Context) {
                                                 8 -> scr = Pg.DLLS
                                                 9 -> scr = Pg.ADB
                                                 10 -> scr = Pg.ROOT
+                                                11 -> {
+                                                    val res = openAndroidSettings(ctx)
+                                                    if (res.isNotEmpty()) say(res, false)
+                                                }
+                                                12 -> help = true
                                                 else -> {
-                                                    // Inject opens without a link because its patched-copy
-                                                    // path needs neither wireless nor root.
-                                                    injectSeed = null
+                                                    // Mod a running game preselects the default mod.
+                                                    injectSeed = defaultName
                                                     scr = Pg.INJECT
                                                 }
                                             }
@@ -559,7 +577,7 @@ fun App(ctx: Context) {
                                     Pg.PICK -> Picker(
                                         apps = apps,
                                         error = scanError,
-                                        title = if (mode == 1) (if (pickScripts.isEmpty()) "patch which game with dll mods?" else "patch which game?") else "spawn into which game?",
+                                        title = if (mode == 1) (if (pickScripts.isEmpty()) "Which game do you want to mod with DLL mods?" else "Which game do you want to mod?") else "Which game should start with mods?",
                                         scripts = pickScripts,
                                         onScripts = { pickScripts = it },
                                         install = pickInstall,
@@ -814,6 +832,46 @@ fun App(ctx: Context) {
                             }
                         }
                     }
+                    Spacer(Modifier.height(8.dp))
+                    BottomNav(
+                        active = when {
+                            settings -> 4
+                            help -> 3
+                            scr == Pg.SCRIPTS || scr == Pg.DLLS || scr == Pg.DEF || scr == Pg.LOG -> 1
+                            scr == Pg.ROOT -> 2
+                            else -> 0
+                        },
+                        onHome = {
+                            settings = false
+                            help = false
+                            goHome()
+                        },
+                        onMods = {
+                            settings = false
+                            help = false
+                            if (scr == Pg.LIVE) leaveLive()
+                            stopWork()
+                            scr = Pg.SCRIPTS
+                        },
+                        onRoot = {
+                            settings = false
+                            help = false
+                            if (scr == Pg.LIVE) leaveLive()
+                            stopWork()
+                            scr = Pg.ROOT
+                        },
+                        onHelp = {
+                            settings = false
+                            help = true
+                        },
+                        onSettings = {
+                            help = false
+                            armNote = ""
+                            armBad = false
+                            settings = true
+                            work.launch { runCatching { TempRoot.refresh(ctx) } }
+                        }
+                    )
                 }
 
                 AnimatedVisibility(
@@ -1379,16 +1437,60 @@ private fun AnimatedVisibilityScope.Sheet(onClose: () -> Unit, content: @Composa
 // ------------------------------------------------------------------ home
 
 @Composable
+private fun BottomNav(active: Int, onHome: () -> Unit, onMods: () -> Unit, onRoot: () -> Unit, onHelp: () -> Unit, onSettings: () -> Unit) {
+    val pal = LocalPal.current
+    val items = listOf(
+        Triple("Home", Ic.GHOST, onHome),
+        Triple("Mods", Ic.CODE, onMods),
+        Triple("Root", Ic.SHIELD, onRoot),
+        Triple("Help", Ic.INFO, onHelp),
+        Triple("Settings", Ic.GEAR, onSettings)
+    )
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(pal.panel)
+            .border(1.dp, pal.line, RoundedCornerShape(16.dp))
+            .padding(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        items.forEachIndexed { i, (label, icon, action) ->
+            val on = active == i
+            Column(
+                Modifier
+                    .weight(1f)
+                    .tap(SoundKind.OPEN) { action() }
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (on) pal.gold.copy(alpha = 0.16f) else Color.Transparent)
+                    .padding(vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Ic(icon, if (on) pal.gold else pal.muted, 17.dp)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    label,
+                    color = if (on) pal.gold else pal.muted,
+                    fontSize = 10.sp,
+                    fontWeight = if (on) FontWeight.Bold else FontWeight.Normal
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun Home(connected: Boolean, root: Root.St, hideRoot: Boolean, defaultName: String, lastRun: LastRun.Item?, onTile: (Int) -> Unit, onHelp: () -> Unit) {
     val pal = LocalPal.current
     var appear by remember { mutableStateOf(false) }
+    var more by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { appear = true }
     val liveReady = root == Root.St.READY || connected
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Text("What do you want to do?", color = pal.ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text("What do you want to do?", color = pal.ink, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(4.dp))
         Text(
-            "Pick a tool below. Patch a game with no root, or attach live and use root tools.",
+            "Tap one big card below. Each card says in plain words what it does. You do not need to know code.",
             color = pal.muted,
             fontSize = 12.sp,
             lineHeight = 17.sp
@@ -1411,7 +1513,7 @@ private fun Home(connected: Boolean, root: Root.St, hideRoot: Boolean, defaultNa
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "last run  ·  " + LastRun.label(lastRun.kind),
+                            "Last time  ·  " + LastRun.label(lastRun.kind),
                             color = pal.muted,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
@@ -1422,7 +1524,7 @@ private fun Home(connected: Boolean, root: Root.St, hideRoot: Boolean, defaultNa
                     }
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        lastRun.title.ifBlank { LastRun.label(lastRun.kind) } + if (ok) "" else "  ·  failed",
+                        lastRun.title.ifBlank { LastRun.label(lastRun.kind) } + if (ok) "" else "  ·  did not work",
                         color = if (ok) pal.ink else pal.bad,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
@@ -1438,44 +1540,72 @@ private fun Home(connected: Boolean, root: Root.St, hideRoot: Boolean, defaultNa
                 Text(">", color = pal.gold, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             }
         }
-        Spacer(Modifier.height(18.dp))
-        SectionLabel("start")
+        Spacer(Modifier.height(16.dp))
+        SectionLabel("most used")
         Spacer(Modifier.height(8.dp))
-        Tile(1, Ic.SHIELD, "patch a game", "rebuild, sign and install a copy with scripts and dll mods inside. no root needed.", true, appear, 0, onTile)
-        Spacer(Modifier.height(9.dp))
-        Tile(2, Ic.LINK, "go live", "attach live with root, or pair wireless debugging and swap scripts in a patched copy.", true, appear, 40, onTile)
+        Tile(
+            1, Ic.SHIELD, "Mod a game",
+            "Make a modded copy of a game with your mods inside. Works without root. Pick the game and mod, then tap install.",
+            true, appear, 0, onTile
+        )
         Spacer(Modifier.height(9.dp))
         Tile(
-            10, Ic.GEAR, "root headset",
-            if (root == Root.St.READY) "Root is on until restart. Keep updates off, hide root from games, and manage root here."
-            else "Temporary root until restart for Quest 2, 3 and 3S. Guided steps: connect, check, start.",
-            true, appear, 60, onTile
+            7, Ic.TARGET, "Add mods to a running game",
+            "Start the game first. Goldeneyes finds it, adds your mods, and stops them when you quit. Needs root.",
+            true, appear, 40, onTile
         )
-        if (!hideRoot) {
-            Spacer(Modifier.height(9.dp))
-            Tile(4, Ic.PLAY, "spawn and hide", "launch a stock game under the guard before its first check. needs root.", liveReady, appear, 80, onTile)
-        }
         Spacer(Modifier.height(9.dp))
-        Tile(7, Ic.TARGET, "inject", "attach to any running app, chain scripts, or build a patched copy.", true, appear, 120, onTile)
-
-        Spacer(Modifier.height(18.dp))
-        SectionLabel("scripts")
+        Tile(
+            2, Ic.LINK, "Send mods to a patched game while you play",
+            "Swap mods in a modded copy without restarting it. Needs root or a wireless link.",
+            true, appear, 80, onTile
+        )
+        Spacer(Modifier.height(9.dp))
+        Tile(
+            10, Ic.GEAR, "Turn on root",
+            if (root == Root.St.READY) "Root is on until you restart the headset. Tap to see your headset and root tools."
+            else "Root lets you add mods to a running game. Guided steps: connect, check, start.",
+            true, appear, 110, onTile
+        )
+        Spacer(Modifier.height(16.dp))
+        SectionLabel("headset and help")
         Spacer(Modifier.height(8.dp))
-        Tile(9, Ic.TARGET, "Goldeneyes game menu", "a script menu for Unity games: injects goldeneyes.js (gtagmenu.js on Gorilla Tag) with keybinds. no headlock. long arms, flight, teleport and display tools.", true, appear, 150, onTile)
+        Tile(
+            11, Ic.GEAR, "Open Android settings",
+            "Turn on Wireless debugging or change headset settings here. No other launcher is needed.",
+            true, appear, 140, onTile
+        )
         Spacer(Modifier.height(9.dp))
-        Tile(8, Ic.BOX, "dll loader", "load native arm64 dll mods (.dll or .so files) at game start in a patched copy. dll mods only, no scripts. bypasses Tomahawk anti-cheat.", true, appear, 160, onTile)
-        Spacer(Modifier.height(9.dp))
-        Tile(3, Ic.CODE, "scripts", "write, paste, import and use your scripts.", true, appear, 200, onTile)
-        Spacer(Modifier.height(9.dp))
-        Tile(5, Ic.GHOST, "default script", "the one the patch and spawn start with.", true, appear, 240, onTile)
-        Spacer(Modifier.height(9.dp))
-        Tile(6, Ic.INFO, "log", "what the last run said.", true, appear, 280, onTile)
+        Tile(
+            12, Ic.INFO, "How this app works",
+            "A short guide in plain words. Read this first if you are new.",
+            true, appear, 160, onTile
+        )
 
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(16.dp))
+        Pill(if (more) "Hide more tools" else "More tools", more) { more = !more }
+        if (more) {
+            Spacer(Modifier.height(8.dp))
+            Tile(3, Ic.CODE, "My mods", "See your mod files, add new ones, or change one. You can read and edit the code here too.", true, appear, 0, onTile)
+            Spacer(Modifier.height(9.dp))
+            Tile(5, Ic.GHOST, "Choose the starting mod", "The mod picked for you when you mod, start or inject into a game.", true, appear, 0, onTile)
+            Spacer(Modifier.height(9.dp))
+            if (!hideRoot) {
+                Tile(4, Ic.PLAY, "Start a game with protection", "Start a stock game already hidden from checks before it opens. Needs root.", liveReady, appear, 0, onTile)
+                Spacer(Modifier.height(9.dp))
+            }
+            Tile(9, Ic.TARGET, "Goldeneyes game menu", "A mod menu for Unity games with buttons and keys for flight, long arms, teleport and more.", true, appear, 0, onTile)
+            Spacer(Modifier.height(9.dp))
+            Tile(8, Ic.BOX, "DLL loader", "Load DLL mod files when a modded copy starts. For advanced users.", true, appear, 0, onTile)
+            Spacer(Modifier.height(9.dp))
+            Tile(6, Ic.INFO, "Activity log", "See what happened the last time you tapped something.", true, appear, 0, onTile)
+        }
+
+        Spacer(Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("default", color = pal.muted, fontSize = 11.sp)
+            Text("Starting mod", color = pal.muted, fontSize = 11.sp)
             Spacer(Modifier.width(6.dp))
-            Text(defaultName, color = pal.gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Text(modName(defaultName), color = pal.gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.weight(1f))
             Box(
                 Modifier
@@ -1484,7 +1614,7 @@ private fun Home(connected: Boolean, root: Root.St, hideRoot: Boolean, defaultNa
                     .background(pal.panel)
                     .border(1.dp, pal.line, RoundedCornerShape(9.dp))
                     .padding(horizontal = 10.dp, vertical = 6.dp)
-            ) { Text("how it works", color = pal.muted, fontSize = 11.sp) }
+            ) { Text("How it works", color = pal.muted, fontSize = 11.sp) }
         }
         Spacer(Modifier.height(10.dp))
     }
@@ -1600,7 +1730,7 @@ private fun Picker(
                     .border(1.dp, pal.line, RoundedCornerShape(9.dp))
                     .padding(horizontal = 10.dp, vertical = 6.dp)
                     .tap(SoundKind.SLIDER, onRefresh)
-            ) { Text("refresh", color = pal.muted, fontSize = 11.sp) }
+            ) { Text("Refresh", color = pal.muted, fontSize = 11.sp) }
         }
         Spacer(Modifier.height(10.dp))
         if (hint.isNotBlank()) {
@@ -1608,7 +1738,7 @@ private fun Picker(
             Spacer(Modifier.height(4.dp))
         }
         if (dllOnly && mods.isEmpty()) {
-            Text("no dll mod files found. import one on the dll loader screen, then pick it there.", color = pal.muted, fontSize = 11.sp)
+            Text("No DLL mod files yet. Add one on the DLL loader screen, then pick it there.", color = pal.muted, fontSize = 11.sp)
             Spacer(Modifier.height(4.dp))
         }
         if (!dllOnly) {
@@ -1618,11 +1748,10 @@ private fun Picker(
         // chip so a tap can drop it, otherwise the pick cannot be fixed here.
         val missing = scripts.filter { it !in names }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("scripts", color = pal.muted, fontSize = 11.sp)
+            Text("Mods", color = pal.muted, fontSize = 11.sp)
             Spacer(Modifier.width(8.dp))
             if (missing.isNotEmpty()) {
-                Text(
-                    "tap a missing script to remove it",
+                                Text("Tap a missing mod to remove it",
                     color = pal.bad,
                     fontSize = 10.sp,
                     maxLines = 1,
@@ -1631,12 +1760,12 @@ private fun Picker(
                 )
             } else {
                 Spacer(Modifier.weight(1f))
-                Text("tap in order to chain", color = pal.muted, fontSize = 10.sp)
+                Text("Tap in the order they should run", color = pal.muted, fontSize = 10.sp)
             }
         }
         Spacer(Modifier.height(6.dp))
         if (names.isEmpty() && missing.isEmpty()) {
-            Text("no scripts yet, add one on the scripts screen", color = pal.muted, fontSize = 11.sp)
+            Text("No mods yet. Add one on the Mods page.", color = pal.muted, fontSize = 11.sp)
         } else {
             FlowRow(
                 Modifier.fillMaxWidth().heightIn(max = 140.dp).verticalScroll(rememberScrollState()),
@@ -1645,7 +1774,7 @@ private fun Picker(
             ) {
                 names.forEach { n ->
                     val idx = scripts.indexOf(n)
-                    Pill(if (idx >= 0) "${idx + 1}. $n" else n, idx >= 0) {
+                    Pill(if (idx >= 0) "${idx + 1}. ${modName(n)}" else modName(n), idx >= 0) {
                         onScripts(if (idx >= 0) scripts - n else scripts + n)
                     }
                 }
@@ -1659,7 +1788,7 @@ private fun Picker(
                             .tap(SoundKind.TOGGLE) { onScripts(scripts - n) }
                     ) {
                         Text(
-                            "$n - missing, tap to remove",
+                            "${modName(n)} is missing. Tap to remove",
                             color = pal.bad,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
@@ -1671,15 +1800,15 @@ private fun Picker(
         }
         if (showInstall) {
             Spacer(Modifier.height(8.dp))
-            Pill(if (install) "install after build" else "save the apk only", install) { onInstall(!install) }
+            Pill(if (install) "Install the modded copy" else "Save the copy only", install) { onInstall(!install) }
         }
         if (showInstall && (mods.isNotEmpty() || pickedMods.isNotEmpty())) {
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("dll mods", color = pal.muted, fontSize = 11.sp)
+                Text("DLL mods", color = pal.muted, fontSize = 11.sp)
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    if (pickedMods.isEmpty()) "optional, tap to load at game start" else "tap in order to load",
+                    if (pickedMods.isEmpty()) "Optional. Tap to load them when the game starts" else "Tap in the order they should load",
                     color = pal.muted,
                     fontSize = 10.sp,
                     maxLines = 1,
@@ -1710,7 +1839,7 @@ private fun Picker(
                             .tap(SoundKind.TOGGLE) { onMods(pickedMods - n) }
                     ) {
                         Text(
-                            "$n - missing, tap to remove",
+                            "$n is missing. Tap to remove",
                             color = pal.bad,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
@@ -1721,21 +1850,21 @@ private fun Picker(
         }
         Spacer(Modifier.height(10.dp))
         if (apps != null && apps.isNotEmpty()) {
-            SearchField(query, "search games", { query = it }, Modifier.fillMaxWidth())
+            SearchField(query, "Search games", { query = it }, Modifier.fillMaxWidth())
             Spacer(Modifier.height(6.dp))
             Text(
-                "${shown?.size ?: 0} of ${apps.size} games" + if (patchedCount > 0) ", $patchedCount patched" else "",
+                "${shown?.size ?: 0} of ${apps.size} games" + if (patchedCount > 0) ", $patchedCount with a modded copy" else "",
                 color = pal.muted,
                 fontSize = 10.sp
             )
         }
         Spacer(Modifier.height(10.dp))
         when {
-            apps == null -> Empty("scanning...", pulse = true)
+            apps == null -> Empty("Looking for games...", pulse = true)
             apps.isEmpty() -> Empty(
-                if (error.isNotBlank()) "could not scan games: $error" else "no unity game found on this device"
+                if (error.isNotBlank()) "Could not scan games: $error" else "No supported game found on this headset"
             )
-            shown == null || shown.isEmpty() -> Empty("no game matches \"$trimmed\"")
+            shown == null || shown.isEmpty() -> Empty("No game matches \"$trimmed\"")
             else -> Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
                 shown.forEach { t ->
                     Row(
@@ -1781,7 +1910,7 @@ private fun Picker(
                                     .background(pal.gold.copy(alpha = 0.16f))
                                     .padding(horizontal = 6.dp, vertical = 3.dp)
                             ) {
-                                Text("patched", color = pal.gold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text("modded copy", color = pal.gold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -1960,11 +2089,11 @@ private fun Scripts(
 
     Column(Modifier.fillMaxSize()) {
         if (opened == null) {
-            Head("scripts", onBack) {
+            Head("My mods", onBack) {
                 Row {
-                    Pill("import", false) { importer.launch(arrayOf("*/*")) }
+                    Pill("Add files", false) { importer.launch(arrayOf("*/*")) }
                     Spacer(Modifier.width(7.dp))
-                    Pill("new", false) {
+                    Pill("New mod", false) {
                         var name = "new.js"
                         var n = 2
                         while (File(presetDir(ctx), name).exists()) {
@@ -1987,17 +2116,19 @@ private fun Scripts(
                     }
                 }
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
+            Text("Each file is a mod. Tap one to open it. You can also add mod files from this headset.", color = pal.muted, fontSize = 11.sp, lineHeight = 16.sp)
+            Spacer(Modifier.height(10.dp))
             val trimmed = query.trim()
-            val shown = files.filter { trimmed.isEmpty() || it.name.contains(trimmed, ignoreCase = true) }
+            val shown = files.filter { trimmed.isEmpty() || it.name.contains(trimmed, ignoreCase = true) || modName(it.name).contains(trimmed, ignoreCase = true) }
             if (files.isNotEmpty()) {
-                SearchField(query, "search scripts", { query = it }, Modifier.fillMaxWidth())
+                SearchField(query, "Search mods", { query = it }, Modifier.fillMaxWidth())
                 Spacer(Modifier.height(8.dp))
             }
             if (files.isEmpty()) {
-                Empty("no scripts yet, tap new")
+                Empty("No mods yet. Tap New mod or Add files.")
             } else if (shown.isEmpty()) {
-                Empty("no script matches \"$trimmed\"")
+                Empty("No mod matches \"$trimmed\"")
             } else {
                 Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
                     shown.forEach { f ->
@@ -2028,11 +2159,13 @@ private fun Scripts(
                             Ic(Ic.CODE, if (isDef) pal.gold else pal.muted, 16.dp)
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(f.name, color = pal.ink, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(modName(f.name), color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    size + if (isDef) " - default" else "",
+                                    f.name + "  ·  " + size + if (isDef) "  ·  starting mod" else "",
                                     color = if (isDef) pal.gold else pal.muted,
-                                    fontSize = 10.sp
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -2079,7 +2212,7 @@ private fun Scripts(
                     }
                 }
                 Spacer(Modifier.width(8.dp))
-                Pill(if (dirtyEdit) "save" else "saved", dirtyEdit) {
+                Pill(if (dirtyEdit) "Save" else "Saved", dirtyEdit) {
                     val name = opened
                     if (name != null && writeCurrent()) onSay("saved $name", true)
                 }
@@ -2109,15 +2242,15 @@ private fun Scripts(
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                Pill("use for patch", false) {
+                Pill("Use to mod a game", false) {
                     val name = opened
                     if (name != null && writeCurrent()) onUse(name, "patch")
                 }
-                Pill("use for spawn", false) {
+                Pill("Use to start a game with mods", false) {
                     val name = opened
                     if (name != null && writeCurrent()) onUse(name, "spawn")
                 }
-                Pill("use for inject", false) {
+                Pill("Use on a running game", false) {
                     val name = opened
                     if (name != null && writeCurrent()) onUse(name, "inject")
                 }
@@ -2130,7 +2263,7 @@ private fun Scripts(
             ) {
                 Pill("paste", false) { onPaste { text = it } }
                 val isDefault = opened == defaultName
-                Pill(if (isDefault) "default" else "make default", isDefault) {
+                Pill(if (isDefault) "Starting mod" else "Use as starting mod", isDefault) {
                     val name = opened
                     if (name != null) onDefault(name)
                 }
@@ -2224,10 +2357,12 @@ private fun Defaults(current: String, onBack: () -> Unit, onPick: (String) -> Un
             ?.sortedBy { it.name.lowercase() } ?: emptyList()
     }
     Column(Modifier.fillMaxSize()) {
-        Head("default script", onBack)
-        Spacer(Modifier.height(12.dp))
+        Head("Starting mod", onBack)
+        Spacer(Modifier.height(6.dp))
+        Text("This is the mod picked for you when you mod a game, start a game or add mods to a running game. Tap one to use it.", color = pal.muted, fontSize = 11.sp, lineHeight = 16.sp)
+        Spacer(Modifier.height(10.dp))
         if (files.isEmpty()) {
-            Empty("no scripts yet, add one on the scripts screen")
+            Empty("No mods yet. Add one on the Mods page.")
         } else {
             Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
                 files.forEach { f ->
@@ -2244,8 +2379,11 @@ private fun Defaults(current: String, onBack: () -> Unit, onPick: (String) -> Un
                     ) {
                         Ic(if (on) Ic.SHIELD else Ic.CODE, if (on) pal.gold else pal.muted, 16.dp)
                         Spacer(Modifier.width(10.dp))
-                        Text(f.name, color = pal.ink, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        if (on) Text("in use", color = pal.gold, fontSize = 10.sp)
+                        Column(Modifier.weight(1f)) {
+                            Text(modName(f.name), color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(f.name, color = pal.muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (on) Text("In use", color = pal.gold, fontSize = 10.sp)
                     }
                     Spacer(Modifier.height(8.dp))
                 }
@@ -2265,16 +2403,16 @@ private fun Logs(logs: List<String>, onBack: () -> Unit, onCopy: (String) -> Uni
     val scroll = rememberScrollState()
     LaunchedEffect(shown, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
     Column(Modifier.fillMaxSize()) {
-        Head("log", onBack) {
+        Head("Activity log", onBack) {
             Row {
-                Pill("copy", false) { onCopy(shown.joinToString("\n")) }
+                Pill("Copy", false) { onCopy(shown.joinToString("\n")) }
                 Spacer(Modifier.width(7.dp))
-                Pill("clear", false, onClick = onClear)
+                Pill("Clear", false, onClick = onClear)
             }
         }
         Spacer(Modifier.height(10.dp))
         if (logs.isNotEmpty()) {
-            SearchField(query, "search the log", { query = it }, Modifier.fillMaxWidth())
+            SearchField(query, "Search the log", { query = it }, Modifier.fillMaxWidth())
             Spacer(Modifier.height(6.dp))
             Text(
                 if (trimmed.isEmpty()) "${logs.size} lines" else "${shown.size} of ${logs.size} lines",
@@ -2295,7 +2433,7 @@ private fun Logs(logs: List<String>, onBack: () -> Unit, onCopy: (String) -> Uni
         ) {
             Text(
                 shown.joinToString("\n").ifBlank {
-                    if (logs.isEmpty()) "nothing logged yet" else "no line matches \"$trimmed\""
+                    if (logs.isEmpty()) "Nothing logged yet. Activity will show here after you tap something." else "No line matches \"$trimmed\""
                 },
                 color = if (shown.isEmpty()) pal.muted else pal.ink,
                 fontSize = 10.sp,
@@ -2331,7 +2469,7 @@ private fun Work(
         }
     }
     Column(Modifier.fillMaxSize()) {
-        Head(if (mode == 1) "patching" else "spawning", onBack) {
+        Head(if (mode == 1) "Building your modded game" else "Starting your game with mods", onBack) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (elapsed > 0) {
                     Text(
@@ -2341,7 +2479,7 @@ private fun Work(
                     )
                     Spacer(Modifier.width(8.dp))
                 }
-                Pill("copy log", false, onClick = onCopy)
+                Pill("Copy log", false, onClick = onCopy)
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -2390,7 +2528,7 @@ private fun Work(
                 .padding(11.dp)
         ) {
             Text(
-                logs.joinToString("\n").ifBlank { "waiting for output" },
+                logs.joinToString("\n").ifBlank { "Waiting for progress..." },
                 color = pal.muted,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace
@@ -2483,14 +2621,22 @@ private fun Help(onClose: () -> Unit) {
     var query by remember { mutableStateOf("") }
     val sections = remember {
         listOf(
+            "start here" to ("New here? Use the big cards on the Home page. Each card says in plain words what it does.\n\n" +
+                "• Mod a game makes a separate modded copy of a game. Works without root. Pick the game, keep your mod, and tap install.\n" +
+                "• Add mods to a running game finds a game that is already open, adds your mods while it plays, and stops them when you quit the game. Needs root.\n" +
+                "• Send mods to a patched game while you play changes mods in a game that was already modded. Needs root or a wireless link.\n" +
+                "• Turn on root gives the headset temporary root until the next restart. The Root page guides you step by step.\n\n" +
+                "Open Android settings on the Home page or in Settings to turn on Wireless debugging or change headset options. No other launcher is needed.\n\n" +
+                "When you close a game or open another app, Goldeneyes stops that game's mods for you. That keeps the next game safe to start. The bar at the bottom is always there: Home, Mods, Root, Help and Settings. More tools on the Home page holds extra tools for advanced users. The Starting mod is the mod picked for you by default."),
             "patch a game" to ("a copy of the game is rebuilt with a hidden loader and a renamed gadget inside. pick one or more scripts to put in it, or turn install off to keep the apk in Downloads only. search the game list, and look for the patched mark on copies made here.\n\n" +
                 "the copy is signed with a new key. in the copy, the guard answers the game's signing certificate checks with the original signature, read from the installed game before the rebuild. the private signing key is not inside the apk and cannot be read.\n\n" +
                 "the app deletes the old copy first, waits until it is gone, then installs the patched copy, so the old copy's app data goes too. with root or wireless debugging on, it also clears the old copy on other accounts. if this app may not install apps, the system installer opens and you tap install there. this path needs no root and no wireless link."),
             "live" to ("the game is left alone and the script attaches to the running process. the first time, allow the superuser prompt on screen, or get temporary root on the root headset screen. after that the injector runs straight from root, so no wireless link is needed. scripts can be sent, swapped and stopped while the game plays.\n\n" +
                 "without root, link wireless debugging and use a patched copy: picking a script swaps it in the running game. hide root features in settings hides the root-only buttons while no root is found."),
-            "inject" to ("pick an installed game, or type a package, process name or pid. tap scripts to chain them in tap order, and they are sent as one payload with one guard. auto watches the process and attaches again when the game restarts or the injector stops. it uses the same root access as live mode; allow the prompt once.\n\n" +
-                "build patched copy is the no-root path for an installed package. if the Files app says the app conflicts with an existing package, the old copy is still on another account of the headset: remove it for all accounts in settings, or link wireless debugging and install from here."),
-            "scripts" to ("scripts live in one folder. import one or several at once, or write and paste code. search the list, then tap a script to edit it. the header shows the file name, line and character count, and saved or unsaved changes. save writes the file; the back pill saves unsaved edits before it leaves.\n\n" +
+            "running game" to ("open Mod a running game from the Home page. Goldeneyes looks for games that are open and picks the first one, and your starting mod is picked for you. If the game is not open, start it and tap Scan again. Tap one big button to add the mods. It needs root; allow the prompt once.\n\n" +
+                "Keep mods on adds the mods again if the game restarts. Stop mods removes them right now. When you close the game or open another app, Goldeneyes stops all mods for that game by itself, so the next game starts clean.\n\n" +
+                "Build modded copy under More options is the no-root path. It needs the installed game. If the Files app says the app conflicts with an existing package, the old copy is still on another account of the headset: remove it for all accounts in settings, or link wireless debugging and install from here."),
+            "mods" to ("mods are script files that live in one folder. open My mods from the bottom bar or More tools. add one or several files at once, or write and paste code. search the list, then tap a script to edit it. the header shows the file name, line and character count, and saved or unsaved changes. save writes the file; the back pill saves unsaved edits before it leaves.\n\n" +
                 "paste, make default, rename, duplicate, copy code and share sit under the editor, and delete asks for a second tap. make default sets the script the patch and spawn screens start with. use for patch, spawn or inject jumps straight to that flow with the script picked. restore shipped scripts in settings puts the stock copies back; your own scripts stay."),
             "dll loader" to ("loads native dll mods when a patched game starts, like MelonLoader does on PC. a dll mod is a native arm64 library named .dll or .so. import dll files on the dll loader screen: each one goes into the patched copy as a native library and the guard loads it after the game engine is up.\n\n" +
                 "this screen loads dll mods only and never attaches a script. pick the dll mods in the patch picker. managed .net .dll files need MelonLoader's .net runtime and are refused with a clear message. dll mods only load in a patched copy; live attach and spawn do not load them. each load is logged in logcat as [ge] dll loaded or [ge] dll failed. the guard and tomahawk.js hide this app and bypass Tomahawk anti-cheat checks."),
@@ -2518,7 +2664,7 @@ private fun Help(onClose: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "how this works",
+                "How this app works",
                 color = pal.ink,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
@@ -2527,7 +2673,7 @@ private fun Help(onClose: () -> Unit) {
             Pill("close", false, onClick = onClose)
         }
         Spacer(Modifier.height(12.dp))
-        Note("short on purpose. search it, or scroll. buttons that confirm ask for a second tap.")
+        Note("Start with the first section if you are new. Search or scroll for the rest. Buttons that confirm ask for a second tap.")
         Spacer(Modifier.height(10.dp))
         SearchField(query, "search help", { query = it }, Modifier.fillMaxWidth())
         Spacer(Modifier.height(6.dp))
@@ -2605,6 +2751,7 @@ private fun Settings(
 ) {
     val pal = LocalPal.current
     val fire = LocalSound.current
+    val appCtx = LocalContext.current
     val codeSrc = rememberFieldSound()
     val pairSrc = rememberFieldSound()
     val debugSrc = rememberFieldSound()
@@ -2637,8 +2784,20 @@ private fun Settings(
     }
 
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("settings", color = pal.ink, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-        Pill("close", false, onClick = onClose)
+        Text("Settings", color = pal.ink, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        Pill("Close", false, onClick = onClose)
+    }
+    Spacer(Modifier.height(10.dp))
+    Text(
+        "Everything here is optional. The app works with the defaults. Tap Open Android settings to turn on Wireless debugging or change headset options without another app.",
+        color = pal.muted,
+        fontSize = 11.sp,
+        lineHeight = 16.sp
+    )
+    Spacer(Modifier.height(8.dp))
+    Pill("Open Android settings", false) {
+        val res = openAndroidSettings(appCtx)
+        if (res.isNotEmpty()) onNote(res)
     }
     Spacer(Modifier.height(14.dp))
 
