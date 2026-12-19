@@ -11,7 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
 import java.io.File
 import java.util.zip.ZipFile
@@ -53,14 +53,16 @@ private fun saveToDownloads(ctx: Context, name: String, from: File) {
 
 
 // ------------------------------------------------------------------ pipeline
-fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
+// channelFlow lets the installer send notes from its own IO context without
+// tripping the flow context check.
+fun pipeline(ctx: Context, o: Options): Flow<Progress> = channelFlow {
     val pkg = o.target.pkg
     if (!Wireless.validPackageName(pkg)) throw IllegalStateException("invalid package name")
     val src = File(o.target.apk)
     val work = File(ctx.cacheDir, "ge-run-${System.nanoTime()}")
     work.mkdirs()
     try {
-        emit(Progress(Stage.PREPARE, 0.02f, "reading ${o.target.label}"))
+        send(Progress(Stage.PREPARE, 0.02f, "reading ${o.target.label}"))
         if (!src.canRead()) throw IllegalStateException("the apk cannot be read, is the game still installed?")
         if (src.length() > MAX_APK) throw IllegalStateException("the apk is too large to patch")
 
@@ -84,15 +86,15 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
         val orig = if (srcPatched) cachedCert ?: embeddedStoreCert(src)
         else originalCert(src) ?: cachedCert
         if (orig == null) {
-            emit(Progress(Stage.PREPARE, 0.04f, "no original signature found; in-app signature checks cannot be answered"))
+            send(Progress(Stage.PREPARE, 0.04f, "no original signature found; in-app signature checks cannot be answered"))
         } else {
             if (cachedCert == null || !orig.contentEquals(cachedCert)) {
                 runCatching { certFile(ctx, pkg).writeText(orig.joinToString("") { "%02x".format(it) }) }
             }
-            emit(Progress(Stage.PREPARE, 0.05f, "kept the original signature"))
+            send(Progress(Stage.PREPARE, 0.05f, "kept the original signature"))
         }
         if (patchedInstalled(ctx, pkg)) {
-            emit(Progress(Stage.PREPARE, 0.06f, "the installed copy is already patched, rebuilding anyway"))
+            send(Progress(Stage.PREPARE, 0.06f, "the installed copy is already patched, rebuilding anyway"))
         }
 
         val manifest = File(work, "AndroidManifest.in.xml")
@@ -119,11 +121,11 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
         }
         if (metaPlatform) {
             Log.d("$pkg uses the Meta platform SDK; in-app signature checks get the original signature, Meta server checks can still refuse a patched copy")
-            emit(Progress(Stage.PREPARE, 0.06f, "note: Meta app; local signature checks get the original signature, Meta sign-in may still refuse"))
+            send(Progress(Stage.PREPARE, 0.06f, "note: Meta app; local signature checks get the original signature, Meta sign-in may still refuse"))
         }
         if (!manifest.exists()) throw IllegalStateException("the apk has no manifest")
 
-        emit(Progress(Stage.MANIFEST, 0.10f, "patching the manifest"))
+        send(Progress(Stage.MANIFEST, 0.10f, "patching the manifest"))
         val patched = Axml.patch(manifest.readBytes())
         patched.notes.forEach { Log.d("manifest note: $it") }
         if (!patched.ok) {
@@ -132,7 +134,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
         val manifestOut = File(work, "AndroidManifest.out.xml")
         manifestOut.writeBytes(patched.bytes)
 
-        emit(Progress(Stage.DEX, 0.14f, "injecting the loader"))
+        send(Progress(Stage.DEX, 0.14f, "injecting the loader"))
         val dexOut = HashMap<String, File>()
         val allSupers = Dex.superMap(dexIn.map { it.second })
         var hits = 0
@@ -147,12 +149,12 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
             hits += st.loaderHits
             talsecOff += st.talsecOff
             val step = 0.14f + 0.10f * (idx + 1).toFloat() / dexIn.size.coerceAtLeast(1).toFloat()
-            emit(Progress(Stage.DEX, step, "$name: ${st.loaderHits}"))
+            send(Progress(Stage.DEX, step, "$name: ${st.loaderHits}"))
         }
         if (hits == 0) throw IllegalStateException("no activity or application class was found to load the gadget")
         if (talsecOff > 0) {
             Log.d("turned off $talsecOff Talsec start method(s)")
-            emit(Progress(Stage.DEX, 0.25f, "turned off the app's Talsec tamper check"))
+            send(Progress(Stage.DEX, 0.25f, "turned off the app's Talsec tamper check"))
         }
 
         // Native dll mods: each picked file goes into the apk as a library, so
@@ -176,7 +178,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
             }
             modFiles += lib to mf
         }
-        emit(
+        send(
             Progress(
                 Stage.LIB, 0.28f,
                 if (modFiles.isEmpty()) "embedding the gadget" else "embedding the gadget and ${modFiles.size} dll mods"
@@ -211,7 +213,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
         val script = File(libDir, "libhook.so")
         script.writeText(withJavaBridge(ctx, body))
 
-        emit(Progress(Stage.BUILD, 0.40f, "rebuilding the apk"))
+        send(Progress(Stage.BUILD, 0.40f, "rebuilding the apk"))
         val built = File(work, "built.apk")
         val modByEntry = HashMap<String, File>()
         for ((lib, mf) in modFiles) modByEntry["lib/arm64-v8a/lib$lib.so"] = mf
@@ -264,7 +266,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
         }
 
         currentCoroutineContext().ensureActive()
-        emit(Progress(Stage.SIGN, 0.62f, "signing"))
+        send(Progress(Stage.SIGN, 0.62f, "signing"))
         val cert = signer.certOf(certBytes)
         val signed = File(work, "signed.apk")
         val okSign = runCatching {
@@ -281,19 +283,19 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
                 .sign()
         }.isSuccess
         if (!okSign) {
-            emit(Progress(Stage.SIGN, 0.66f, "the full signer refused it, using the fallback"))
+            send(Progress(Stage.SIGN, 0.66f, "the full signer refused it, using the fallback"))
             built.copyTo(signed, overwrite = true)
             V2.sign(signed, priv, certBytes, pub)
         }
 
-        emit(Progress(Stage.VERIFY, 0.72f, "checking the signature"))
+        send(Progress(Stage.VERIFY, 0.72f, "checking the signature"))
         val check = ApkVerifier.Builder(signed).setMinCheckedPlatformVersion(MIN_SDK).build().verify()
         if (!check.isVerified) {
             throw IllegalStateException("the rebuilt apk did not verify: ${check.errors.firstOrNull() ?: "unknown reason"}")
         }
 
         currentCoroutineContext().ensureActive()
-        emit(Progress(Stage.SAVE, 0.80f, "saving"))
+        send(Progress(Stage.SAVE, 0.80f, "saving"))
         val name = "ge-$pkg-${System.currentTimeMillis() / 1000}.apk"
         val kept = File(ctx.cacheDir, name)
         signed.copyTo(kept, overwrite = true)
@@ -306,12 +308,12 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
                         f.isFile && f.name.startsWith("ge-") && f.name.endsWith(".apk") && f.name != name
                     }?.forEach { it.delete() }
                 }
-                emit(Progress(Stage.SAVE, 0.86f, "saved to Downloads"))
+                send(Progress(Stage.SAVE, 0.86f, "saved to Downloads"))
             }
             .onFailure {
                 downloadFail = it.message ?: "unknown reason"
                 Log.d("download copy failed: $downloadFail")
-                emit(Progress(Stage.SAVE, 0.86f, "download save failed: $downloadFail"))
+                send(Progress(Stage.SAVE, 0.86f, "download save failed: $downloadFail"))
             }
 
         val fail = downloadFail
@@ -320,11 +322,11 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
         if (!o.install) {
             val doneNote = if (fail == null) "done, saved to Downloads$metaNote"
             else "built, but the Downloads copy failed: $fail$metaNote"
-            emit(Progress(Stage.DONE, 1f, doneNote))
+            send(Progress(Stage.DONE, 1f, doneNote))
         } else {
-            emit(Progress(Stage.SAVE, 0.90f, "deleting the old copy first"))
+            send(Progress(Stage.SAVE, 0.90f, "deleting the old copy first"))
             val res = Installer.install(ctx, kept, pkg) { msg ->
-                emit(Progress(Stage.SAVE, 0.92f, msg))
+                send(Progress(Stage.SAVE, 0.92f, msg))
             }
             Log.d(res)
             val saved = if (fail == null) "" else " (the Downloads copy failed: $fail)"
@@ -333,7 +335,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = flow {
                 Installer.HANDOFF -> "done, the system installer is open: tap install to finish$saved$metaNote"
                 else -> "built, but the install failed: $res$saved$metaNote"
             }
-            emit(Progress(Stage.DONE, 1f, doneNote))
+            send(Progress(Stage.DONE, 1f, doneNote))
         }
     } finally {
         work.deleteRecursively()

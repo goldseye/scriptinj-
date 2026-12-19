@@ -326,6 +326,16 @@ class StockGuardService : Service() {
         var games: List<Target> = emptyList()
         var gamesAt = 0L
         val patchedCache = HashMap<String, Boolean>()
+        val patchedPid = HashMap<String, String>()
+        // True when the running game is a patched copy. The check is tied to the
+        // pid, so a reinstall and a new launch always get a fresh check.
+        fun isPatched(p: GameProc): Boolean {
+            if (patchedPid[p.pkg] != p.pid) {
+                patchedPid[p.pkg] = p.pid
+                patchedCache[p.pkg] = runCatching { patchedInstalled(app, p.pkg) }.getOrDefault(false)
+            }
+            return patchedCache[p.pkg] == true
+        }
         var knownPids: Set<String> = emptySet()
         var firstScan = true
         // 0 = idle, 1 = spawn requested, 2 = attach requested
@@ -362,6 +372,7 @@ class StockGuardService : Service() {
                     if (loaded.isNotEmpty()) {
                         games = loaded
                         patchedCache.clear()
+                        patchedPid.clear()
                     }
                 }
                 if (games.isEmpty()) {
@@ -379,12 +390,15 @@ class StockGuardService : Service() {
                     continue
                 }
                 val now = SystemClock.elapsedRealtime()
-                val stockGames = snap.games.filter { p ->
-                    p.oom <= FOREGROUND_OOM && !patchedCache.getOrPut(p.pkg) {
-                        runCatching { patchedInstalled(app, p.pkg) }.getOrDefault(false)
-                    }
-                }
-                val patchedRunning = snap.games.filter { it.oom <= FOREGROUND_OOM && patchedCache[it.pkg] == true }
+                val fgGames = snap.games.filter { it.oom <= FOREGROUND_OOM }
+                // Drop entries for games that are not running, so the next launch
+                // checks the installed copy again.
+                val runningPkgs = fgGames.map { it.pkg }.toSet()
+                patchedCache.keys.retainAll(runningPkgs)
+                patchedPid.keys.retainAll(runningPkgs)
+                val patchedPkgs = fgGames.filter { isPatched(it) }.map { it.pkg }.toSet()
+                val stockGames = fgGames.filter { it.pkg !in patchedPkgs }
+                val patchedRunning = fgGames.filter { it.pkg in patchedPkgs }
                 val guardFi = snap.fis.firstOrNull { it.cmd.contains(StockGuard.SCRIPT) }
                 val otherFi = snap.fis.firstOrNull { !it.cmd.contains(StockGuard.SCRIPT) }
                 val curPids = stockGames.map { it.pid }.toSet()
@@ -595,7 +609,7 @@ class StockGuardService : Service() {
                     if (fresh != null) {
                         val fOther = fresh.fis.firstOrNull { !it.cmd.contains(StockGuard.SCRIPT) }
                         val fGuard = fresh.fis.firstOrNull { it.cmd.contains(StockGuard.SCRIPT) }
-                        val fStock = fresh.games.filter { p -> patchedCache[p.pkg] != true }
+                        val fStock = fresh.games.filter { p -> !isPatched(p) }
                         val ft = pickTarget(fStock)
                         if (fOther == null && ft != null) {
                             if (fGuard != null && guardMatches(fGuard.cmd, ft)) {
