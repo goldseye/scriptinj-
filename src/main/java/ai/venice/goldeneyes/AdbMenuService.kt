@@ -25,7 +25,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * Keeps the Goldeneyes ADB menu alive: owns the shell connection, the
+ * Keeps the Goldeneyes game menu alive: owns the shell connection, the
  * optional overlay window, and the input watcher. It runs as a foreground
  * service only while the menu is switched on.
  */
@@ -46,7 +46,7 @@ class AdbMenuService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val notif: Notification = Notification.Builder(this, CHANNEL)
-            .setContentTitle("Goldeneyes ADB menu")
+            .setContentTitle("Goldeneyes game menu")
             .setContentText("running. open the Goldeneyes app for features and keybinds")
             .setSmallIcon(android.R.drawable.ic_menu_manage)
             .setContentIntent(open)
@@ -114,9 +114,8 @@ class AdbMenuService : Service() {
 
     private fun createChannel() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (nm.getNotificationChannel(CHANNEL) == null) {
-            nm.createNotificationChannel(NotificationChannel(CHANNEL, "Goldeneyes ADB menu", NotificationManager.IMPORTANCE_LOW))
-        }
+        // Create every time so an existing install picks up the new channel name.
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Goldeneyes game menu", NotificationManager.IMPORTANCE_LOW))
     }
 
     private fun setOverlay(show: Boolean) {

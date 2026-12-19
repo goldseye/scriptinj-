@@ -37,7 +37,8 @@ data class AdbFeature(
 )
 
 /**
- * Goldeneyes ADB menu (v3).
+ * Goldeneyes game menu (v3): a script menu that injects goldeneyes.js or
+ * gtagmenu.js into a Unity game. The shell is only the transport.
  *
  * The old menu moved the player with the Oculus headlock prop. That locked
  * head tracking and threw the hands behind the view, so every movement mod
@@ -151,7 +152,7 @@ object AdbMenu {
         val t = 0
         return listOf(
             sec(t, "FLIGHT"),
-            modT(t, VEL_FLY, "Velocity Flight", "fly where the chosen controller points. in Gorilla Tag the ADB menu loads gtagmenu.js wrist fly (body velocity) instead, so your head stays free.", AdbInput.RT),
+            modT(t, VEL_FLY, "Velocity Flight", "fly where the chosen controller points. in Gorilla Tag the game menu loads gtagmenu.js wrist fly (body velocity) instead, so your head stays free.", AdbInput.RT),
             modC(t, C_DIR, "Direction", "which hand steers velocity flight. head uses the camera.", DIR_LABELS, DIR_VALUES, 0),
             modC(t, C_SPEED, "Flight speed", "slider: how fast velocity flight carries you.", SPEED_LABELS, SPEED_VALUES, 6),
             modT(t, ORBIT, "Orbit", "circles the spot where you turn it on. no headlock. off in Gorilla Tag.", AdbInput.NONE),
@@ -261,7 +262,7 @@ object AdbMenu {
             sec(t, "SHELL"),
             shellAct(t, ST_RECONNECT, "Reconnect Shell", "re-opens the root, wireless or Ocular Migraine shell."),
             shellAct(t, ST_ATTACH, "Attach Menu Now", "injects the menu into the running game now, even if root came up while the game was already open."),
-            shellAct(t, ST_OVERLAY_OFF, "Turn Off Menu", "stops Goldeneyes ADB menu and unloads the in-game script.")
+            shellAct(t, ST_OVERLAY_OFF, "Turn Off Menu", "stops the Goldeneyes game menu and unloads the injected script.")
         )
     }
 
@@ -521,7 +522,7 @@ object AdbMenu {
         return ok
     }
 
-    /** Gorilla Tag and its modded copies. The ADB menu loads gtagmenu.js for these. */
+    /** Gorilla Tag and its modded copies. The game menu loads gtagmenu.js for these. */
     fun isGorillaTagPkg(pkg: String): Boolean {
         val p = pkg.lowercase(Locale.US)
         if (p.isBlank()) return false
@@ -683,10 +684,10 @@ object AdbMenu {
             attachedPid = pid
             attachedPkg = pkg
             if (gt) {
-                attachNote = "attached gtagmenu.js - X/Start opens its panel; ADB switches drive wrist fly + long arms"
+                attachNote = "attached gtagmenu.js - X/Start opens its panel; the game menu switches drive wrist fly + long arms"
                 notice("Gorilla Tag: gtagmenu.js attached (wrist fly + long arms, no headlock)")
             } else {
-                notice("Goldeneyes menu attached to $pkg")
+                notice("Goldeneyes game menu attached to $pkg")
             }
             // Push again now that the script is running in the game.
             val json = configJson()
@@ -738,7 +739,7 @@ object AdbMenu {
                 return
             }
             id == ST_ATTACH -> {
-                if (!enabled) { notice("turn Goldeneyes ADB menu on first"); return }
+                if (!enabled) { notice("turn Goldeneyes game menu on first"); return }
                 if (!AdbSh.state.value.connected) { notice("shell is offline; tap reconnect first"); return }
                 val startPkg = lastGamePkg
                 if (startPkg.isBlank()) { notice("start a game first"); return }
@@ -787,7 +788,7 @@ object AdbMenu {
             }
             id == ST_OVERLAY_OFF -> {
                 disable(ctx)
-                notice("Goldeneyes ADB menu off")
+                notice("Goldeneyes game menu off")
                 return
             }
             f.cmd.isNotBlank() -> {
@@ -894,11 +895,11 @@ object AdbMenu {
             attachNote.isNotBlank() -> attachNote.take(120)
             attachedPid.isNotBlank() -> "attached to $attachedPkg (pid $attachedPid)"
             autoAttach -> "auto attach on: goldeneyes.js for Unity games, gtagmenu.js for Gorilla Tag. it waits when root comes up inside a running game; tap attach menu now or restart the game (needs root or patch)"
-            else -> "auto attach off: patch a game with the ADB menu (Gorilla Tag auto-loads gtagmenu.js when on)"
+            else -> "auto attach off: patch a game with the game menu (Gorilla Tag auto-loads gtagmenu.js when on)"
         }
         "st_i_config" -> configNote.ifBlank { "not sent yet" }
         "st_i_count" -> "$featureCount features"
-        "st_i_build" -> "Goldeneyes ADB menu 2.3.3"
+        "st_i_build" -> "Goldeneyes game menu 2.3.4"
         "pl_i_targets" -> "shown in the in-game Players tab"
         "ar_i_note" -> "game method first, then real controller transforms (Gorilla Tag / gtagmenu way, frame synced), then hand stretch. restores on off or panic."
         else -> ""

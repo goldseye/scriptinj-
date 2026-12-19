@@ -47,7 +47,7 @@
             android:exported="false">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Goldeneyes ADB menu overlay and keybinds" />
+                android:value="Goldeneyes game menu script overlay and keybinds" />
         </service>
 
         <service

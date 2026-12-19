@@ -2,7 +2,7 @@
 //  GOLDENEYES MENU v3.2  —  goldeneyes.js
 //  Universal in-game menu for Unity IL2CPP games (Meta Quest).
 //
-//  This is the in-game half of the Goldeneyes ADB menu. It never uses the
+//  This is the in-game half of the Goldeneyes game menu. It never uses the
 //  Oculus headlock prop, so head tracking and hand tracking stay normal.
 //  In Gorilla Tag it never moves the rig or camera transforms: flight becomes
 //  body velocity along the right wrist (the gtagmenu.js WRIST FLY idea) and
@@ -2014,7 +2014,7 @@
       if (!S.panel || S.dead) return;
       clearTracked();
       addText('GOLDENEYES', 46, COL.accent, -PW / 2 + 0.03, 0.155, 0.004, 3, 0, 0.0032);
-      addText(S.isGtag ? ('ADB MENU ' + VERSION + '  -  GT wrist fly') : ('ADB MENU ' + VERSION + '  -  no headlock'), 22, COL.dim, PW / 2 - 0.03, 0.155, 0.004, 5, 2, 0.0014);
+      addText(S.isGtag ? ('GAME MENU ' + VERSION + '  -  GT wrist fly') : ('GAME MENU ' + VERSION + '  -  no headlock'), 22, COL.dim, PW / 2 - 0.03, 0.155, 0.004, 5, 2, 0.0014);
       for (let i = 0; i < TAB_NAMES.length; i++) {
         (function (idx) {
           tabBtn(TAB_NAMES[idx], -PW / 2 + 0.03 + TAB_W / 2 + idx * (TAB_W + 0.004), 0.117, idx === S.tab, function () {

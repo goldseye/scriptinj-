@@ -21,7 +21,7 @@ import android.widget.Switch
 import android.widget.TextView
 
 /**
- * The in-game Goldeneyes ADB menu overlay, built with plain views so it
+ * The in-game Goldeneyes game menu overlay, built with plain views so it
  * stays light on the headset. It can be closed at any time and reopened
  * with the open-key (default A); it is optional, the same features are on
  * the app page.
@@ -77,7 +77,7 @@ class AdbOverlay(private val ctx: Context, private val onClose: () -> Unit) {
             gravity = Gravity.CENTER_VERTICAL
         }
         val title = TextView(ctx).apply {
-            text = "Goldeneyes ADB menu"
+            text = "Goldeneyes game menu"
             setTextColor(gold)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
             setTypeface(Typeface.DEFAULT, Typeface.BOLD)

@@ -15,7 +15,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Shell backend for the Goldeneyes ADB menu. It uses the app's own root
+ * Shell backend for the Goldeneyes game menu. It uses the app's own root
  * shell, its own wireless debugging link, or the localhost:5555 ADB port that
  * Ocular Migraine opens, so no other helper is needed.
  *

@@ -5,7 +5,7 @@
 //  unload. Classes and hooks are resolved at runtime.
 //  Moves: WRIST FLY follows the right wrist, LONG ARMS stretches the real
 //  controller transforms away from the head (no headlock), both frame synced.
-//  The Goldeneyes ADB menu loads this script on Gorilla Tag and drives it
+//  The Goldeneyes game menu injects this script on Gorilla Tag and drives it
 //  through .ge-menu.json: Velocity Flight -> WRIST FLY, Long Arms -> LONG ARMS,
 //  Noclip -> NOCLIP, Arm length / Flight speed -> sliders, plus unload and resets.
 // ============================================================================
@@ -1691,7 +1691,7 @@
   }
 
   // ------------------------------------------------------------- app config
-  // The Goldeneyes ADB menu writes .ge-menu.json. Map its switches onto this
+  // The Goldeneyes game menu writes .ge-menu.json. Map its switches onto this
   // menu (Velocity Flight -> WRIST FLY, Long Arms -> LONG ARMS, Noclip -> NOCLIP)
   // and honour unload / reset commands so Turn Off stops the script cleanly.
   const CFG_JC = {};

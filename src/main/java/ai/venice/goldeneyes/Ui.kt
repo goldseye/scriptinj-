@@ -801,7 +801,7 @@ fun App(ctx: Context) {
                                             pickScripts = listOf("goldeneyes.js")
                                             pickInstall = installAfter
                                             pickFilter = ""
-                                            pickHint = "Gorilla Tag: ADB menu auto-loads gtagmenu.js (wrist fly + long arms); goldeneyes.js GT mode works too"
+                                            pickHint = "Gorilla Tag: the game menu loads gtagmenu.js (wrist fly + long arms); goldeneyes.js GT mode works too"
                                             scr = Pg.PICK
                                         }
                                     )
@@ -1427,7 +1427,7 @@ private fun Home(connected: Boolean, root: Root.St, hideRoot: Boolean, defaultNa
         Spacer(Modifier.height(18.dp))
         SectionLabel("scripts")
         Spacer(Modifier.height(8.dp))
-        Tile(9, Ic.TARGET, "Goldeneyes ADB menu", "refined debug menu with keybinds for any Unity game. no headlock. long arms, flight, teleport, flips, Ocular Migraine and 60 Hz tools.", true, appear, 150, onTile)
+        Tile(9, Ic.TARGET, "Goldeneyes game menu", "a script menu for Unity games: injects goldeneyes.js (gtagmenu.js on Gorilla Tag) with keybinds. no headlock. long arms, flight, teleport and display tools.", true, appear, 150, onTile)
         Spacer(Modifier.height(9.dp))
         Tile(8, Ic.BOX, "dll loader", "load native arm64 dll mods (.dll or .so files) at game start in a patched copy. dll mods only, no scripts. bypasses Tomahawk anti-cheat.", true, appear, 160, onTile)
         Spacer(Modifier.height(9.dp))
@@ -2460,8 +2460,8 @@ private fun Help(onClose: () -> Unit) {
                 "paste, make default, rename, duplicate, copy code and share sit under the editor, and delete asks for a second tap. make default sets the script the patch and spawn screens start with. use for patch, spawn or inject jumps straight to that flow with the script picked. restore shipped scripts in settings puts the stock copies back; your own scripts stay."),
             "dll loader" to ("loads native dll mods when a patched game starts, like MelonLoader does on PC. a dll mod is a native arm64 library named .dll or .so. import dll files on the dll loader screen: each one goes into the patched copy as a native library and the guard loads it after the game engine is up.\n\n" +
                 "this screen loads dll mods only and never attaches a script. pick the dll mods in the patch picker. managed .net .dll files need MelonLoader's .net runtime and are refused with a clear message. dll mods only load in a patched copy; live attach and spawn do not load them. each load is logged in logcat as [ge] dll loaded or [ge] dll failed. the guard and tomahawk.js hide this app and bypass Tomahawk anti-cheat checks."),
-            "adb menu" to ("a debug menu for Unity IL2CPP games. turn menu power on to start the shell and find the game. no headlock is used anywhere: stale headlock props are cleared on connect and when Gorilla Tag comes to the front.\n\n" +
-                "on Gorilla Tag it loads gtagmenu.js (wrist fly with body velocity, long arms) and X or Start opens its panel; in every other Unity game it loads goldeneyes.js. the overlay is optional. the page drives every feature and keybind, and the Settings tab has the diagnostics, headlock fix and full reset. the shell comes from root, a wireless link, or the localhost:5555 port Ocular Migraine opens."),
+            "game menu" to ("the Goldeneyes game menu (formerly called the ADB menu) is a script menu for Unity IL2CPP games. it is not an ADB-only tool: it injects goldeneyes.js (gtagmenu.js on Gorilla Tag) into the game. the root shell or wireless ADB link carries the injector and sets display props; the gameplay mods run as the injected script, so head tracking and hands stay normal. turn menu power on to start the shell and find the game. no headlock is used anywhere: stale headlock props are cleared on connect and when Gorilla Tag comes to the front.\n\n" +
+                "on Gorilla Tag it injects gtagmenu.js (wrist fly with body velocity, long arms) and X or Start opens its panel; in every other Unity game it injects goldeneyes.js. the overlay is optional. the page drives every feature and keybind, and the Settings tab has the diagnostics, headlock fix and full reset. the shell comes from root, a wireless link, or the localhost:5555 port Ocular Migraine opens."),
             "pairing" to ("wireless debugging is optional when the app has root. it lets the app reach the headset through its adb shell instead. to pair, turn wireless debugging on, open pair with code on the headset and keep that dialog open. type the six digits and the pair port in settings, then connect with the debug port shown on the wireless debugging screen. leave a port blank and the app finds it.\n\n" +
                 "if pairing fails, close the pair dialog and open it again for a new code and port. a headset reboot can clear its trusted keys; pair again when the headset rejects the key. once paired it reconnects on its own."),
             "root headset" to ("gives this app temporary root until the headset restarts. it runs the ReLapse one.sh root script, the same method as the ReLapse app, with the uar466 kernel race payload over the app's wireless debugging shell, and only on a Meta Quest 3 build 53145330037100520 or Quest 3S build 4183210024500610 with one of the known 5.10.252 kernels. any other maker, device, build or kernel is refused.\n\n" +

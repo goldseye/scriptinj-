@@ -50,7 +50,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
- * App page for the Goldeneyes ADB menu. Every feature can be switched and
+ * App page for the Goldeneyes game menu (a script menu, not an ADB-only tool). Every feature can be switched and
  * bound here, and the menu open key can be chosen here. The in-game overlay
  * is optional: turn it on and off from this page.
  */
@@ -102,7 +102,7 @@ fun AdbMenuPage(
     fun toggleMaster() {
         if (enabled) {
             AdbMenu.disable(ctx)
-            setStatus("Goldeneyes ADB menu is off")
+            setStatus("Goldeneyes game menu is off")
         } else {
             if (Build.VERSION.SDK_INT >= 33) {
                 runCatching { notifPerm.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
@@ -118,7 +118,7 @@ fun AdbMenuPage(
     val canOverlay = Settings.canDrawOverlays(ctx)
     fun overlayTap() {
         if (!enabled) {
-            setStatus("turn Goldeneyes ADB menu on first", true)
+            setStatus("turn Goldeneyes game menu on first", true)
             return
         }
         if (!canOverlay) {
@@ -142,9 +142,9 @@ fun AdbMenuPage(
             Pill("‹ back", false, onClick = onBack)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text("Goldeneyes ADB menu", color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                Text("Goldeneyes game menu", color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "a debug menu for Unity IL2CPP games. the mods run inside the game, so head tracking and hands stay normal.",
+                    "a script menu for Unity IL2CPP games, not an ADB-only tool. it injects goldeneyes.js (or gtagmenu.js on Gorilla Tag) into the game. the root or wireless ADB shell carries the script and sets display props; the gameplay mods run as the injected script, so head tracking and hands stay normal.",
                     color = pal.muted,
                     fontSize = 11.sp
                 )
@@ -159,7 +159,7 @@ fun AdbMenuPage(
                     Text("menu power", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        if (enabled) "running. features are live in the running game, with no headlock." else "off. turn on to start the shell, find the game and load the menu.",
+                        if (enabled) "on. it injects its script when a Unity game is running and starts the shell for display props. no headlock." else "off. turn on to start the shell, find the game and inject the menu script.",
                         color = pal.muted,
                         fontSize = 10.sp
                     )
@@ -248,7 +248,7 @@ fun AdbMenuPage(
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "default is A. in the game it opens the in-game Goldeneyes panel. on Gorilla Tag the ADB menu loads gtagmenu.js instead: open it with X or Start (WRIST FLY + LONG ARMS). headlock props are cleared on connect and when Gorilla Tag opens; Fix Stuck Headlock clears them again.",
+                    "default is A. in the game it opens the in-game Goldeneyes panel. on Gorilla Tag the game menu injects gtagmenu.js instead: open it with X or Start (WRIST FLY + LONG ARMS). headlock props are cleared on connect and when Gorilla Tag opens; Fix Stuck Headlock clears them again.",
                     color = pal.muted,
                     fontSize = 10.sp,
                     lineHeight = 15.sp
@@ -302,7 +302,7 @@ fun AdbMenuPage(
                 )
                 AboutBlock(
                     "Gorilla Tag",
-                    "the ADB menu attaches gtagmenu.js instead of goldeneyes.js. WRIST FLY pushes your body with velocity (no transform flight, head free), and LONG ARMS stretches the real controllers. The Long Arms, Velocity Flight and Noclip switches on this page drive gtagmenu.js too; open its own panel with X or Start for the rest. Orbit, teleport, flips and chaos spin are turned off on Gorilla Tag, so nothing there fights head tracking."
+                    "the game menu injects gtagmenu.js instead of goldeneyes.js. WRIST FLY pushes your body with velocity (no transform flight, head free), and LONG ARMS stretches the real controllers. The Long Arms, Velocity Flight and Noclip switches on this page drive gtagmenu.js too; open its own panel with X or Start for the rest. Orbit, teleport, flips and chaos spin are turned off on Gorilla Tag, so nothing there fights head tracking."
                 )
                 AboutBlock(
                     "other Unity games",
@@ -310,7 +310,7 @@ fun AdbMenuPage(
                 )
                 AboutBlock(
                     "how the script loads",
-                    "with root it loads by itself when a Unity game comes to the front (gtagmenu.js for Gorilla Tag, goldeneyes.js for the rest), or when you patch a game with goldeneyes.js from patch a game above. You can also patch Gorilla Tag from its Scripts list entry with gtagmenu.js. Without root, patch the game with this menu. Live attach is skipped for patched copies that lack goldeneyes.js: patch them again with this menu."
+                    "the menu is an injected script, not just ADB shell props. with root it injects the script by itself when a Unity game comes to the front (gtagmenu.js for Gorilla Tag, goldeneyes.js for the rest), or you can patch a game with goldeneyes.js from patch a game above. You can also patch Gorilla Tag from its Scripts list entry with gtagmenu.js. Without root, patch the game with this menu. Live attach is skipped for patched copies that lack goldeneyes.js: patch them again with this menu."
                 )
                 AboutBlock(
                     "Ocular Migraine",
