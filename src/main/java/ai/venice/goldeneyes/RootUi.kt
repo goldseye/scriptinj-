@@ -53,8 +53,8 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
- * Root page for Quest 3 and 3S. It explains the limits, checks the headset,
- * and starts the one allowed exploit run for this boot through [RootTool].
+ * Root page for Quest 2, Quest 3 and 3S. It explains the limits, checks the
+ * headset, and starts the one allowed exploit run for this boot through [RootTool].
  */
 @Composable
 fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
@@ -150,8 +150,8 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 Text("root headset", color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "temporary root for this boot on Quest 3 and Quest 3S. the app runs the ReLapse one.sh root script, the same method as the ReLapse app, through " +
-                        "this app's wireless debugging shell. nothing is flashed. Quest OS auto update off and on is on this page.",
+                    "temporary root for this boot on Quest 2, Quest 3 and Quest 3S. Quest 3 and 3S use the ReLapse one.sh script; Quest 2 uses the Kugel root exploit. " +
+                        "the app runs them through this app's wireless debugging shell. nothing is flashed. Quest OS auto update off and on is on this page.",
                     color = pal.muted,
                     fontSize = 11.sp
                 )
@@ -261,8 +261,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                         CheckLine("build", c.build.ifBlank { "unknown" } + (if (c.wanted.isNotBlank() && !c.buildOk && !c.rooted) "  need " + c.wanted else ""), c.buildOk || c.rooted)
                         CheckLine("kernel", c.kernel.ifBlank { "unknown" } + when {
                             c.rooted || c.kernelOk -> if (c.kernelKnown) "  ·  known kernel" else ""
-                            c.kernel.startsWith("5.10.252") -> "  ·  not a known kernel"
-                            else -> "  ·  need 5.10.252"
+                            else -> "  ·  need " + c.kernelNeed.ifBlank { "a supported kernel" }
                         }, c.kernelOk || c.rooted)
                         CheckLine("android", "boot " + (if (c.bootDone) "finished" else "still going") + (if (c.android.isNotBlank()) "  ·  " + c.android else ""), c.bootDone || c.rooted)
                         CheckLine("power", powerText, bothPower && c.batteryOk && c.thermalOk)
@@ -330,7 +329,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                         }
                         Spacer(Modifier.height(5.dp))
                         Text(
-                            "stop kills the payload, cleans up and uses up this boot's one try. restart the headset before you try root again.",
+                            "stop uses up this boot's one try. on Quest 3 and 3S it kills the payload and cleans up; on Quest 2 it removes helper files and leaves the Kugel process alone so it is never killed while root may be live. restart the headset before you try root again.",
                             color = pal.muted,
                             fontSize = 10.sp
                         )
@@ -611,15 +610,16 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                 Text("will it work on my headset", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    "Only two exact builds are allowed:\n" +
-                        "• Quest 3 (eureka): build 53145330037100520\n" +
-                        "• Quest 3S (panther): build 4183210024500610\n" +
+                    "Only these devices and builds are allowed:\n" +
+                        "• Quest 3 (eureka): build 53145330037100520 on one of the known 5.10.252 kernels\n" +
+                        "• Quest 3S (panther): build 4183210024500610 on one of the known 5.10.252 kernels: 5.10.252-g5f77d6a0d7d3, 5.10.252-g6deb404545b9, 5.10.252-g3da587732ff5\n" +
+                        "• Quest 2 (hollywood): a build in the Kugel table, up to ${RootTool.Q2_MAX_BUILD}, with its matching 4.19.325 kernel\n" +
                         "• the maker must be Meta Quest\n" +
-                        "• the kernel must be one of the known 5.10.252 kernels: 5.10.252-g5f77d6a0d7d3, 5.10.252-g6deb404545b9, 5.10.252-g3da587732ff5\n" +
                         "• the battery must be at least ${RootTool.MIN_BATTERY}%, and the headset below ${RootTool.MAX_TEMP_C}°C\n\n" +
+                        "Quest 3 and 3S use the ReLapse one.sh script. Quest 2 uses the Kugel root exploit. " +
                         "Any other maker, build or kernel is refused on purpose, so a wrong kernel is never touched. " +
-                        "Turning off auto update helps only if the headset is already on one of those two builds. " +
-                        "If it is on an older build, this tool will not run on it.\n\n" +
+                        "Turning off auto update helps only if the headset is already on a supported build. " +
+                        "If it is on a build that is not covered, this tool will not run on it.\n\n" +
                         "Tap check my headset above to see your build. You can also check on a PC with: " +
                         "adb shell getprop ro.build.version.incremental",
                     color = pal.muted,
@@ -640,9 +640,10 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                         "3. Turn on developer mode and wireless debugging. In this app's settings, tap pair with code, " +
                         "keep the headset pair dialog open, type the six digit code and pair port, then connect (type the debug port or leave it blank).\n" +
                         "4. Come back here and tap check my headset. It must say ready to root this boot: the build, kernel, battery and heat must all pass.\n" +
-                        "5. Tap root this boot, then tap again to confirm. The app runs the ReLapse one.sh root script, the same method as the ReLapse app. " +
-                        "The kernel race usually takes 1 to 3 minutes (worst case about 15 to 20). The screen may freeze and adb may disconnect for a moment: wait. " +
-                        "Every check runs again right before launch. The app checks the one.sh hash, and one.sh checks the payload hash after it unpacks it.\n" +
+                        "5. Tap root this boot, then tap again to confirm. On Quest 3 and Quest 3S the app runs the ReLapse one.sh root script, the same method as the ReLapse app. On Quest 2 it runs the Kugel root exploit. " +
+                        "The kernel race on Quest 3 and 3S usually takes 1 to 3 minutes (worst case about 15 to 20). On Quest 2, Kugel can take a few seconds to a few minutes; the app waits up to 10 minutes. " +
+                        "The screen may freeze and adb may disconnect for a moment: wait. " +
+                        "Every check runs again right before launch. The app checks the runner hash before launch, and one.sh checks its payload hash after it unpacks it.\n" +
                         "6. One try per boot, saved in two places. If it fails, the boot is spent: restart the headset, re-check, and try again.\n" +
                         "7. When it says root ready, temp root starts by itself. Live attach and root features work until the headset restarts. " +
                         "After a restart, run root this boot again.\n" +

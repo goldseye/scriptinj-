@@ -20,22 +20,25 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.coroutineContext
 
 /**
- * Temporary root for a Meta Quest 3 or Quest 3S, for one boot only.
+ * Temporary root for a Meta Quest 2, Quest 3 or Quest 3S, for one boot only.
  *
- * It runs the same kernel-race payload as the ReLapse tool (uar466), with the
- * same strict gates, through this app's own wireless debugging shell:
+ * Every device goes through this app's own wireless debugging shell and the
+ * same strict gates:
  *
- *  - only Quest 3 (eureka) build 53145330037100520 and Quest 3S (panther)
- *    build 4183210024500610, kernel 5.10.252, after Android boot completes;
- *  - one exploit run per boot (marker /data/local/tmp/.relapse.boot);
- *  - the root method is the ReLapse one.sh runner, which unpacks and hashes
- *    the embedded uar466 payload itself;
+ *  - Quest 3 (eureka) build 53145330037100520 and Quest 3S (panther) build
+ *    4183210024500610 run the ReLapse one.sh runner with the embedded uar466
+ *    kernel-race payload on the known 5.10.252 kernels;
+ *  - Quest 2 (hollywood) runs the Kugel root exploit on the builds in
+ *    [Q2_KERNELS], each with its matching 4.19.325 kernel. Kugel leaves a
+ *    root shell on 127.0.0.1:4444 until the headset restarts, and [TempRoot]
+ *    uses that shell to start its agent;
+ *  - one exploit run per boot (marker /data/local/tmp/.relapse.boot), after
+ *    Android boot completes and the battery and heat gates pass;
  *  - nothing is flashed and no boot or system partition is written. The root
- *    daemon and su live in tmpfs and are gone after a restart.
+ *    processes live in memory only and are gone after a restart.
  *
- * When root comes up, the seeded MagiskSU policy allows the adb shell (uid
- * 2000) only, so this app starts [TempRoot] through that shell. That gives
- * the app a root shell until the headset restarts.
+ * When root comes up, this app starts [TempRoot] through the root shell. That
+ * gives the app root access until the headset restarts.
  */
 object RootTool {
     private const val BUILD_PANTHER = "4183210024500610"
@@ -43,6 +46,94 @@ object RootTool {
     private const val KERNEL_PREFIX = "5.10.252"
     private val KNOWN_KERNELS = setOf(
         "5.10.252-g5f77d6a0d7d3", "5.10.252-g6deb404545b9", "5.10.252-g3da587732ff5"
+    )
+    internal const val Q2_MAX_BUILD = "52371960014100150"
+    // Quest 2 builds covered by the Kugel target table, mapped to the kernel each
+    // build ships with. The Kugel runner refuses anything else.
+    private val Q2_KERNELS = mapOf(
+        "51831760062400150" to "4.19.325-cip121-st5-g6decdbac6f50",
+        "51831760072500150" to "4.19.325-cip121-st5-g6decdbac6f50",
+        "51831760079800150" to "4.19.325-cip121-st5-gc8c33a1a2005",
+        "51831760088900150" to "4.19.325-cip121-st5-gc8c33a1a2005",
+        "51831760093700150" to "4.19.325-cip121-st5-gc8c33a1a2005",
+        "51831760094500150" to "4.19.325-cip121-st5-gc8c33a1a2005",
+        "51831760100400150" to "4.19.325-cip121-st5-gc8c33a1a2005",
+        "51831760104300150" to "4.19.325-cip121-st5-gc8c33a1a2005",
+        "51831760109800150" to "4.19.325-cip121-st5-gc8c33a1a2005",
+        "51831760119500150" to "4.19.325-cip121-st5-gc8c33a1a2005",
+        "51831760127800150" to "4.19.325-cip121-st5-gc8c33a1a2005",
+        "51831760133100150" to "4.19.325-cip121-st5-gc8c33a1a2005",
+        "51831760134100150" to "4.19.325-cip121-st5-gc8c33a1a2005",
+        "51831760138500150" to "4.19.325-cip121-st5-gc8c33a1a2005",
+        "51978090049700150" to "4.19.325-cip123-st7-gd887c2bdd052",
+        "51978090066900150" to "4.19.325-cip123-st7-gd887c2bdd052",
+        "51978090078200150" to "4.19.325-cip123-st7-gd887c2bdd052",
+        "51978090092400150" to "4.19.325-cip123-st7-gd887c2bdd052",
+        "51978090093900150" to "4.19.325-cip123-st7-gd887c2bdd052",
+        "51978090098300150" to "4.19.325-cip123-st7-gd887c2bdd052",
+        "51978090103000150" to "4.19.325-cip123-st7-gd887c2bdd052",
+        "51978090107800150" to "4.19.325-cip123-st7-gd887c2bdd052",
+        "52056330072800150" to "4.19.325-cip124-st8-gfb98196337c5",
+        "52056330088900150" to "4.19.325-cip124-st8-gca1c761b6064",
+        "52056330093100150" to "4.19.325-cip124-st8-gca1c761b6064",
+        "52056330100500150" to "4.19.325-cip124-st8-gca1c761b6064",
+        "52056330104200150" to "4.19.325-cip124-st8-gca1c761b6064",
+        "52106880032500150" to "4.19.325-cip124-st8-g42f3e978eeed",
+        "52106880035500150" to "4.19.325-cip124-st8-g42f3e978eeed",
+        "52106880036800150" to "4.19.325-cip124-st8-g42f3e978eeed",
+        "52106880038100150" to "4.19.325-cip124-st8-g42f3e978eeed",
+        "52106880041300150" to "4.19.325-cip124-st8-g42f3e978eeed",
+        "52106880041500150" to "4.19.325-cip124-st8-g42f3e978eeed",
+        "52106880052400150" to "4.19.325-cip124-st8-g42f3e978eeed",
+        "52150470014600150" to "4.19.325-cip128-st12-g48f31e2db128",
+        "52150470020900150" to "4.19.325-cip128-st12-g48f31e2db128",
+        "52150470026300150" to "4.19.325-cip128-st12-g48f31e2db128",
+        "52150470027100150" to "4.19.325-cip128-st12-g48f31e2db128",
+        "52150470030200150" to "4.19.325-cip128-st12-g48f31e2db128",
+        "52150470034100150" to "4.19.325-cip128-st12-g48f31e2db128",
+        "52150470034600150" to "4.19.325-cip128-st12-g48f31e2db128",
+        "52175280016700150" to "4.19.325-cip128-st12-g634385c6b2f6",
+        "52175280018900150" to "4.19.325-cip128-st12-g634385c6b2f6",
+        "52175280022600150" to "4.19.325-cip128-st12-g634385c6b2f6",
+        "52175280027400150" to "4.19.325-cip128-st12-g634385c6b2f6",
+        "52175280028600150" to "4.19.325-cip128-st12-g634385c6b2f6",
+        "52175280031200150" to "4.19.325-cip128-st12-g634385c6b2f6",
+        "52175280039900150" to "4.19.325-cip128-st12-g634385c6b2f6",
+        "52202280016300150" to "4.19.325-cip128-st12-g4b63ca9fd613",
+        "52202280019500150" to "4.19.325-cip128-st12-g4b63ca9fd613",
+        "52202280021800150" to "4.19.325-cip128-st12-g4b63ca9fd613",
+        "52202280025400150" to "4.19.325-cip128-st12-g4b63ca9fd613",
+        "52202280027400150" to "4.19.325-cip128-st12-g4b63ca9fd613",
+        "52202280028100150" to "4.19.325-cip128-st12-g4b63ca9fd613",
+        "52222680019700150" to "4.19.325-cip128-st12-g48fa2afec075",
+        "52222680020900150" to "4.19.325-cip128-st12-g48fa2afec075",
+        "52222680023900150" to "4.19.325-cip128-st12-g48fa2afec075",
+        "52222680024500150" to "4.19.325-cip128-st12-g48fa2afec075",
+        "52222680026600150" to "4.19.325-cip128-st12-g48fa2afec075",
+        "52222680028100150" to "4.19.325-cip128-st12-g48fa2afec075",
+        "52222680032600150" to "4.19.325-cip128-st12-ge800e8897554",
+        "52242990012600150" to "4.19.325-cip128-st12-g4fd154c5a6ec",
+        "52242990017700150" to "4.19.325-cip128-st12-g49638c7a8637",
+        "52242990018400150" to "4.19.325-cip128-st12-g49638c7a8637",
+        "52242990019700150" to "4.19.325-cip128-st12-g49638c7a8637",
+        "52242990021400150" to "4.19.325-cip128-st12-g49638c7a8637",
+        "52242990023000150" to "4.19.325-cip128-st12-g49638c7a8637",
+        "52242990023400150" to "4.19.325-cip128-st12-g49638c7a8637",
+        "52242990024200150" to "4.19.325-cip128-st12-g49638c7a8637",
+        "52242990035800150" to "4.19.325-cip128-st12-g143e84087e21",
+        "52322490007600150" to "4.19.325-cip132-st16-g01e3f6ad6993",
+        "52322490010300150" to "4.19.325-cip132-st16-g01e3f6ad6993",
+        "52322490011100150" to "4.19.325-cip132-st16-g01e3f6ad6993",
+        "52322490011900150" to "4.19.325-cip132-st16-g01e3f6ad6993",
+        "52322490015900150" to "4.19.325-cip132-st16-g01e3f6ad6993",
+        "52322490017100150" to "4.19.325-cip132-st16-g01e3f6ad6993",
+        "52322490019200150" to "4.19.325-cip132-st16-g01e3f6ad6993",
+        "52322490019800150" to "4.19.325-cip132-st16-g01e3f6ad6993",
+        "52322490022300150" to "4.19.325-cip132-st16-g429559e91fe8",
+        "52371960008900150" to "4.19.325-cip132-st16-g023a62479ec4",
+        "52371960011100150" to "4.19.325-cip132-st16-g023a62479ec4",
+        "52371960011800150" to "4.19.325-cip132-st16-g023a62479ec4",
+        "52371960014100150" to "4.19.325-cip132-st16-g023a62479ec4"
     )
     private const val RUNNER_SHA = "41414bfe0f880fb26769b18f2277b71e71f805e06c9d38f8cda7eccf88382a2e"
     private const val SAFE_PREFS = "ge_root_safety"
@@ -57,6 +148,12 @@ object RootTool {
     private const val RC = "/data/local/tmp/ge_one.rc"
     private const val LOG = "/data/local/tmp/one_root.log"
     private const val BIN = "/data/local/tmp/uar/uar466_panther"
+    private const val KUGEL_ASSET = "root/kugel_q2"
+    private const val KUGEL_SHA = "d6480ee973e0d902668685a735165c034cef80d6c9587bea6e29882796383d66"
+    private const val KUGEL_BIN = "/data/local/tmp/ge_kugel"
+    private const val KUGEL_OUT = "/data/local/tmp/ge_kugel.out"
+    private const val KUGEL_LOG = "/data/local/tmp/ge_kugel.log"
+    private const val KUGEL_WINDOW_MS = 10 * 60_000L
     private const val MARK = "/data/local/tmp/.relapse.boot"
     private const val WINDOW_MS = 20 * 60_000L
     private const val CRASH_WAIT_MS = 5 * 60_000L
@@ -83,6 +180,7 @@ object RootTool {
         val buildOk: Boolean = false,
         val kernelOk: Boolean = false,
         val kernelKnown: Boolean = false,
+        val kernelNeed: String = "",
         val vendor: String = "",
         val vendorOk: Boolean = false,
         val batteryLevel: Int = -1,
@@ -112,6 +210,7 @@ object RootTool {
     private val running = AtomicBoolean(false)
     @Volatile private var job: Job? = null
     @Volatile private var marked: Check? = null
+    @Volatile private var kugelLaunched = false
 
     private fun sha256(file: File): String {
         val d = MessageDigest.getInstance("SHA-256")
@@ -200,20 +299,34 @@ object RootTool {
         val s1 = m["S1"].orEmpty()
         val s2 = m["S2"].orEmpty()
         val shell = m["U"].orEmpty()
-        val rooted = s1 == "0" || s2 == "0" || shell == "0"
+        val isQ2 = dev == "hollywood"
         val vendorOk = vendor.lowercase(Locale.US).let {
             it.contains("oculus") || it.contains("meta") || it.contains("facebook")
         }
-        val supported = dev == "panther" || dev == "eureka"
+        val q2Kernel = if (isQ2) Q2_KERNELS[build] else null
+        val supported = dev == "panther" || dev == "eureka" || isQ2
         val want = when (dev) {
             "panther" -> BUILD_PANTHER
             "eureka" -> BUILD_EUREKA
+            "hollywood" -> "a supported build (up to $Q2_MAX_BUILD)"
             else -> ""
         }
-        val buildOk = supported && build == want
-        val kernelTreeOk = kernel.startsWith(KERNEL_PREFIX)
-        val kernelKnown = knownKernel(kernel)
+        val buildOk = when (dev) {
+            "panther" -> build == BUILD_PANTHER
+            "eureka" -> build == BUILD_EUREKA
+            "hollywood" -> q2Kernel != null
+            else -> false
+        }
+        val kernelTreeOk = if (isQ2) kernel.startsWith("4.19.325") else kernel.startsWith(KERNEL_PREFIX)
+        val kernelKnown = if (isQ2) {
+            q2Kernel != null && (kernel == q2Kernel || kernel.startsWith("$q2Kernel-"))
+        } else {
+            knownKernel(kernel)
+        }
         val kernelOk = kernelTreeOk && kernelKnown
+        val kernelNeed = if (isQ2) q2Kernel ?: "4.19.325" else KERNEL_PREFIX
+        val kugelRoot = isQ2 && runCatching { Kugel.rootAlive() }.getOrDefault(false)
+        val rooted = s1 == "0" || s2 == "0" || shell == "0" || kugelRoot
         val batteryLevel = m["BL"]?.toIntOrNull()?.takeIf { it in 1..100 } ?: -1
         val tempTenths = m["BT"]?.toIntOrNull()?.takeIf { it in MIN_TEMP_TENTHS..MAX_TEMP_TENTHS_READ } ?: -1
         val batteryTempC = if (tempTenths > 0) tempTenths / 10.0 else -1.0
@@ -225,6 +338,7 @@ object RootTool {
         val label = when (dev) {
             "panther" -> "Quest 3S (panther)"
             "eureka" -> "Quest 3 (eureka)"
+            "hollywood" -> "Quest 2 (hollywood)"
             else -> dev.ifBlank { "unknown device" }
         }
         val crashedAt = ctx.getSharedPreferences(SAFE_PREFS, Context.MODE_PRIVATE).getLong("crashed_at", 0L)
@@ -233,10 +347,22 @@ object RootTool {
         val why = when {
             rooted -> "already rooted this boot"
             !vendorOk -> "this is not a Meta Quest headset (maker: ${vendor.ifBlank { "unknown" }}), so it is refused"
-            !supported -> "this device is not a Quest 3 or Quest 3S ($label)"
-            !buildOk -> "this build is not supported. $label needs build ${want.ifEmpty { "?" }}; this one is ${build.ifBlank { "unknown" }}"
-            !kernelTreeOk -> "kernel ${kernel.ifBlank { "unknown" }} is not the 5.10.252 tree, so it is refused"
-            !kernelKnown -> "kernel ${kernel.ifBlank { "unknown" }} is not a known Quest 3 or Quest 3S kernel, so it is refused"
+            !supported -> "this device is not a supported Quest 2, Quest 3 or Quest 3S ($label), so it is refused"
+            !buildOk -> if (isQ2) {
+                "this build is not covered by Kugel. $label needs $want; this one is ${build.ifBlank { "unknown" }}"
+            } else {
+                "this build is not supported. $label needs build ${want.ifEmpty { "?" }}; this one is ${build.ifBlank { "unknown" }}"
+            }
+            !kernelTreeOk -> if (isQ2) {
+                "kernel ${kernel.ifBlank { "unknown" }} is not the 4.19.325 kernel for this Quest 2 build, so it is refused"
+            } else {
+                "kernel ${kernel.ifBlank { "unknown" }} is not the 5.10.252 tree, so it is refused"
+            }
+            !kernelKnown -> if (isQ2) {
+                "kernel ${kernel.ifBlank { "unknown" }} is not the kernel for build $build, so it is refused"
+            } else {
+                "kernel ${kernel.ifBlank { "unknown" }} is not a known Quest 3 or Quest 3S kernel, so it is refused"
+            }
             !bootDone -> "Android is still booting. wait a moment, then check again"
             !bootIdOk -> "could not read the boot id. restart the headset, then try again"
             bootUsed -> "this boot already used its one exploit attempt. restart the headset, then try again"
@@ -252,7 +378,7 @@ object RootTool {
             android = m["A"].orEmpty(), deviceLabel = label, wanted = want, bootDone = bootDone,
             bootId = bootId, marker = marker, shellUid = shell, suUid = s1.ifEmpty { s2 },
             rooted = rooted, supported = supported, buildOk = buildOk, kernelOk = kernelOk,
-            kernelKnown = kernelKnown, vendor = vendor, vendorOk = vendorOk,
+            kernelKnown = kernelKnown, kernelNeed = kernelNeed, vendor = vendor, vendorOk = vendorOk,
             batteryLevel = batteryLevel, batteryTempC = batteryTempC, batteryOk = batteryOk, thermalOk = thermalOk,
             bootUsed = bootUsed, ok = ok, why = why
         )
@@ -306,6 +432,39 @@ object RootTool {
             "rm -f /data/local/tmp/ge_root.pid /data/local/tmp/ge_root.log $SCRIPT $OUT $RC $LOG $BIN 2>/dev/null; " +
             "rmdir /data/local/tmp/uar 2>/dev/null; $PERF_OFF; echo cleaned"
 
+    // Watches the Kugel output and log without probing the root shell itself.
+    private val KUGEL_WATCH =
+        "echo \"PROC=\$(pidof ge_kugel 2>/dev/null)\"; " +
+            "tail -n 2 $KUGEL_OUT 2>/dev/null | sed 's/^/OUT=/'; " +
+            "tail -n 2 $KUGEL_LOG 2>/dev/null | sed 's/^/LOG=/'; echo END"
+
+    private fun q2CleanupCmd(): String =
+        "SELF=\$\$; PAR=\$PPID; " +
+            "for p in /proc/[0-9]*; do P=\${p##*/}; " +
+            "[ \"\$P\" = \"\$SELF\" ] && continue; [ \"\$P\" = \"\$PAR\" ] && continue; " +
+            "grep -qaE 'ge_kugel' \"\$p/cmdline\" 2>/dev/null && kill -9 \"\$P\" 2>/dev/null; done; " +
+            "rm -f $KUGEL_BIN $KUGEL_OUT $KUGEL_LOG /data/local/tmp/kugel.log 2>/dev/null; " +
+            "$PERF_OFF; echo cleaned"
+
+    /**
+     * Cleans up after a run. A Kugel process with a live root shell must never
+     * be killed: its root credential points into a socket buffer, so its exit
+     * path would write to freed kernel memory. In that case only files go.
+     */
+    private suspend fun cleanupPayload(dev: String, keepRoot: Boolean = false): String {
+        if (dev == "hollywood") {
+            // Once Kugel was launched it is never killed: after success its exit
+            // path writes to freed kernel memory. If it did not root, the user
+            // restarts the headset. Removing files is safe at any time.
+            val alive = runCatching { Kugel.rootAlive() }.getOrDefault(false)
+            if (keepRoot || kugelLaunched || alive) {
+                return exec("rm -f $KUGEL_BIN $KUGEL_OUT $KUGEL_LOG 2>/dev/null; echo cleaned", 10_000)
+            }
+            return exec(q2CleanupCmd(), 15_000)
+        }
+        return exec(cleanupCmd(), 15_000)
+    }
+
     private suspend fun ensureTempRoot(ctx: Context): String {
         if (TempRoot.active()) return "temp root is already on"
         val msg = try {
@@ -324,6 +483,7 @@ object RootTool {
         val app = ctx.applicationContext
         if (!running.compareAndSet(false, true)) return
         marked = null
+        kugelLaunched = false
         // Foreground service with a wake lock and wifi lock, so the headset
         // stays awake and the polling process stays alive for the whole race.
         runCatching { app.startForegroundService(Intent(app, RootKeepService::class.java)) }
@@ -332,15 +492,17 @@ object RootTool {
             try {
                 rootLocked(app)
             } catch (e: CancellationException) {
+                val wasKugel = kugelLaunched && (marked ?: state.value.check)?.device == "hollywood"
                 val cleaned = withContext(NonCancellable) { cleanUp(app) }
-                state.value = Info(
-                    St.FAILED, "stopped",
-                    if (cleaned) "rooting was stopped and the payload was cleaned up. restart the headset before you try root again."
-                    else "rooting was stopped, but cleanup could not be confirmed. restart the headset now so the payload cannot run.",
-                    check = marked ?: state.value.check
-                )
+                val detail = when {
+                    wasKugel -> "rooting was stopped. the Kugel exploit process was not killed, so restart the headset before you try root again."
+                    cleaned -> "rooting was stopped and the payload was cleaned up. restart the headset before you try root again."
+                    else -> "rooting was stopped, but cleanup could not be confirmed. restart the headset now so the payload cannot run."
+                }
+                state.value = Info(St.FAILED, "stopped", detail, check = marked ?: state.value.check)
             } catch (e: Throwable) {
-                withContext(NonCancellable) { runCatching { exec(cleanupCmd()) } }
+                val dev = (marked ?: state.value.check)?.device.orEmpty()
+                withContext(NonCancellable) { runCatching { cleanupPayload(dev) } }
                 state.value = Info(
                     St.FAILED, "failed",
                     (e.message ?: e.javaClass.simpleName) + ". restart the headset, then try again.",
@@ -377,10 +539,11 @@ object RootTool {
     // Kills the payload and removes it. Retries once after reconnecting adb,
     // because the kernel race can restart adb. True only when the shell answered.
     private suspend fun cleanUp(ctx: Context): Boolean {
-        var out = runCatching { exec(cleanupCmd(), 15_000) }.getOrDefault("")
+        val dev = (marked ?: state.value.check)?.device.orEmpty()
+        var out = runCatching { cleanupPayload(dev) }.getOrDefault("")
         if (!out.contains("cleaned")) {
             runCatching { Wireless.connect(ctx, 0) }
-            out = runCatching { exec(cleanupCmd(), 15_000) }.getOrDefault("")
+            out = runCatching { cleanupPayload(dev) }.getOrDefault("")
         }
         return out.contains("cleaned")
     }
@@ -446,6 +609,216 @@ object RootTool {
         }
     }
 
+    /**
+     * Runs the Kugel exploit on Quest 2 and turns its local root shell into
+     * temp root. The Kugel process stays alive after success: it is the root
+     * shell until the headset restarts and must never exit or be killed.
+     */
+    private suspend fun rootKugel(ctx: Context, start: Long) {
+        var pushed = false
+        val local = File(ctx.cacheDir, "ge_kugel")
+        // Frees the boot try when the exploit never started.
+        fun notStarted() {
+            runCatching {
+                ctx.getSharedPreferences(SAFE_PREFS, Context.MODE_PRIVATE).edit()
+                    .remove("boot").remove("run_boot").remove("run_at").apply()
+            }
+            marked = state.value.check
+        }
+        try {
+            state.value = Info(St.WORKING, "reading the Kugel root runner", "", 0, emptyList(), state.value.check)
+            val asset = runCatching { ctx.assets.open(KUGEL_ASSET) }.getOrNull()
+            if (asset == null) {
+                notStarted()
+                fail("the Kugel root runner is missing from this build", check = state.value.check)
+                return
+            }
+            try {
+                asset.use { ins -> local.outputStream().use { out -> ins.copyTo(out, 64 * 1024) } }
+            } catch (e: Exception) {
+                notStarted()
+                fail("could not unpack the Kugel root runner: ${e.message ?: e.javaClass.simpleName}", check = state.value.check)
+                return
+            }
+            if (sha256(local) != KUGEL_SHA) {
+                notStarted()
+                fail("the Kugel root runner failed its local hash check", check = state.value.check)
+                return
+            }
+            val c0 = state.value.check
+            state.value = Info(
+                St.WORKING, "pushing the Kugel root runner (136 KB)", "this takes a few seconds", 0, emptyList(), c0,
+                battery = c0?.batteryLevel ?: -1, tempC = c0?.batteryTempC ?: -1.0
+            )
+            val pushRes = Wireless.pushFile(local, KUGEL_BIN)
+            if (!pushRes.startsWith("pushed ")) {
+                notStarted()
+                fail("could not push the Kugel root runner: $pushRes", check = state.value.check)
+                return
+            }
+            pushed = true
+            val prep = exec("rm -f $KUGEL_OUT $KUGEL_LOG 2>/dev/null; chmod 755 $KUGEL_BIN 2>/dev/null; sha256sum $KUGEL_BIN 2>/dev/null")
+            if (!prep.contains(KUGEL_SHA)) {
+                notStarted()
+                fail("the Kugel root runner on the headset failed its hash check", check = state.value.check)
+                return
+            }
+            for (i in 0 until 12) {
+                val load = exec("cat /proc/loadavg 2>/dev/null").trim().substringBefore(' ').toDoubleOrNull()
+                if (load == null || load <= 1.5) break
+                delay(700)
+            }
+            // Check again right before the one allowed run, in case anything changed.
+            val c1 = readCheck(ctx)
+            if (c1.rooted) {
+                useExistingRoot(ctx, c1)
+                return
+            }
+            if (!c1.ok) {
+                fail(c1.why, blockSt(c1), check = c1)
+                return
+            }
+            if (!c1.bootId.matches(Regex("[0-9A-Za-z-]{8,64}"))) {
+                fail("could not read the boot id. restart the headset, then try again.", check = c1)
+                return
+            }
+            // From here on the one try is spent, whatever the outcome. one.sh
+            // writes its own marker, so write the same marker here before Kugel
+            // starts, with a local copy in case the headset restarts.
+            val markedCheck = c1.copy(bootUsed = true)
+            marked = markedCheck
+            val localSaved = ctx.getSharedPreferences(SAFE_PREFS, Context.MODE_PRIVATE)
+                .edit().putString("boot", c1.bootId).putString("run_boot", c1.bootId).putLong("run_at", System.currentTimeMillis()).commit()
+            if (!localSaved) {
+                marked = c1
+                fail("could not save the one-try marker. nothing was started. restart the headset, then try again.", check = c1)
+                return
+            }
+            val mark = exec("echo '${c1.bootId}' > $MARK 2>/dev/null; cat $MARK 2>/dev/null").trim()
+            if (mark != c1.bootId) {
+                notStarted()
+                fail("could not save the one-try marker. nothing was started. check the link, then try again.", check = state.value.check)
+                return
+            }
+            val lastBattery = markedCheck.batteryLevel
+            val lastTempC = markedCheck.batteryTempC
+            state.value = Info(
+                St.WORKING, "starting the Kugel exploit (one try this boot)", "Quest 2 root method", 0, emptyList(), markedCheck,
+                battery = lastBattery, tempC = lastTempC
+            )
+            // From here on the Kugel process must never be killed, even if the
+            // launch answer is lost: it may already be running.
+            kugelLaunched = true
+            val launch = exec(
+                "nohup setsid sh -c 'exec $KUGEL_BIN -l $KUGEL_LOG > $KUGEL_OUT 2>&1' </dev/null >/dev/null 2>&1 & " +
+                    "sleep 1; echo LAUNCHED"
+            )
+            val launchedAt = System.currentTimeMillis()
+            if (!launch.contains("LAUNCHED")) {
+                fail("could not start the Kugel exploit. check that wireless debugging is still linked, then restart the headset.", start = start, check = markedCheck)
+                return
+            }
+            val deadline = launchedAt + KUGEL_WINDOW_MS
+            var lastTail = emptyList<String>()
+            var success = false
+            var failReason = ""
+            var missing = 0
+            while (System.currentTimeMillis() < deadline) {
+                delay(1500)
+                // The root shell is local, so this works even when adb drops.
+                if (Kugel.rootAlive()) {
+                    success = true
+                    break
+                }
+                var elapsed = (System.currentTimeMillis() - start) / 1000
+                var r = try { Wireless.execResult(KUGEL_WATCH, 15_000) } catch (e: CancellationException) { throw e } catch (e: Throwable) { null }
+                if (r == null) {
+                    state.value = Info(
+                        St.WORKING, "reconnecting wireless debugging after the race",
+                        "the exploit can restart adb. keep the headset awake.",
+                        elapsed, lastTail, markedCheck, battery = lastBattery, tempC = lastTempC
+                    )
+                    try { Wireless.connect(ctx, 0) } catch (e: CancellationException) { throw e } catch (e: Throwable) {}
+                    delay(1500)
+                    continue
+                }
+                val lines = r.out.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                val proc = lines.firstOrNull { it.startsWith("PROC=") }?.substringAfter('=').orEmpty().trim()
+                val outLines = lines.filter { it.startsWith("OUT=") }.map { it.removePrefix("OUT=").trim() }.filter { it.isNotEmpty() }
+                val logLines = lines.filter { it.startsWith("LOG=") }.map { it.removePrefix("LOG=").trim() }.filter { it.isNotEmpty() }
+                if (outLines.isNotEmpty() || logLines.isNotEmpty()) lastTail = (outLines + logLines).takeLast(3)
+                if (proc.isEmpty()) {
+                    missing++
+                    if (missing >= 2) {
+                        if (Kugel.rootAlive()) {
+                            success = true
+                        } else {
+                            failReason = "the Kugel exploit stopped before the root shell started"
+                        }
+                        break
+                    }
+                } else {
+                    missing = 0
+                }
+                elapsed = (System.currentTimeMillis() - start) / 1000
+                val mins = elapsed / 60
+                val secs = elapsed % 60
+                state.value = Info(
+                    St.WORKING, "Kugel race running — ${mins}m ${secs}s",
+                    "Kugel is running on this Quest 2. one try this boot. keep the headset awake.",
+                    elapsed, lastTail, markedCheck, battery = lastBattery, tempC = lastTempC
+                )
+            }
+            // Close the race at the deadline: root may come up after the last poll.
+            if (!success && Kugel.rootAlive()) success = true
+            val spent = (System.currentTimeMillis() - start) / 1000
+            if (success) {
+                val finalTail = exec("tail -n 4 $KUGEL_LOG 2>/dev/null; tail -n 2 $KUGEL_OUT 2>/dev/null", 10_000)
+                    .lines().map { it.trim() }.filter { it.isNotEmpty() }.takeLast(5).ifEmpty { lastTail }
+                state.value = Info(
+                    St.WORKING, "root is live, starting temp root", "wiring the app's root shell", spent, finalTail, markedCheck,
+                    battery = lastBattery, tempC = lastTempC
+                )
+                val trMsg = ensureTempRoot(ctx)
+                if (TempRoot.active()) {
+                    val doneCheck = readCheck(ctx)
+                    cleanupPayload("hollywood", keepRoot = true)
+                    state.value = Info(
+                        St.SUCCESS, "root ready",
+                        "the Kugel root method finished and temp root is on. root is live until this headset restarts, and " +
+                            "live attach and every root feature work now. $trMsg",
+                        spent, finalTail, doneCheck
+                    )
+                } else {
+                    exec(PERF_OFF, 8_000)
+                    state.value = Info(
+                        St.FAILED, "rooted, temp root off",
+                        "the headset is rooted until restart, but temp root did not start: $trMsg. " +
+                            "open settings and tap start temp root, or check root again.",
+                        spent, finalTail, readCheck(ctx)
+                    )
+                }
+            } else {
+                val failOut = exec("tail -n 4 $KUGEL_OUT 2>/dev/null; tail -n 4 $KUGEL_LOG 2>/dev/null", 10_000)
+                    .lines().map { it.trim() }.filter { it.isNotEmpty() }.takeLast(5).ifEmpty { lastTail }
+                cleanupPayload("hollywood")
+                val why = if (failReason.isNotEmpty()) failReason
+                else "the Kugel exploit did not finish in ${KUGEL_WINDOW_MS / 60_000} minutes"
+                // The marker was confirmed written before launch, so this boot's try is spent.
+                state.value = Info(
+                    St.FAILED, "not rooted",
+                    "$why. restart the headset, then try again. one try per boot.",
+                    spent, failOut, markedCheck
+                )
+            }
+        } finally {
+            runCatching { local.delete() }
+            if (pushed) {
+                runCatching { withContext(NonCancellable) { cleanupPayload("hollywood") } }
+            }
+        }
+    }
+
     private suspend fun rootLocked(ctx: Context) {
         val start = System.currentTimeMillis()
         var local: File? = null
@@ -465,6 +838,10 @@ object RootTool {
             }
             if (!c0.ok) {
                 fail(c0.why, blockSt(c0), check = c0)
+                return
+            }
+            if (c0.device == "hollywood") {
+                rootKugel(ctx, start)
                 return
             }
 
@@ -530,7 +907,6 @@ object RootTool {
                 fail("could not save the one-try marker. nothing was started. restart the headset, then try again.", check = markedCheck)
                 return
             }
-
             state.value = Info(
                 St.WORKING, "starting the exploit (one try this boot)", "ReLapse one.sh method", 0, emptyList(), markedCheck,
                 battery = markedCheck.batteryLevel, tempC = markedCheck.batteryTempC

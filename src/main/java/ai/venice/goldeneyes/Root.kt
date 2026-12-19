@@ -143,6 +143,14 @@ object Root {
             return@withContext true
         }
         if (suReady()) return@withContext true
+        // Quest 2: a running Kugel root shell lasts until the headset restarts.
+        if (Kugel.rootAlive()) {
+            runCatching { TempRoot.start(ctx) }
+            if (TempRoot.active()) {
+                status.value = St.READY
+                return@withContext true
+            }
+        }
         if (Wireless.live()) {
             val via = runCatching { Wireless.exec("su -c id 2>&1") }.getOrDefault("")
             if (Regex("(^|\\s)uid=0\\b").containsMatchIn(via)) {

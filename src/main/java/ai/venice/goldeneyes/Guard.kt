@@ -1826,7 +1826,7 @@ function geJavaPsHook() {
   const JFile = Java.use('java.io.File');
   const FOS = Java.use('java.io.FileOutputStream');
   const scrubRe = /frida|gum-js|gumjs|linjector|unityext|libhook|gadget|re\.frida|\.fs\b|\.fi\b|\.gm\b|\.gps\b|\.gcmd|\.gminfo|\.gmounts|geps|ge-run-|ge-upload-|ge-part-|ge-tr-|magisk|kernelsu|\bksu\b|\bsu\b|kingroot|kingo\.root|superuser|rootcloak|substrate|apatch|hidemyroot|luckypatcher|lackypatch|gameguardian|lucky\.patcher|sxbuIDfx|catch_\.me\.if|ksuwebui|\/data\/local\/tmp|\/data\/adb|\.ge-menu\.json|\.gsmaps|\.gmaps|\.gnuma|\.gstatus|\.gtcp|\.gunix|\.g(?:stat|tstatus|tcomm|pstatus)(?:-[0-9]+)*\b/i;
-  const extraNoise = /ocularmigraine|golds\.script\.inj|ai\.venice\.goldeneyes|debug_ramdisk|one_root|ge_one|one\.sh|uar466|com\.singularity\.magisk|com\.lumi\.singularity|dev\.verlari\.relapse|apatch|lsposed|zygisk|shamiko|libriru/i;
+  const extraNoise = /ocularmigraine|golds\.script\.inj|ai\.venice\.goldeneyes|debug_ramdisk|one_root|ge_one|one\.sh|uar466|com\.singularity\.magisk|com\.lumi\.singularity|dev\.verlari\.relapse|kugel_q2|ge_kugel|kugel|apatch|lsposed|zygisk|shamiko|libriru/i;
   const isRootCmd = function (s) {
     return /\b(su|daemonsu|busybox|magisk|magiskhide|ksud|resetprop|superuser)\b/i.test(s);
   };

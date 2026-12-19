@@ -14,8 +14,9 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * A temporary root shell for this app.
  *
- * Start from a su that already works: the root manager grant the app already
- * has, or the su in a rooted wireless adb shell. It starts a small root agent
+ * Start from a root source that already works: the root manager grant the app
+ * already has, the su in a rooted wireless adb shell, or the local root shell
+ * of the Kugel exploit on Quest 2. It starts a small root agent
  * from /data/local/tmp under a dot name. The agent watches a folder in the
  * app's own cache, and the app writes commands there and reads the output
  * back. That gives the app shell access as root with no new su prompt.
@@ -41,6 +42,7 @@ object TempRoot {
     private const val PREFS = "ge_temproot"
     private const val ROOT_DIR = "/data/local/tmp"
     private const val ADB_SOURCE = "rooted adb shell"
+    private const val KUGEL_SOURCE = "Kugel root shell"
     private const val BEAT_FRESH_MS = 20_000L
     private const val ACTIVE_DETAIL = "shell access granted, commands run as root"
 
@@ -51,7 +53,8 @@ object TempRoot {
         val pid: Int,
         val source: String,
         val viaAdb: Boolean,
-        val adbUid0: Boolean
+        val adbUid0: Boolean,
+        val viaKugel: Boolean = false
     )
 
     private val gate = Mutex()
@@ -63,6 +66,7 @@ object TempRoot {
     // Bootstrap picked by findBootstrap for the start command.
     @Volatile private var usingAdb = false
     @Volatile private var adbUid0 = false
+    @Volatile private var usingKugel = false
 
     private fun sq(s: String): String = "'" + s.replace("'", "'\\''") + "'"
 
@@ -140,7 +144,8 @@ object TempRoot {
             pid = p.getInt("pid", 0),
             source = p.getString("source", "") ?: "",
             viaAdb = p.getBoolean("viaadb", false),
-            adbUid0 = p.getBoolean("adbuid0", false)
+            adbUid0 = p.getBoolean("adbuid0", false),
+            viaKugel = p.getBoolean("viakugel", false)
         )
     }
 
@@ -154,6 +159,7 @@ object TempRoot {
             .putString("source", s.source)
             .putBoolean("viaadb", s.viaAdb)
             .putBoolean("adbuid0", s.adbUid0)
+            .putBoolean("viakugel", s.viaKugel)
             .putString("boot", bootId())
             .apply()
     }
@@ -169,10 +175,17 @@ object TempRoot {
      * only the shell (uid 2000) and would hang the app's own su request.
      */
     private suspend fun findBootstrap(): String? {
+        usingKugel = false
         if (Root.suReady()) {
             usingAdb = false
             adbUid0 = false
             return "root manager"
+        }
+        if (Kugel.rootAlive()) {
+            usingAdb = false
+            adbUid0 = false
+            usingKugel = true
+            return KUGEL_SOURCE
         }
         if (Wireless.live()) {
             val viaSu = runCatching { Wireless.exec("su -c id 2>&1") }.getOrDefault("")
@@ -216,8 +229,17 @@ object TempRoot {
         cmd: String,
         timeoutMs: Long,
         viaAdb: Boolean,
-        uid0: Boolean
+        uid0: Boolean,
+        viaKugel: Boolean = false
     ): Root.Res {
+        if (viaKugel) {
+            val r = Kugel.exec(cmd, timeoutMs)
+            if (r.code != 127) return r
+            // Only fall back to a real su grant. An unprivileged adb shell
+            // cannot see root processes, so it must not answer for them.
+            if (Root.suReady()) return Root.suExec(cmd, timeoutMs)
+            return r
+        }
         if (!viaAdb) {
             if (Root.suReady()) return Root.suExec(cmd, timeoutMs)
             if (Wireless.live()) return adbCommand(cmd, uid0 = false)
@@ -241,12 +263,12 @@ object TempRoot {
     private suspend fun pidState(s: Session): Int {
         val p = s.pid.takeIf { it > 0 } ?: readPid(File(s.comm, "pid"))
         if (p <= 0) return if (File(s.comm, "ready").exists()) -1 else 0
-        if (!bootstrapAvailable()) return -1
+        if (!bootstrapAvailable() && !s.viaKugel) return -1
         val tag = s.dir.substringAfterLast('/').removePrefix(".ge-tr-")
         if (!tag.matches(Regex("[0-9a-f]{8}"))) return -1
         val r = runBootstrap(
             "if kill -0 $p 2>/dev/null && grep -q ${sq(tag)} /proc/$p/cmdline 2>/dev/null; then echo GE_ALIVE; else echo GE_DEAD; fi",
-            8_000, s.viaAdb, s.adbUid0
+            8_000, s.viaAdb, s.adbUid0, s.viaKugel
         )
         return when {
             r.out.contains("GE_ALIVE") -> 1
@@ -351,11 +373,11 @@ object TempRoot {
     }
 
     /** Kills the agent process group and removes its session folder with the su that started it. */
-    private suspend fun forceClean(dir: String, comm: String, pid: Int, viaAdb: Boolean, uid0: Boolean) {
+    private suspend fun forceClean(dir: String, comm: String, pid: Int, viaAdb: Boolean, uid0: Boolean, viaKugel: Boolean = false) {
         val p = if (pid > 0) pid else readPid(File(comm, "pid"))
         val kill = killAgentCmd(p, dir)
         runCatching {
-            runBootstrap("$kill rm -rf ${sq(dir)} ${sq(comm)}; echo cleaned", 15_000, viaAdb, uid0)
+            runBootstrap("$kill rm -rf ${sq(dir)} ${sq(comm)}; echo cleaned", 15_000, viaAdb, uid0, viaKugel)
         }
     }
 
@@ -386,7 +408,7 @@ object TempRoot {
                     return@withLock why
                 }
                 Log.d("temp root: the old agent was gone, cleaning up")
-                forceClean(old.dir, old.comm, old.pid, old.viaAdb, old.adbUid0)
+                forceClean(old.dir, old.comm, old.pid, old.viaAdb, old.adbUid0, old.viaKugel)
                 runCatching { File(old.comm).deleteRecursively() }
                 session = null
                 clear(app)
@@ -396,7 +418,7 @@ object TempRoot {
             state.value = Info(St.STARTING, "looking for a su that works")
             val source = findBootstrap()
             if (source == null) {
-                val why = "no su is available: allow this app in your root manager, or link a rooted adb shell"
+                val why = "no root shell is available: allow this app in your root manager, link a rooted adb shell, or start Kugel on Quest 2"
                 Log.d("temp root failed: $why")
                 state.value = Info(St.FAILED, why)
                 return@withLock why
@@ -404,9 +426,10 @@ object TempRoot {
             Log.d("temp root: using $source")
             val viaAdb = usingAdb
             val uid0 = adbUid0
+            val viaKugel = usingKugel
             // Remove session folders and leftover agents from older runs, including runs before a restart.
             runCatching {
-                runBootstrap(staleCleanupCmd(), 8_000, viaAdb, uid0)
+                runBootstrap(staleCleanupCmd(), 8_000, viaAdb, uid0, viaKugel)
             }
             val id = UUID.randomUUID().toString().take(8)
             val dir = "$ROOT_DIR/.ge-tr-$id"
@@ -432,9 +455,10 @@ object TempRoot {
                     "echo started"
             usingAdb = viaAdb
             adbUid0 = uid0
-            val launch = runBootstrap(cmd, 30_000, viaAdb, uid0)
+            usingKugel = viaKugel
+            val launch = runBootstrap(cmd, 30_000, viaAdb, uid0, viaKugel)
             if (launch.code == 127 || !launch.out.contains("started")) {
-                if (launch.code != 127) forceClean(dir, commPath, 0, viaAdb, uid0)
+                if (launch.code != 127) forceClean(dir, commPath, 0, viaAdb, uid0, viaKugel)
                 runCatching { comm.deleteRecursively() }
                 val reason = launch.out.lines().lastOrNull { it.isNotBlank() }?.trim()
                 val why = "the temp root agent did not start: " + (reason ?: "exit ${launch.code}")
@@ -457,21 +481,21 @@ object TempRoot {
             }
             if (!ready) {
                 runCatching { File(comm, "stop").writeText("1") }
-                forceClean(dir, commPath, pid, viaAdb, uid0)
+                forceClean(dir, commPath, pid, viaAdb, uid0, viaKugel)
                 runCatching { comm.deleteRecursively() }
                 val why = "the temp root agent did not come up"
                 Log.d("temp root failed: $why")
                 state.value = Info(St.FAILED, why)
                 return@withLock why
             }
-            val s = Session(id, dir, commPath, pid, source, viaAdb, uid0)
+            val s = Session(id, dir, commPath, pid, source, viaAdb, uid0, viaKugel)
             session = s
             // Grant check: the app now has a shell through the agent.
             val probe = execGate.withLock { agentExec(s, "id", 8000) }
             if (probe.code != 0 || !probe.out.contains("uid=0")) {
                 runCatching { File(commPath, "stop").writeText("1") }
                 delay(300)
-                forceClean(dir, commPath, pid, viaAdb, uid0)
+                forceClean(dir, commPath, pid, viaAdb, uid0, viaKugel)
                 runCatching { comm.deleteRecursively() }
                 session = null
                 val why = "the temp root shell did not answer as root"
@@ -502,12 +526,12 @@ object TempRoot {
             // The stop marker needs no su; an idle agent exits and cleans up on its own.
             runCatching { File(s.comm, "stop").writeText("1") }
             var gone = waitReadyGone(s, 2500)
-            if (!gone && bootstrapAvailable()) {
+            if (!gone && (bootstrapAvailable() || s.viaKugel)) {
                 // The agent may be inside a command. Kill its whole process group,
                 // but only when the pid still belongs to this session.
                 val p = s.pid.takeIf { it > 0 } ?: readPid(File(s.comm, "pid"))
                 val kill = killAgentCmd(p, s.dir)
-                if (kill.isNotEmpty()) runBootstrap("$kill echo killed", 15_000, s.viaAdb, s.adbUid0)
+                if (kill.isNotEmpty()) runBootstrap("$kill echo killed", 15_000, s.viaAdb, s.adbUid0, s.viaKugel)
                 gone = waitReadyGone(s, 1200) || pidState(s) == 0
             }
             if (!gone) {
@@ -519,11 +543,11 @@ object TempRoot {
                 Root.syncTemp(true)
                 return@withLock "temp root is still running a command, try stop again"
             }
-            if (bootstrapAvailable()) {
+            if (bootstrapAvailable() || s.viaKugel) {
                 runCatching {
                     runBootstrap(
                         "rm -rf ${sq(s.dir)} ${sq(s.comm)}; echo cleaned",
-                        15_000, s.viaAdb, s.adbUid0
+                        15_000, s.viaAdb, s.adbUid0, s.viaKugel
                     )
                 }
             }
@@ -587,8 +611,8 @@ object TempRoot {
             }
             Log.d("temp root: old agent gone, cleaning its files")
             state.value = Info(St.STOPPING, "clearing an old temp root session", s.pid, s.source)
-            if (bootstrapAvailable()) {
-                runCatching { forceClean(s.dir, s.comm, s.pid, s.viaAdb, s.adbUid0) }
+            if (bootstrapAvailable() || s.viaKugel) {
+                runCatching { forceClean(s.dir, s.comm, s.pid, s.viaAdb, s.adbUid0, s.viaKugel) }
             }
             runCatching { File(s.comm).deleteRecursively() }
             session = null
