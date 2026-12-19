@@ -156,6 +156,7 @@
       mFlags: nf('il2cpp_method_get_flags', 'uint32', ['pointer', 'pointer']),
       tType: nf('il2cpp_type_get_type', 'int32', ['pointer']),
       tClass: nf('il2cpp_class_from_il2cpp_type', 'pointer', ['pointer']),
+      kVal: nf('il2cpp_class_is_valuetype', 'uint8', ['pointer']),
       flds: nf('il2cpp_class_get_fields', 'pointer', ['pointer', 'pointer']),
       fName: nf('il2cpp_field_get_name', 'pointer', ['pointer']),
       fType: nf('il2cpp_field_get_type', 'pointer', ['pointer']),
@@ -326,6 +327,15 @@
         const k = p && !p.isNull() && F.tClass ? F.tClass(p) : null;
         return k && !k.isNull() ? k : null;
       } catch (e) { return null; }
+    }
+    function paramIsValueArg(mm, i, pt) {
+      // IL2CPP: 0x11 value type, 0x16 typed by ref, 0x55 enum, 0x15 generic instance.
+      if (pt === 0x11 || pt === 0x16 || pt === 0x55) return true;
+      if (pt !== 0x15 || !F.kVal) return false;
+      try {
+        const k = paramClass(mm, i);
+        return !!(k && F.kVal(k));
+      } catch (e) { return false; }
     }
     function scanMethod(k, name, argc, check) {
       if (!k || !F.meths || !F.mName || !F.mPar) return null;
@@ -1516,6 +1526,10 @@
     const SPY_MAX_CLASSES = 1500;
     const SPY_MAX_CHARS = 2000000;
     const SPY_TARGET = 1000000000;
+    const SPY_CALL_MAX = 36;
+    const SPY_CALL_MAX_ARGS = 6;
+    const SPY_CALL_LOG = 24;
+    const SPY_CALL_STR = 60;
     const DUMP_NOISE_NS = /^(UnityEngine|Unity|System|mscorlib|Mono|Microsoft|Windows|Photon|Fusion|Oculus|OVR|Meta|XR|TMPro|TextMeshPro|DOTween|Newtonsoft|Il2Cpp|Interop|Firebase|Google|PlayFab|Pico|OpenXR|Mirror|FishNet|Steamworks|Cinemachine|Spatial|Nakama|BepInEx|MelonLoader|JetBrains|Sirenix|DG|Cysharp|UniTask|Audio|Render|UI|MessagePack|YamlDotNet|BouncyCastle|ICSharpCode|Sentry|LiteDB|SQLite|CsvHelper|GLTF|MagicLeap|Huawei|Vive|Valve|Purchasing|Localization|Addressables|Burst|Collections|Mathematics|Rendering|ShaderGraph|VisualScripting|Timeline|Tilemap|Video|Analytics|InputSystem|Accessibility)/i;
     const DUMP_GP_CLASS = /coin|money|cash|currency|wallet|balance|bolt|shop|store|price|cost|buy|purchase|reward|earn|grant|owner|moderator|modmenu|room|party|player|ape|monster|avatar|network|rpc|remote|save|profile|progress|level|rank|score|item|inventory|skin|spawn|door|ban|kick|anticheat|integrity|devtool|unlock|upgrade|trade|gift|bonus|gem|gold|token|credit|economy|quest|data|stats/i;
     const DUMP_CORE = /coin|money|currency|wallet|shop|store|grant|owner|modmenu|room|party|network|rpc|save|profile|devtool|anticheat|ban|door/i;
@@ -2140,6 +2154,30 @@
       if (pt === 13) return 'Double';
       return '';
     }
+    function callTypeName(pt) {
+      if (pt === 2) return 'bool';
+      if (pt === 3) return 'char';
+      if (pt === 4) return 'i8';
+      if (pt === 5) return 'u8';
+      if (pt === 6) return 'i16';
+      if (pt === 7) return 'u16';
+      if (pt === 8) return 'int';
+      if (pt === 9) return 'uint';
+      if (pt === 10) return 'long';
+      if (pt === 11) return 'ulong';
+      if (pt === 12) return 'float';
+      if (pt === 13) return 'double';
+      if (pt === 14) return 'string';
+      return 'obj';
+    }
+    function gameCallTypeList(nn) {
+      if (!nn || !nn.argc) return '-';
+      const arr = nn.ptypes || [];
+      let s = '';
+      for (let i = 0; i < arr.length; i++) s += (s ? ',' : '') + callTypeName(arr[i]);
+      if (nn.argc > arr.length) s += (s ? ',+' : '+');
+      return s || '-';
+    }
     function ensureSpyScan(force) {
       const now = Date.now();
       if (!force && S.spy.scanDone && (S.spy.grant.length || S.spy.fields.length || S.spy.saves.length || (S.spy.net && S.spy.net.length) || (S.spy.prefs && S.spy.prefs.length))) return S.spy;
@@ -2174,30 +2212,27 @@
             if (!nm || /^<|[@`]/.test(nm) || nm === '.ctor' || nm === '.cctor') continue;
             let argc = 0;
             try { argc = F.mPar(mm) >>> 0; } catch (e) { argc = 0; }
-            let handled = false;
-            if (!clsBad && argc === 1 && moneyName(nm)) {
-              handled = true;
-              if (grants.length < 80) {
-                const pt = paramType(mm, 0);
-                const pk = paramKind(pt);
-                if (pk) {
-                  grants.push({ k: k, cls: c.name, mm: mm, name: nm, ptype: pt, pkind: pk, static: methodStatic(mm), hooked: false, hook: null });
-                  moneyCls[c.name] = 1;
-                }
+            if (!clsBad && argc === 1 && moneyName(nm) && grants.length < 80) {
+              const pt = paramType(mm, 0);
+              const pk = paramKind(pt);
+              if (pk) {
+                grants.push({ k: k, cls: c.name, mm: mm, name: nm, ptype: pt, pkind: pk, static: methodStatic(mm), hooked: false, hook: null });
+                moneyCls[c.name] = 1;
               }
-            } else if (argc === 0 && saveName(nm) && saves.length < 120) {
-              saves.push({ k: k, cls: c.name, mm: mm, name: nm, static: methodStatic(mm) });
-              handled = true;
             }
-            if (!handled && !clsBad && argc >= 1 && argc <= 2 && net.length < 36 && gameCallName(nm, c.name)) {
+            if (argc === 0 && saveName(nm) && saves.length < 120) {
+              saves.push({ k: k, cls: c.name, mm: mm, name: nm, static: methodStatic(mm) });
+            }
+            if (!clsBad && net.length < SPY_CALL_MAX && gameCallName(nm, c.name)) {
               const pts = [];
-              let ok = true;
-              for (let a = 0; a < argc; a++) {
+              const lim = Math.min(argc, SPY_CALL_MAX_ARGS);
+              let valueArg = false;
+              for (let a = 0; a < lim; a++) {
                 const pt = paramType(mm, a);
-                if (pt !== 8 && pt !== 9 && pt !== 10 && pt !== 11) { ok = false; break; }
+                if (paramIsValueArg(mm, a, pt)) { valueArg = true; break; }
                 pts.push(pt);
               }
-              if (ok) net.push({ k: k, cls: c.name, mm: mm, name: nm, argc: argc, ptypes: pts, static: methodStatic(mm), hooked: false, hook: null });
+              if (!valueArg) net.push({ k: k, cls: c.name, mm: mm, name: nm, argc: argc, ptypes: pts, static: methodStatic(mm), hooked: false, hook: null });
             }
           }
         }
@@ -2318,18 +2353,81 @@
       } catch (e) {}
       return s;
     }
+    function uint64ArgStr(arg) {
+      let s = '';
+      try { s = arg.toString(10); } catch (e) { return '?'; }
+      try {
+        if (typeof BigInt === 'function' && /^-?\d+$/.test(s)) {
+          let v = BigInt(s);
+          const mod = BigInt('0x10000000000000000');
+          if (v < BigInt('0')) v += mod;
+          if (v < BigInt('0') || v >= mod) v %= mod;
+          if (v < BigInt('0')) v += mod;
+          return v.toString();
+        }
+      } catch (e) {}
+      return s;
+    }
     function fpArgStr(ctx, pt, fi) {
       try {
         if (!ctx) return '?';
         const direct = ctx[pt === 12 ? ('s' + fi) : ('d' + fi)];
         if (typeof direct === 'number') return String(direct);
-        const q = ctx['q' + fi];
+        const q = ctx['q' + fi] || ctx['xmm' + fi];
         if (q) {
           const dv = new DataView(q);
           return String(pt === 12 ? dv.getFloat32(0, true) : dv.getFloat64(0, true));
         }
       } catch (e) {}
       return '?';
+    }
+    function spyPtrStr(arg) {
+      try {
+        if (!arg) return '?';
+        if (typeof arg.isNull === 'function' && arg.isNull()) return 'null';
+        const s = String(arg);
+        return s || '?';
+      } catch (e) { return '?'; }
+    }
+    function spyStrArg(arg, max) {
+      try {
+        if (!arg) return '?';
+        if (typeof arg.isNull === 'function' && arg.isNull()) return 'null';
+        const lim = max || SPY_CALL_STR;
+        let len = 0;
+        try { len = arg.add(STRLEN).readS32(); } catch (e) { return '?'; }
+        if (!(len >= 0)) return '?';
+        const take = Math.min(len, lim);
+        let s = '';
+        if (take > 0) {
+          try { s = arg.add(STRCH).readUtf16String(take) || ''; } catch (e) { return '?'; }
+        }
+        if (len > take) s += '...';
+        try { return JSON.stringify(s); } catch (e) { return '"?"'; }
+      } catch (e) { return '?'; }
+    }
+    function readHookArg(pt, arg, ctx, fpIdx) {
+      try {
+        if (pt === 2) {
+          if (!arg) return '?';
+          return (arg.toInt32() & 0xff) !== 0 ? 'true' : 'false';
+        }
+        if (pt === 3) {
+          if (!arg) return '?';
+          return JSON.stringify(String.fromCharCode(arg.toInt32() & 0xffff));
+        }
+        if (pt === 4) return arg ? String((arg.toInt32() << 24) >> 24) : '?';
+        if (pt === 5) return arg ? String(arg.toInt32() & 0xff) : '?';
+        if (pt === 6) return arg ? String((arg.toInt32() << 16) >> 16) : '?';
+        if (pt === 7) return arg ? String(arg.toInt32() & 0xffff) : '?';
+        if (pt === 8) return arg ? String(arg.toInt32()) : '?';
+        if (pt === 9) return arg ? String(arg.toInt32() >>> 0) : '?';
+        if (pt === 10) return arg ? int64ArgStr(arg) : '?';
+        if (pt === 11) return arg ? uint64ArgStr(arg) : '?';
+        if (pt === 12 || pt === 13) return fpArgStr(ctx, pt, fpIdx || 0);
+        if (pt === 14) return spyStrArg(arg, SPY_CALL_STR);
+        return spyPtrStr(arg);
+      } catch (e) { return '?'; }
     }
     function spyHookMoney() {
       ensureSpyScan();
@@ -2380,13 +2478,6 @@
       }
       return total;
     }
-    function readHookNum(pt, arg) {
-      try {
-        if (pt === 8 || pt === 9) return String(arg.toInt32());
-        if (pt === 10 || pt === 11) return int64ArgStr(arg);
-      } catch (e) {}
-      return '?';
-    }
     function spyHookNet() {
       ensureSpyScan();
       if (typeof Interceptor === 'undefined') return -1;
@@ -2407,18 +2498,30 @@
         } catch (e) {}
         if (!executable) continue;
         try {
+          const ptypes = n.ptypes || [];
+          const argc = n.argc || 0;
           const base = n.static ? 0 : 1;
-          const ptypes = n.ptypes;
           const label = n.cls + '.' + n.name;
           const h = Interceptor.attach(mp, {
             onEnter: function (args) {
               try {
                 const vals = [];
-                for (let a = 0; a < ptypes.length && a < 2; a++) vals.push(readHookNum(ptypes[a], args[base + a]));
+                let gp = base, fp = 0;
+                for (let a = 0; a < ptypes.length; a++) {
+                  const pt = ptypes[a];
+                  if (pt === 12 || pt === 13) {
+                    vals.push(readHookArg(pt, null, this.context, fp));
+                    fp++;
+                  } else {
+                    vals.push(readHookArg(pt, args[gp], this.context, fp));
+                    gp++;
+                  }
+                }
+                if (argc > ptypes.length) vals.push('...');
                 S.spy.netCalls = (S.spy.netCalls || 0) + 1;
                 const ev = S.spy.netLog || (S.spy.netLog = []);
                 ev.push(label + '(' + vals.join(',') + ')');
-                if (ev.length > 24) ev.shift();
+                if (ev.length > SPY_CALL_LOG) ev.shift();
                 if (S.spy.netCalls <= 12 || S.spy.netCalls % 50 === 0) {
                   try { send('[goldeneyes:calls] ' + ev[ev.length - 1]); } catch (e) {}
                 }
@@ -2437,7 +2540,6 @@
       lines.push('GE MONEY SPY v1');
       lines.push('pkg=' + (gamePkg() || '?') + ' scanned=' + (S.spy.classes || 0) + ' grant=' + S.spy.grant.length + ' fields=' + S.spy.fields.length + ' save=' + S.spy.saves.length + ' game=' + (S.spy.net ? S.spy.net.length : 0) + ' prefs=' + (S.spy.prefs ? S.spy.prefs.length : 0));
       lines.push('# local best-effort scan; server-side currencies may reject or not save');
-      lines.push('# game-call spy hooks only 1-2 integer-arg action methods; other calls are not logged');
       lines.push('# [money-method] Class.Method/1 type=... static=... hooked=...');
       for (let i = 0; i < S.spy.grant.length; i++) {
         const g = S.spy.grant[i];
@@ -2458,10 +2560,14 @@
       lines.push('# [money-pref] Key:Kind (saved game currency keys)');
       for (let i = 0; i < pl.length; i++) lines.push('[money-pref] ' + pl[i].key + ':' + pl[i].kind + ' orig=' + (pl[i].orig === undefined ? '?' : pl[i].orig));
       const nv = S.spy.net || [];
-      lines.push('# [game-method] Class.Method/argc type=... static=... hooked=...');
+      lines.push('# game-call spy hooks up to ' + SPY_CALL_MAX + ' matched action methods (0, 1, 2, 3+ args) with bool/char/int/float/double/string/object/pointer args; methods with by-value struct/enum args in the first ' + SPY_CALL_MAX_ARGS + ' args are skipped; other methods are not hooked');
+      lines.push('# [game-call] logs up to the first ' + SPY_CALL_MAX_ARGS + ' args per call and keeps the last ' + SPY_CALL_LOG + ' calls; ... marks args not shown; ? = value not readable; calls= counts all hooked calls');
+      lines.push('# values: bool=true/false; char="c"; string="text" (cut at ' + SPY_CALL_STR + ' chars); object=0x... or null; numbers are decimal');
+      lines.push('# [game-method] Class.Method/argc type=t1,t2,... static=... hooked=...; type=- means no args; + means more args after ' + SPY_CALL_MAX_ARGS);
+      lines.push('# types: bool, char, i8, u8, i16, u16, int, uint, long, ulong, float, double, string, obj (object pointer/other)');
       for (let i = 0; i < nv.length; i++) {
         const nn = nv[i];
-        lines.push('[game-method] ' + nn.cls + '.' + nn.name + '/' + nn.argc + ' type=' + nn.ptypes.map(paramKind).join(',') + ' static=' + (nn.static ? 'yes' : 'no') + ' hooked=' + (nn.hooked ? 'yes' : 'no'));
+        lines.push('[game-method] ' + nn.cls + '.' + nn.name + '/' + nn.argc + ' type=' + gameCallTypeList(nn) + ' static=' + (nn.static ? 'yes' : 'no') + ' hooked=' + (nn.hooked ? 'yes' : 'no'));
       }
       const nl = S.spy.netLog || [];
       let nh = 0;
