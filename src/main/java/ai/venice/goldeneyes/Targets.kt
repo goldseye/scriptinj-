@@ -80,11 +80,100 @@ fun listApps(ctx: Context): List<Target> = launchApps(ctx, MAX_APPS, true)
 /** Launchable user games, for the engine-independent stock guard. */
 fun listGuardApps(ctx: Context): List<Target> = launchApps(ctx, MAX_GUARD_APPS, false)
 
+internal data class SpawnCheck(val ok: Boolean, val pid: String, val msg: String)
+
+private fun shellPkg(p: String): Boolean =
+    p == "android" || p.startsWith("android.") || p.startsWith("com.android.") ||
+        p.startsWith("com.oculus.vrshell") || p.startsWith("com.oculus.systemux") ||
+        p.startsWith("com.oculus.shellenv") || p.startsWith("com.oculus.panelapp") ||
+        p.startsWith("com.oculus.guardian")
+
+// Returns whether the target package is on a resumed or focused line, and the
+// first package seen when it is not.
+private suspend fun foregroundOf(target: String): Pair<Boolean, String> {
+    val out = runCatching {
+        Root.exec(
+            "dumpsys activity activities 2>/dev/null | grep -E 'mResumedActivity|topResumedActivity|ResumedActivity' | head -n 4; " +
+                "dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 3",
+            3500
+        ).out
+    }.getOrDefault("")
+    if (out.isBlank()) return false to ""
+    val re = Regex("([A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+)/")
+    var other = ""
+    for (m in re.findAll(out)) {
+        val p = m.groupValues[1]
+        if (p == target) return true to p
+        if (other.isBlank() && !p.startsWith("android/")) other = p
+    }
+    return false to other
+}
+
+// Waits for a spawned app to show up, then checks that the game and the guard
+// stay alive and that the game is actually in front. If Frida spawn leaves the
+// task behind the shell, it brings that same task forward once.
+internal suspend fun checkSpawned(pkg: String, label: String, logPath: String): SpawnCheck {
+    var pid = ""
+    var w = 0
+    while (pid.isBlank() && w < 20) {
+        delay(250)
+        pid = Runtime.pidOf(pkg)
+        w++
+    }
+    if (pid.isBlank()) {
+        val why = runCatching { Runtime.logOf(logPath) }.getOrDefault("").replace('\n', ' ').trim()
+        return SpawnCheck(false, "", "the game did not start" + (if (why.isBlank()) "" else ": ${why.take(240)}"))
+    }
+    var alive = true
+    var front = false
+    var other = ""
+    var round = 0
+    while (round < 8) {
+        delay(500)
+        if (!Runtime.pidAlive(pid)) { alive = false; break }
+        val fg = foregroundOf(pkg)
+        front = fg.first
+        other = fg.second
+        if (front) break
+        round++
+    }
+    if (alive && !front && other.isNotBlank() && Runtime.injectorPid().isNotBlank()) {
+        Runtime.launch(pkg)
+        var r = 0
+        while (r < 4) {
+            delay(500)
+            if (!Runtime.pidAlive(pid)) { alive = false; break }
+            val fg = foregroundOf(pkg)
+            front = fg.first
+            other = fg.second
+            if (front) break
+            r++
+        }
+    }
+    val guardAlive = Runtime.injectorPid().isNotBlank()
+    val stillAlive = alive && Runtime.pidAlive(pid)
+    if (!stillAlive) {
+        val why = runCatching { Runtime.logOf(logPath) }.getOrDefault("").replace('\n', ' ').trim()
+        return SpawnCheck(false, pid, "the game closed right after start" + (if (why.isBlank()) "" else ": ${why.take(240)}"))
+    }
+    if (!guardAlive) {
+        val why = runCatching { Runtime.logOf(logPath) }.getOrDefault("").replace('\n', ' ').trim()
+        return SpawnCheck(false, pid, "the guard did not stay attached" + (if (why.isBlank()) "" else ": ${why.take(240)}"))
+    }
+    if (!front && other.isNotBlank() && !shellPkg(other)) {
+        val why = runCatching { Runtime.logOf(logPath) }.getOrDefault("").replace('\n', ' ').trim()
+        return SpawnCheck(false, pid, "the game is running in the background but did not open (screen shows $other)" +
+            (if (why.isBlank()) "" else ": ${why.take(240)}"))
+    }
+    return SpawnCheck(true, pid, "attached to $label before its first check (pid $pid)")
+}
+
 /**
  * Launches the game under Frida spawn and loads the guard before the game's
  * first instruction, so root and anti-cheat checks never run unguarded. The
  * script loads synchronously before frida-inject resumes the app, and it draws
  * no overlay. The whole guard stays on the stock app; no patched copy is used.
+ * Success is reported only after the game stays alive and comes to the front.
  */
 suspend fun spawnAndHide(ctx: Context, t: Target, script: String, stealth: Int, delay: Int): String =
     withContext(Dispatchers.IO) {
@@ -124,14 +213,9 @@ suspend fun spawnAndHide(ctx: Context, t: Target, script: String, stealth: Int, 
                 return@withLock "injector failed" + if (log.isBlank()) "" else ": ${log.take(240)}" +
                     " (without root use patch a game instead)"
             }
-            var pid = ""
-            var w = 0
-            while (pid.isBlank() && w < 20) {
-                delay(250)
-                pid = Runtime.pidOf(t.pkg)
-                w++
-            }
-            "attached to ${t.label} before its first check" + if (pid.isNotBlank()) " (pid $pid)" else "" +
-                if (log.isBlank()) "" else " (${log.take(160)})"
+            val check = checkSpawned(t.pkg, t.label, SP_LOG)
+            if (!check.ok) return@withLock check.msg
+            val nowLog = Runtime.logOf(SP_LOG).replace('\n', ' ').trim()
+            check.msg + if (nowLog.isBlank()) "" else " (${nowLog.take(160)})"
         }
     }

@@ -30,7 +30,8 @@ import kotlinx.coroutines.withContext
  * A game checks for root as it launches. Frida spawn (`frida-inject -f`) starts
  * the game frozen, loads the guard, and only then resumes it. The guard is
  * therefore installed before the game's first instruction and before its
- * first root check. Only the guard is loaded here; no mod script is injected.
+ * first root check. Only the hiding guard is loaded here; no anti-ban layer,
+ * Tomahawk bypass or mod script is injected.
  *
  * If root comes up while a stock game is already running, the guard attaches
  * to the running game without restarting it and without loading a mod script.
@@ -134,7 +135,9 @@ object StockGuard {
             if (alive.isBlank()) {
                 "spawn failed" + if (log.isBlank()) "" else ": ${log.take(200)}"
             } else {
-                "${t.label} is starting under the guard only, before its first check"
+                val check = checkSpawned(t.pkg, t.label, LOG)
+                if (!check.ok) check.msg
+                else "${t.label} is starting under the guard only, before its first check"
             }
         }
     }
@@ -145,7 +148,7 @@ object StockGuard {
         if (!armed.startsWith("ready")) return armed
         val apk = apkPath(ctx, pkg)
         val body = withContext(Dispatchers.IO) {
-            withJavaBridge(ctx, guardFor(ctx, pkg, apk, "", Prefs.delay(ctx), Prefs.stealth(ctx), fullJava))
+            withJavaBridge(ctx, guardFor(ctx, pkg, apk, "", Prefs.delay(ctx), Prefs.stealth(ctx), fullJava, extras = false))
         }
         val pushed = Runtime.pushText(ctx, SCRIPT, body)
         if (!pushed.startsWith("pushed")) return pushed

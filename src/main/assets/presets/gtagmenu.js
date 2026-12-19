@@ -15,9 +15,11 @@
 //
 // Runs before every script on top of the guard. It hooks IL2CPP ban, kick,
 // moderation, report and anti-cheat verdict checks so they answer "clean" or
-// "not banned". It also watches classes that load late. It changes check
-// answers only: it does not block player actions or mod kick, and it cannot
-// overrule a ban decided by the game server.
+// "not banned". It only scans classes with anti-cheat, report or moderation
+// names (plus late classes with unmistakable verdict names), so gameplay
+// checks such as Valid, PlayFabId or color masks are never forced. It changes
+// check answers only: it does not block player actions or mod kick, and it
+// cannot overrule a ban decided by the game server.
 (function () {
   'use strict';
   var old = globalThis.__GE_ANTIBAN;
@@ -75,12 +77,34 @@
     return F;
   }
 
+  // Word-aware class matching. Names are split at CamelCase and dots first,
+  // so "NetDeadband" or "Bandwidth" never matches "ban".
+  function classNorm(s) {
+    return String(s || '')
+      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+      .replace(/[^A-Za-z0-9]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
   // Classes that can hold ban, moderation, report or anti-cheat checks.
-  var CLASS_RE = /ban|moderat|suspend|blocklist|blacklist|penal|anti.?cheat|anticheat|tomahawk|integrity|attest|tamper|root.?detect|security|cheat.?detect|trust|safety|abuse|enforce|verdict|restrict|backend|account|session|profile|player|report|kick|vote|client/i;
-  // Unmistakable verdict names. These are also checked on classes that do
-  // not match CLASS_RE when the game loads the class by name.
-  var STRICT_RE = /^(?:(?:is|are|was|were|has|have|am)\s+)?(?:(?:not|no|zero|un)\s*)?(?:(?:any\s+)?ban(?:s|ned)?|suspended|blocked|blacklisted|kicked|flagged|reported|marked|detected|tampered|failed|invalid|cheating|hacked|rooted|clean|valid|validated|trusted|legit|legitimate|genuine|allowed|verified|safe|good|ok|passed|(?:cheat|root|tamper)\s+detected|(?:uid\s+)?excluded)(?:\s+(?:by|from)\s+[a-z]+)?$/i;
-  var STRICT_COUNT_RE = /^(?:(?:is|are|was|were|has|have|am)\s+)?(?:(?:not|no|zero)\s+)?(?:(?:bans?|strikes?|warnings?|reports?|flags?|errors?|kicks?|suspensions?|violations?|detections?)(?:\s+(?:count|total))?|(?:ban|strike|warning|report|flag|error|kick|suspension|violation|detection)\s+(?:count|total)|count|total)$/i;
+  // Gameplay classes (player, account, session, profile, client) are
+  // deliberately not matched: forcing their checks breaks game state.
+  var ANTI_WORDS = 'ban(?:s|ned|ning)?|moderat\\w*|suspend\\w*|block ?list|black ?list|penal\\w*|' +
+    'anti ?cheat|cheat ?detect\\w*|tomahawk|integrity|attest\\w*|tamper\\w*|anti ?root|' +
+    'root ?detect\\w*|root ?check\\w*|security|trust|safety|abuse|enforce\\w*|verdict\\w*|' +
+    'restrict\\w*|report\\w*|kick\\w*|vote\\w*';
+  var CLASS_RE = new RegExp('\\b(?:' + ANTI_WORDS + ')\\b', 'i');
+  // Boot, backend, gate and watch classes are also scanned, but with
+  // unmistakable verdict names only.
+  var LATE_RE = new RegExp('\\b(?:' + ANTI_WORDS +
+    '|backend\\w*|boot|login\\w*|gate|rule\\w*|watch\\w*)\\b', 'i');
+  // For names outside CLASS_RE: only unmistakable verdict names. Generic
+  // names like Valid, Allowed, Ok or Failures belong to gameplay code and
+  // must not be forced.
+  var STRICT_RE = /^(?:(?:is|are|was|were|has|have|am|get)\s+)?(?:(?:not|no|zero|un)\s*)?(?:(?:any\s+)?ban(?:s|ned)?|suspended|blocked|blacklisted|kicked|flagged|reported|detected|cheating|hacked|rooted|emulator|emulated|debugger|debuggable|(?:cheat|root|tamper)\s+detected|(?:uid\s+)?excluded|denied)(?:\s+(?:by|from)\s+[a-z]+)?$/i;
+  var STRICT_COUNT_RE = /^(?:(?:is|are|was|were|has|have|am|get)\s+)?(?:(?:not|no|zero)\s+)?(?:[a-z]+\s+){0,2}(?:bans?|strikes?|reports?|kicks?|suspensions?|violations?|detections?)(?:\s+(?:count|total))?$/i;
 
   function makeMap(s) {
     var m = {}, a = s.split(' ');
@@ -100,8 +124,8 @@
     'banned ban suspended suspension blocked block blacklisted blacklist kicked kick flagged flag ' +
     'reported report marked detected detection detect cheating cheat hacked hack hacking rooted root ' +
     'emulator emulated debugger debuggable tampered tamper injected modified compromised spoofed invalid bad ' +
-    'violation violations strike strikes warning warnings restricted penalized penalised excluded failed failure ' +
-    'suspicious untrusted distrusted terminated terminate termination moderated moderation anticheat unsafe'
+    'violation violations strike strikes warning warnings restricted penalized penalised excluded denied deny ' +
+    'failed failure suspicious untrusted distrusted terminated terminate termination moderated moderation anticheat unsafe'
   );
   var POS = makeMap(
     'valid validated validate clean trusted trust trustworthy legit legitimate genuine ok good allowed verified ' +
@@ -263,8 +287,10 @@
         var nm = readC(F.clsName(k));
         var ns = F.kNs ? readC(F.kNs(k)) : '';
         var full = ns ? ns + '.' + nm : nm;
-        if (!CLASS_RE.test(full)) continue;
-        hookClass(F, k, full, false);
+        var norm = classNorm(full);
+        var trusted = CLASS_RE.test(norm);
+        if (!trusted && !LATE_RE.test(norm)) continue;
+        hookClass(F, k, full, !trusted);
         checked++;
       }
     }
@@ -284,14 +310,15 @@
         },
         onLeave: function (rv) {
           try {
-            if (this.label && rv && !rv.isNull()) {
-              hookClass(F, rv, this.label, !CLASS_RE.test(this.label));
-            }
+            if (!this.label || !rv || rv.isNull()) return;
+            var norm = classNorm(this.label);
+            if (!LATE_RE.test(norm)) return;
+            hookClass(F, rv, this.label, !CLASS_RE.test(norm));
           } catch (e) {}
         }
       });
       A.fromHooked = true;
-      log('watching classes loaded by name');
+      log('watching anti-cheat classes loaded by name');
     } catch (e) {}
   }
 
