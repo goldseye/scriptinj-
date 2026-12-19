@@ -45,7 +45,7 @@ object Runtime {
     }
 
     /** True when the helper can be reached, by root or by the wireless link. */
-    fun linked(): Boolean = localRoot || Wireless.live()
+    fun linked(): Boolean = (localRoot && Root.ready()) || Wireless.live()
 
     /** Probes root and wires the backend without pushing any binary yet. */
     suspend fun prepare(ctx: Context): String? = withContext(Dispatchers.IO) {
@@ -55,7 +55,12 @@ object Runtime {
 
     /** Runs one helper command with the best backend that is up. */
     private suspend fun sh(cmd: String): String {
-        if (localRoot) return Root.exec(cmd).out.trim()
+        if (localRoot) {
+            // Root can go away when temp root stops. Do not keep sending
+            // commands to a dead root backend.
+            if (Root.ready()) return Root.exec(cmd).out.trim()
+            localRoot = false
+        }
         if (!Wireless.live()) return ""
         return if (rootMode) Wireless.exec("su -c " + sq(cmd)).trim() else Wireless.exec(cmd).trim()
     }
@@ -79,6 +84,7 @@ object Runtime {
             else "no root: allow this app in your root manager, or use patch a game (no root)"
         }
         return when (Root.status.value) {
+            Root.St.READY -> "app root is off. Open root headset and tap Turn on app root, then try again"
             Root.St.DENIED -> "root was denied; allow this app in your root manager, then try again (or use patch a game)"
             Root.St.ABSENT -> "no root found; live attach needs root. use patch a game, it needs no root"
             else -> "root is not ready; try again"

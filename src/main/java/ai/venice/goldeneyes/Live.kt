@@ -47,7 +47,7 @@ import kotlinx.coroutines.withContext
 // Stock-game mode: nothing is patched, the injector is attached to the running
 // process instead. With root this needs no wireless debugging link.
 @Composable
-fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boolean = false, onBack: () -> Unit) {
+fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boolean = false, onOpenRoot: () -> Unit = {}, onBack: () -> Unit) {
     var status by remember { mutableStateOf("pick a game to launch, then tap a script to send it") }
     var failed by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf<Target?>(null) }
@@ -70,6 +70,7 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
         ?.sortedBy { it.name.lowercase() } ?: emptyList()
 
     fun rootWhy(): String = when (Root.status.value) {
+        Root.St.READY -> "app root is off. Open root headset and tap Turn on app root, then try again"
         Root.St.DENIED -> "root was denied; allow this app in your root manager, then try again"
         Root.St.ABSENT -> "no root found; live attach needs root. patch a game works without root"
         else -> "root is not ready; try again"
@@ -77,6 +78,7 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
 
     // Says why live attach cannot run without root, and what else can be tried.
     fun rootMessage(): String = when (Root.status.value) {
+        Root.St.READY -> "app root is off. Open root headset and tap Turn on app root, then try again"
         Root.St.DENIED -> "root was denied; allow this app in your root manager, then try again, or pair wireless debugging in settings"
         Root.St.UNKNOWN -> "root is not ready yet; try again in a moment, or pair wireless debugging in settings"
         else -> "wireless debugging is not linked. pair it in settings, or use build patched copy (no root)."
@@ -110,7 +112,7 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
         failed = false
         try {
             if (Root.status.value != Root.St.READY) {
-                status = "asking the root manager, accept the prompt on screen"
+                status = "checking your connection. allow Goldeneyes if a root prompt appears."
                 val ok = withContext(Dispatchers.IO) { runCatching { Root.check(ctx) }.getOrDefault(false) }
                 if (!ok) {
                     val live = withContext(Dispatchers.IO) { runCatching { Runtime.wirelessOnly(ctx) }.getOrDefault(false) }
@@ -126,7 +128,7 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
                     return
                 }
             }
-            status = "checking the root shell"
+            status = "checking root access"
             val res = Runtime.ensure(ctx)
             if (res.startsWith("ready")) {
                 failed = false
@@ -356,19 +358,21 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
 
         Spacer(Modifier.height(12.dp))
         if (!hideRoot) {
-            RootBanner(root) { grant() }
+            RootBanner(
+                root, { grant() }, onOpenRoot,
+                rootOffByUser = root == Root.St.READY && !Root.ready() && TempRoot.stoppedByUser(ctx)
+            )
             Spacer(Modifier.height(12.dp))
         }
 
-        if (!hideRoot) {
+        if (!hideRoot && root != Root.St.READY) {
             Box(
                 Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(pal.panel)
-                    .border(1.dp, pal.gold, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(pal.gold)
+                    .padding(horizontal = 18.dp, vertical = 12.dp)
                     .tap(SoundKind.OK) { if (!arming) scope.launch { up() } }
-            ) { Text(if (arming) "arming" else "arm", color = pal.gold, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+            ) { Text(if (arming) "connecting..." else "connect headset", color = pal.bg, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
         }
 
         Spacer(Modifier.height(10.dp))

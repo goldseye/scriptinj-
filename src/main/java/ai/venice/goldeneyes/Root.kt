@@ -145,17 +145,39 @@ object Root {
         if (suReady()) return@withContext true
         // Quest 2: a running Kugel root shell lasts until the headset restarts.
         if (Kugel.rootAlive()) {
-            runCatching { TempRoot.start(ctx) }
+            // Respect a user who turned app root off this boot. The headset is
+            // still rooted until restart, so the state stays READY.
+            if (TempRoot.stoppedByUser(ctx)) {
+                status.value = St.READY
+                return@withContext false
+            }
+            runCatching { TempRoot.start(ctx, auto = true) }
             if (TempRoot.active()) {
                 status.value = St.READY
                 return@withContext true
+            }
+            if (runCatching { Kugel.rootAlive() }.getOrDefault(false)) {
+                status.value = St.READY
+                return@withContext false
             }
         }
         if (Wireless.live()) {
             val via = runCatching { Wireless.exec("su -c id 2>&1") }.getOrDefault("")
             if (Regex("(^|\\s)uid=0\\b").containsMatchIn(via)) {
-                val msg = runCatching { TempRoot.start(ctx) }.getOrNull()
-                if (TempRoot.active()) return@withContext true
+                if (TempRoot.stoppedByUser(ctx)) {
+                    status.value = St.READY
+                    return@withContext false
+                }
+                val msg = runCatching { TempRoot.start(ctx, auto = true) }.getOrNull()
+                if (TempRoot.active()) {
+                    status.value = St.READY
+                    return@withContext true
+                }
+                val still = runCatching { Wireless.exec("su -c id 2>&1") }.getOrDefault("")
+                if (Regex("(^|\\s)uid=0\\b").containsMatchIn(still)) {
+                    status.value = St.READY
+                    return@withContext false
+                }
                 Log.d("root check: the adb shell has su, but temp root did not start: ${msg ?: "unknown reason"}")
             }
         }
@@ -195,8 +217,15 @@ object Root {
         return runCatching { ProcessBuilder(argv).redirectErrorStream(true).start() }.getOrNull()
     }
 
-    /** Keeps the root state in step when temp root starts or stops. */
-    fun syncTemp(active: Boolean) {
+    /**
+     * Keeps the root state in step when temp root starts or stops.
+     *
+     * keepReady is true when the one-boot root shell that fed temp root is
+     * still alive after temp root stops (Kugel on Quest 2, or a rooted adb
+     * shell from the Quest 3/3S script). The headset is still rooted until
+     * restart, so the state stays READY and temp root can start again.
+     */
+    fun syncTemp(active: Boolean, keepReady: Boolean = false) {
         if (active) {
             if (beforeTemp == null) beforeTemp = status.value
             status.value = St.READY
@@ -205,6 +234,10 @@ object Root {
         val prev = beforeTemp
         beforeTemp = null
         if (suReady()) return
+        if (keepReady) {
+            status.value = St.READY
+            return
+        }
         // Put back the answer from before temp root when there is one. A fresh
         // startup probe result (DENIED, ABSENT, UNKNOWN) stays as it is.
         if (prev != null && prev != St.READY) {

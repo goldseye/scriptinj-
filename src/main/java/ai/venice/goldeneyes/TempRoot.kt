@@ -2,6 +2,7 @@ package ai.venice.goldeneyes
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -40,6 +41,7 @@ object TempRoot {
     val state = MutableStateFlow(Info(St.STOPPED, "temp root is off"))
 
     private const val PREFS = "ge_temproot"
+    private const val OFF_PREFS = "ge_temproot_off"
     private const val ROOT_DIR = "/data/local/tmp"
     private const val ADB_SOURCE = "rooted adb shell"
     private const val KUGEL_SOURCE = "Kugel root shell"
@@ -100,6 +102,18 @@ object TempRoot {
         return !saved.isNullOrBlank() && saved != bootId()
     }
 
+    /** True when the user turned app root off during this boot. */
+    fun stoppedByUser(ctx: Context): Boolean {
+        val saved = ctx.applicationContext.getSharedPreferences(OFF_PREFS, Context.MODE_PRIVATE)
+            .getString("boot", null)
+        return !saved.isNullOrBlank() && saved == bootId()
+    }
+
+    private fun markStopped(ctx: Context, on: Boolean) {
+        val p = ctx.applicationContext.getSharedPreferences(OFF_PREFS, Context.MODE_PRIVATE)
+        if (on) p.edit().putString("boot", bootId()).apply() else p.edit().remove("boot").apply()
+    }
+
     /** Called at boot and on app start after a restart. Temp root never survives a restart. */
     fun resetOnBoot(ctx: Context) {
         val app = ctx.applicationContext
@@ -114,6 +128,7 @@ object TempRoot {
         }
         p.edit().clear().commit()
         session = null
+        markStopped(app, false)
         state.value = Info(St.STOPPED, "temp root is off: the headset restarted")
         Root.syncTemp(false)
     }
@@ -252,6 +267,33 @@ object TempRoot {
 
     private fun bootstrapAvailable(): Boolean = Root.suReady() || Wireless.live()
 
+    /** True when a one-boot root shell of this kind still answers. */
+    private suspend fun shellAlive(viaAdb: Boolean, uid0: Boolean, viaKugel: Boolean): Boolean {
+        if (viaKugel) return runCatching { Kugel.rootAlive() }.getOrDefault(false)
+        if (!viaAdb || !Wireless.live()) return false
+        return runCatching {
+            val out = if (uid0) Wireless.exec("id 2>&1") else Wireless.exec("su -c id 2>&1")
+            out.contains("uid=0")
+        }.getOrDefault(false)
+    }
+
+    /** True when the one-boot root shell behind this session still answers. */
+    private suspend fun rootShellAlive(s: Session): Boolean = shellAlive(s.viaAdb, s.adbUid0, s.viaKugel)
+
+    /** Records a failed start and keeps the rooted state only when its root shell is still alive. */
+    private suspend fun failStart(
+        why: String,
+        viaAdb: Boolean = false,
+        uid0: Boolean = false,
+        viaKugel: Boolean = false
+    ): String {
+        Log.d("temp root failed: $why")
+        state.value = Info(St.FAILED, why)
+        val keep = runCatching { shellAlive(viaAdb, uid0, viaKugel) }.getOrDefault(false)
+        Root.syncTemp(false, keepReady = keep)
+        return why
+    }
+
     private fun beatFresh(s: Session): Boolean {
         val f = File(s.comm, "beat")
         if (!f.exists()) return false
@@ -382,11 +424,14 @@ object TempRoot {
     }
 
     /** Starts temp root from a su that already runs. Returns what happened. */
-    suspend fun start(ctx: Context): String = withContext(Dispatchers.IO) {
+    suspend fun start(ctx: Context, auto: Boolean = false): String = withContext(Dispatchers.IO + NonCancellable) {
         gate.withLock {
             val app = ctx.applicationContext
             if (state.value.st == St.STARTING || state.value.st == St.STOPPING) {
                 return@withLock "temp root is busy"
+            }
+            if (auto && stoppedByUser(app)) {
+                return@withLock "app root is off until the headset restarts"
             }
             // Check a saved or running session first so a restart does not leave one behind.
             val old = session ?: load(app)
@@ -395,6 +440,7 @@ object TempRoot {
                 if (ps == 1 || (ps == -1 && beatFresh(old))) {
                     session = old
                     val livePid = old.pid.takeIf { it > 0 } ?: readPid(File(old.comm, "pid"))
+                    markStopped(app, false)
                     state.value = Info(St.ACTIVE, ACTIVE_DETAIL, livePid, old.source)
                     Root.syncTemp(true)
                     return@withLock "temp root is already on"
@@ -403,8 +449,9 @@ object TempRoot {
                     // Cannot check or kill the old agent right now. Keep its session so it is never orphaned.
                     session = old
                     val why = "temp root cannot be checked right now: link wireless debugging or allow root, then try again"
+                    val keep = runCatching { rootShellAlive(old) }.getOrDefault(false)
                     state.value = Info(St.FAILED, why)
-                    Root.syncTemp(false)
+                    Root.syncTemp(false, keepReady = keep)
                     return@withLock why
                 }
                 Log.d("temp root: the old agent was gone, cleaning up")
@@ -412,16 +459,15 @@ object TempRoot {
                 runCatching { File(old.comm).deleteRecursively() }
                 session = null
                 clear(app)
+                val keep = runCatching { rootShellAlive(old) }.getOrDefault(false)
                 state.value = Info(St.STOPPED, "temp root is off")
-                Root.syncTemp(false)
+                Root.syncTemp(false, keepReady = keep)
             }
             state.value = Info(St.STARTING, "looking for a su that works")
             val source = findBootstrap()
             if (source == null) {
                 val why = "no root shell is available: allow this app in your root manager, link a rooted adb shell, or start Kugel on Quest 2"
-                Log.d("temp root failed: $why")
-                state.value = Info(St.FAILED, why)
-                return@withLock why
+                return@withLock failStart(why)
             }
             Log.d("temp root: using $source")
             val viaAdb = usingAdb
@@ -438,15 +484,13 @@ object TempRoot {
             runCatching { comm.deleteRecursively() }
             if (!comm.mkdirs()) {
                 val why = "could not make the temp root channel"
-                state.value = Info(St.FAILED, why)
-                return@withLock why
+                return@withLock failStart(why, viaAdb, uid0, viaKugel)
             }
             val agentLocal = File(comm, "agent.sh")
             runCatching { agentLocal.writeText(agentScript(commPath, dir)) }.onFailure {
                 runCatching { comm.deleteRecursively() }
                 val why = "could not write the temp root agent: ${it.message}"
-                state.value = Info(St.FAILED, why)
-                return@withLock why
+                return@withLock failStart(why, viaAdb, uid0, viaKugel)
             }
             val cmd =
                 "rm -rf ${sq(dir)} 2>/dev/null; mkdir -p ${sq(dir)} && chmod 700 ${sq(dir)} && " +
@@ -458,13 +502,13 @@ object TempRoot {
             usingKugel = viaKugel
             val launch = runBootstrap(cmd, 30_000, viaAdb, uid0, viaKugel)
             if (launch.code == 127 || !launch.out.contains("started")) {
-                if (launch.code != 127) forceClean(dir, commPath, 0, viaAdb, uid0, viaKugel)
+                // A timeout can hide a start that did happen, so always ask the
+                // bootstrap to remove the session it may have made.
+                forceClean(dir, commPath, 0, viaAdb, uid0, viaKugel)
                 runCatching { comm.deleteRecursively() }
                 val reason = launch.out.lines().lastOrNull { it.isNotBlank() }?.trim()
                 val why = "the temp root agent did not start: " + (reason ?: "exit ${launch.code}")
-                Log.d("temp root failed: $why")
-                state.value = Info(St.FAILED, why)
-                return@withLock why
+                return@withLock failStart(why, viaAdb, uid0, viaKugel)
             }
             // Wait for the agent to write its pid and ready marker.
             var pid = 0
@@ -484,9 +528,7 @@ object TempRoot {
                 forceClean(dir, commPath, pid, viaAdb, uid0, viaKugel)
                 runCatching { comm.deleteRecursively() }
                 val why = "the temp root agent did not come up"
-                Log.d("temp root failed: $why")
-                state.value = Info(St.FAILED, why)
-                return@withLock why
+                return@withLock failStart(why, viaAdb, uid0, viaKugel)
             }
             val s = Session(id, dir, commPath, pid, source, viaAdb, uid0, viaKugel)
             session = s
@@ -499,10 +541,9 @@ object TempRoot {
                 runCatching { comm.deleteRecursively() }
                 session = null
                 val why = "the temp root shell did not answer as root"
-                Log.d("temp root failed: $why")
-                state.value = Info(St.FAILED, why)
-                return@withLock why
+                return@withLock failStart(why, viaAdb, uid0, viaKugel)
             }
+            markStopped(app, false)
             save(app, s)
             state.value = Info(St.ACTIVE, ACTIVE_DETAIL, pid, source)
             Root.syncTemp(true)
@@ -512,13 +553,14 @@ object TempRoot {
     }
 
     /** Stops temp root and removes its files. Works without su when the agent is idle. */
-    suspend fun stop(ctx: Context): String = withContext(Dispatchers.IO) {
+    suspend fun stop(ctx: Context): String = withContext(Dispatchers.IO + NonCancellable) {
         gate.withLock {
             val app = ctx.applicationContext
             val s = session ?: load(app)?.also { session = it }
             if (s == null) {
                 state.value = Info(St.STOPPED, "temp root is off")
                 clear(app)
+                markStopped(app, true)
                 Root.syncTemp(false)
                 return@withLock "temp root is already off"
             }
@@ -554,8 +596,10 @@ object TempRoot {
             runCatching { File(s.comm).deleteRecursively() }
             session = null
             clear(app)
+            markStopped(app, true)
+            val keepReady = runCatching { rootShellAlive(s) }.getOrDefault(false)
             state.value = Info(St.STOPPED, "temp root stopped, temp files removed")
-            Root.syncTemp(false)
+            Root.syncTemp(false, keepReady = keepReady)
             Log.d("temp root stopped, temp files removed")
             "temp root stopped"
         }
@@ -575,7 +619,7 @@ object TempRoot {
      * Checks the saved session against the agent and updates the state.
      * Called at app start and when the menu opens.
      */
-    suspend fun refresh(ctx: Context): String = withContext(Dispatchers.IO) {
+    suspend fun refresh(ctx: Context): String = withContext(Dispatchers.IO + NonCancellable) {
         gate.withLock {
             val app = ctx.applicationContext
             val s = session ?: load(app)?.also { session = it }
@@ -617,8 +661,9 @@ object TempRoot {
             runCatching { File(s.comm).deleteRecursively() }
             session = null
             clear(app)
+            val keepReady = runCatching { rootShellAlive(s) }.getOrDefault(false)
             state.value = Info(St.STOPPED, "the temp root agent is gone")
-            Root.syncTemp(false)
+            Root.syncTemp(false, keepReady = keepReady)
             "temp root is off"
         }
     }

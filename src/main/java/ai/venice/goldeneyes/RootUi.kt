@@ -5,6 +5,13 @@ package ai.venice.goldeneyes
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -35,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -53,8 +62,11 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
- * Root page for Quest 2, Quest 3 and 3S. It explains the limits, checks the
- * headset, and starts the one allowed exploit run for this boot through [RootTool].
+ * Root hub for Quest 2, Quest 3 and Quest 3S.
+ *
+ * The page is built for someone who does not know code: one status card says
+ * what is happening and what to do next, a three step checklist covers
+ * connect, check and start, and the technical values live under Details.
  */
 @Composable
 fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
@@ -68,22 +80,36 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
     val temp by TempRoot.state.collectAsState()
     val stockGuard by StockGuard.state.collectAsState()
     val stockGuardOn by StockGuard.enabledFlow.collectAsState()
+    val link by Wireless.state.collectAsState()
+    val upd by QuestUpdate.state.collectAsState()
+
     var guardPick by remember { mutableStateOf(false) }
     var guardApps by remember { mutableStateOf<List<Target>?>(null) }
-    val link by Wireless.state.collectAsState()
     var check by remember { mutableStateOf(info.check) }
     var busy by remember { mutableStateOf(false) }
+    var tempBusy by remember { mutableStateOf(false) }
     var armed by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
     var noteBad by remember { mutableStateOf(false) }
-    val working = info.st == RootTool.St.WORKING
-    val rooted = root == Root.St.READY || temp.st == TempRoot.St.ACTIVE || check?.rooted == true
-    val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    val upd by QuestUpdate.state.collectAsState()
+    var stopArmed by remember { mutableStateOf(false) }
     var updBusy by remember { mutableStateOf(false) }
     var updArmed by remember { mutableStateOf(false) }
-    var stopArmed by remember { mutableStateOf(false) }
+    var showDetails by remember { mutableStateOf(false) }
     var savedLast by remember { mutableStateOf(LastRun.load(ctx)) }
+
+    val working = info.st == RootTool.St.WORKING
+    val tempOn = temp.st == TempRoot.St.ACTIVE
+    val rooted = root == Root.St.READY || tempOn || check?.rooted == true
+    val c = check
+    val checkLinked = c?.linked == true
+    val ready = link.connected && checkLinked && c?.ok == true && !c.rooted
+    val usedTry = link.connected && checkLinked && c?.bootUsed == true && !rooted
+    val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
+    fun sayRoot(text: String, bad: Boolean) {
+        note = text
+        noteBad = bad
+    }
 
     LaunchedEffect(stopArmed) {
         if (stopArmed) {
@@ -106,359 +132,723 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
             updArmed = false
         }
     }
+    LaunchedEffect(info.check) { info.check?.let { check = it } }
     LaunchedEffect(link.connected) {
-        if (link.connected) {
-            // A rooted adb shell (ReLapse or an earlier run) becomes temp root
-            // automatically, so the status card is right on the first open.
-            runCatching { Root.check(ctx) }
+        if (link.connected && !working) {
+            // A rooted headset or an earlier run turns into app root here, so
+            // the page is right on the first open.
+            busy = true
+            try {
+                runCatching { Root.check(ctx) }
+                check = runCatching { RootTool.inspect(ctx) }.getOrNull() ?: check
+            } finally {
+                busy = false
+            }
+        } else if (!link.connected) {
             check = runCatching { RootTool.inspect(ctx) }.getOrNull() ?: check
         }
     }
-    LaunchedEffect(info.check) { info.check?.let { check = it } }
     LaunchedEffect(rooted) { if (rooted) armed = false }
     LaunchedEffect(link.connected, rooted, temp.st) {
         runCatching { QuestUpdate.refresh() }
     }
 
-    fun sayRoot(text: String, bad: Boolean) {
-        note = text
-        noteBad = bad
+    fun runCheck() {
+        if (busy || working) return
+        busy = true
+        note = ""
+        scope.launch {
+            try {
+                runCatching { Root.check(ctx) }
+                val fresh = runCatching { RootTool.inspect(ctx) }.getOrNull() ?: check
+                check = fresh
+                if (fresh?.linked != true) sayRoot(fresh?.why ?: "not linked", true)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun setTemp(on: Boolean) {
+        if (tempBusy) return
+        tempBusy = true
+        note = ""
+        scope.launch {
+            try {
+                val msg = if (on) {
+                    runCatching { TempRoot.start(ctx) }.getOrElse { it.message ?: "app root did not turn on" }
+                } else {
+                    runCatching { TempRoot.stop(ctx) }.getOrElse { it.message ?: "app root did not turn off" }
+                }
+                // Do not call Root.check here: on Quest 2 it starts app root again at once.
+                check = runCatching { RootTool.inspect(ctx) }.getOrNull() ?: check
+                val good = if (on) TempRoot.active() else !TempRoot.active()
+                val plain = when {
+                    good && on -> "App root is on until the headset restarts."
+                    good && !on -> "App root is off." +
+                        if (Root.status.value == Root.St.READY) " Temporary root stays on until restart." else ""
+                    msg.isNotBlank() -> msg
+                    on -> "App root did not turn on."
+                    else -> "App root did not turn off."
+                }
+                sayRoot(plain, !good)
+            } finally {
+                tempBusy = false
+            }
+        }
+    }
+
+    fun refreshUpdates() {
+        if (updBusy) return
+        updBusy = true
+        scope.launch {
+            try {
+                runCatching { QuestUpdate.refresh() }
+            } finally {
+                updBusy = false
+            }
+        }
+    }
+
+    fun setUpdates(on: Boolean) {
+        if (updBusy) return
+        updArmed = false
+        updBusy = true
+        note = ""
+        scope.launch {
+            try {
+                val res = runCatching { QuestUpdate.setEnabled(on) }.getOrNull()
+                if (res == null) {
+                    sayRoot("Could not change updates.", true)
+                } else {
+                    val good = if (on) res.st == QuestUpdate.St.ON else res.st == QuestUpdate.St.OFF
+                    sayRoot(
+                        when {
+                            good && on -> "Updates are on."
+                            good && !on -> "Updates are off. Your build stays the same."
+                            res.text.isNotBlank() -> res.text
+                            else -> "Could not change updates."
+                        },
+                        !good
+                    )
+                }
+            } finally {
+                updBusy = false
+            }
+        }
     }
 
     fun copyStatus() {
-        val c = info.check
         val text = buildString {
             append(info.phase.ifBlank { info.st.name.lowercase() })
             if (info.detail.isNotBlank()) append(": ").append(info.detail)
             if (info.tail.isNotEmpty()) append("\n").append(info.tail.joinToString("\n"))
-            if (c != null && c.linked) {
-                append("\n").append("device=").append(c.device).append(" build=").append(c.build)
-                append(" kernel=").append(c.kernel).append(" boot=").append(c.bootId)
-                append(" battery=").append(c.batteryLevel).append("% tempC=").append(c.batteryTempC)
-                append(" rooted=").append(c.rooted).append(" ok=").append(c.ok).append(" why=").append(c.why)
+            val cc = info.check
+            if (cc != null && cc.linked) {
+                append("\ndevice=").append(cc.device).append(" build=").append(cc.build)
+                append(" kernel=").append(cc.kernel).append(" boot=").append(cc.bootId)
+                append(" battery=").append(cc.batteryLevel).append("% tempC=").append(cc.batteryTempC)
+                append(" rooted=").append(cc.rooted).append(" ok=").append(cc.ok).append(" why=").append(cc.why)
             }
+            append("\nroot=").append(root.name).append(" appRoot=").append(temp.st.name)
+            if (temp.source.isNotBlank()) append(" source=").append(temp.source)
+            append(" update=").append(upd.st.name).append(" (").append(upd.text).append(")")
             append("\nversion=").append(Build.VERSION.RELEASE).append(" sdk=").append(Build.VERSION.SDK_INT)
         }
         clip.setText(AnnotatedString(text))
-        sayRoot("status copied", false)
+        sayRoot("Status copied.", false)
+    }
+
+    // ---- hero state -----------------------------------------------------
+    val updatesWarn = !rooted && (upd.st == QuestUpdate.St.ON || upd.st == QuestUpdate.St.PARTIAL)
+    val heroLabel: String
+    val heroTitle: String
+    val heroBody: String
+    val heroTint: Color
+    val heroIcon: Ic
+    val heroHard: Boolean
+    when {
+        working -> {
+            heroLabel = "ROOTING"
+            heroTitle = info.phase.ifBlank { "Rooting your headset" }
+            heroBody = info.detail.ifBlank { "Keep the headset awake and let the run finish." }
+            heroTint = pal.gold
+            heroIcon = Ic.SHIELD
+            heroHard = false
+        }
+        rooted || info.st == RootTool.St.SUCCESS -> {
+            heroLabel = "ROOTED"
+            heroTitle = if (tempOn) "Root is on until restart" else "This headset is rooted"
+            heroBody = when {
+                tempOn -> "Everything is ready. Live attach, inject, game hiding and update blocking all work now."
+                temp.st == TempRoot.St.STARTING -> "Starting app root so Goldeneyes can use this root."
+                else -> "Your headset is rooted, but Goldeneyes does not have app root yet. Turn it on so live attach and root tools work."
+            }
+            heroTint = pal.good
+            heroIcon = Ic.SHIELD
+            heroHard = false
+        }
+        !link.connected -> {
+            heroLabel = "STEP 1 OF 3"
+            heroTitle = "Connect your headset"
+            heroBody = "Goldeneyes uses wireless debugging to check and root the headset. Turn it on in Settings and pair it once. The app remembers it."
+            heroTint = pal.gold
+            heroIcon = Ic.LINK
+            heroHard = false
+        }
+        busy || c == null || !checkLinked -> {
+            heroLabel = "CHECKING"
+            heroTitle = "Checking your headset"
+            heroBody = "Reading the model, software, battery and heat. This takes a few seconds."
+            heroTint = pal.gold
+            heroIcon = Ic.TARGET
+            heroHard = false
+        }
+        usedTry -> {
+            heroLabel = "RESTART NEEDED"
+            heroTitle = "Restart the headset to try again"
+            heroBody = "This restart has already used its one root try. Restart the headset to get one new try."
+            heroTint = pal.gold
+            heroIcon = Ic.INFO
+            heroHard = false
+        }
+        ready -> {
+            heroLabel = "READY"
+            heroTitle = "Ready for temporary root"
+            heroBody = "Your headset passed every check. Temporary root lasts until the next restart. Nothing is flashed, and nothing stays after a restart."
+            heroTint = pal.good
+            heroIcon = Ic.SHIELD
+            heroHard = false
+        }
+        else -> {
+            val cc = c
+            val hard = !cc.vendorOk || !cc.supported || !cc.buildOk || !cc.kernelOk
+            heroHard = hard
+            heroTint = if (hard) pal.bad else pal.gold
+            heroIcon = Ic.INFO
+            heroLabel = if (hard) "NOT SUPPORTED" else "NOT READY YET"
+            heroTitle = when {
+                !cc.vendorOk || !cc.supported -> "This headset is not supported"
+                !cc.buildOk -> "This software build is not supported"
+                !cc.kernelOk -> "This software does not match"
+                !cc.bootDone -> "Still starting up"
+                !cc.bootId.matches(Regex("[0-9A-Za-z-]{8,64}")) -> "Restart the headset"
+                cc.batteryLevel < 0 || cc.batteryTempC < 0.0 -> "Could not read battery and heat"
+                !cc.batteryOk -> "Charge the headset first"
+                !cc.thermalOk -> "Let the headset cool first"
+                cc.why.contains("restarted during") -> "Cooling down after a restart"
+                else -> "Not ready yet"
+            }
+            heroBody = cc.why + if (hard) " Nothing was changed." else ""
+        }
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        // header
         Row(verticalAlignment = Alignment.CenterVertically) {
             Pill("‹ back", false, onClick = onBack)
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text("root headset", color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                Text("root headset", color = pal.ink, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "temporary root for this boot on Quest 2, Quest 3 and Quest 3S. Quest 3 and 3S use the ReLapse one.sh script; Quest 2 uses the Kugel root exploit. " +
-                        "the app runs them through this app's wireless debugging shell. nothing is flashed. Quest OS auto update off and on is on this page.",
+                    "Temporary root until you restart the headset. Guided step by step. Nothing is flashed.",
                     color = pal.muted,
-                    fontSize = 11.sp
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp
                 )
             }
         }
         Spacer(Modifier.height(12.dp))
 
-        // status
+        // hero: status and next action
         RCard {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("wireless debugging", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    Text(
-                        if (link.connected) "linked" else "not linked",
-                        color = if (link.connected) pal.good else pal.bad,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    if (link.connected) "the root run uses this link. keep it on." else "root needs wireless debugging: turn it on, pair with code, then connect.",
-                    color = pal.muted,
-                    fontSize = 10.sp
-                )
-                if (!link.connected) {
-                    Spacer(Modifier.height(6.dp))
-                    Pill("open settings to pair wireless debugging", false, onClick = onOpenSettings)
+                    val tint by animateColorAsState(heroTint, tween(220), label = "herotint")
+                    Box(
+                        Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(tint.copy(alpha = 0.14f))
+                            .border(1.dp, tint.copy(alpha = 0.45f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) { Ic(heroIcon, tint, 23.dp) }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(heroLabel, color = heroTint, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                        Spacer(Modifier.height(2.dp))
+                        Text(heroTitle, color = pal.ink, fontSize = 19.sp, fontWeight = FontWeight.Bold, lineHeight = 23.sp)
+                    }
                 }
                 Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("app root", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    Text(
-                        when {
-                            temp.st == TempRoot.St.ACTIVE -> "ready until restart"
-                            rooted -> "ready"
-                            else -> Root.label()
-                        },
-                        color = if (rooted) pal.good else pal.muted,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                Text(heroBody, color = pal.muted, fontSize = 12.sp, lineHeight = 17.sp)
+                if (heroHard && c?.linked == true) {
+                    Spacer(Modifier.height(4.dp))
+                    Text("Open Details at the bottom for your build and kernel numbers.", color = pal.muted, fontSize = 11.sp)
                 }
-                Spacer(Modifier.height(2.dp))
-                Text(
+
+                FlowRow(
+                    Modifier.padding(top = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Tag(if (link.connected) "Headset connected" else "Headset not connected", if (link.connected) pal.good else pal.muted, link.connected)
                     when {
-                        temp.st == TempRoot.St.ACTIVE ->
-                            "temp root is on" + (if (temp.source.isNotBlank()) " via ${temp.source}" else "") + ". live attach works now."
-                        root == Root.St.READY -> "root is ready"
-                        check?.rooted == true -> "this boot is rooted. tap start temp root to let the app use it."
-                        else -> "no root yet. temp root lasts only until a headset restart. after the root run, temp root starts by itself."
-                    },
-                    color = pal.muted,
-                    fontSize = 10.sp
-                )
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-
-        // check
-        RCard {
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("check my headset", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            "reads the model, build, kernel, battery and heat over wireless debugging. this decides if the exploit will run.",
-                            color = pal.muted,
-                            fontSize = 10.sp
-                        )
+                        tempOn -> Tag("App root on until restart", pal.good, true)
+                        rooted -> Tag("Headset rooted", pal.good, true)
+                        else -> Tag("Root off", pal.muted, false)
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Pill(if (busy) "checking..." else "check now", false) {
-                        if (!busy && !working) {
-                            busy = true
-                            scope.launch {
-                                try {
-                                    runCatching { Root.check(ctx) }
-                                    check = RootTool.inspect(ctx)
-                                    if (check?.linked != true) sayRoot(check?.why ?: "not linked", true)
-                                } finally {
-                                    busy = false
-                                }
-                            }
-                        }
+                    if (working) {
+                        val secs = info.elapsed
+                        Tag("Working ${secs / 60}m ${secs % 60}s", pal.gold, true)
                     }
                 }
-                check?.let { c ->
-                    Spacer(Modifier.height(8.dp))
-                    if (!c.linked) {
-                        Note(c.why.ifBlank { "wireless debugging is not linked." }, bad = true)
-                    } else {
-                        val bothPower = c.batteryLevel >= 0 && c.batteryTempC >= 0.0
-                        val powerParts = ArrayList<String>()
-                        if (c.batteryLevel >= 0) powerParts += "${c.batteryLevel}%"
-                        if (c.batteryTempC >= 0.0) powerParts += String.format(Locale.US, "%.1f°C", c.batteryTempC)
-                        val powerText = when {
-                            !bothPower -> (if (powerParts.isEmpty()) "battery and heat" else powerParts.joinToString("  ·  ") + "  ·  part unknown") +
-                                "  ·  could not be read, refused"
-                            !c.batteryOk && !c.thermalOk -> powerParts.joinToString("  ·  ") + "  ·  charge to ${RootTool.MIN_BATTERY}% and cool below ${RootTool.MAX_TEMP_C}°C"
-                            !c.batteryOk -> powerParts.joinToString("  ·  ") + "  ·  charge to at least ${RootTool.MIN_BATTERY}%"
-                            !c.thermalOk -> powerParts.joinToString("  ·  ") + "  ·  let it cool below ${RootTool.MAX_TEMP_C}°C"
-                            else -> powerParts.joinToString("  ·  ") + "  ·  ok"
-                        }
-                        CheckLine("device", c.deviceLabel + (if (c.model.isNotBlank()) "  ·  " + c.model else ""), (c.supported && c.vendorOk) || c.rooted)
-                        CheckLine("build", c.build.ifBlank { "unknown" } + (if (c.wanted.isNotBlank() && !c.buildOk && !c.rooted) "  need " + c.wanted else ""), c.buildOk || c.rooted)
-                        CheckLine("kernel", c.kernel.ifBlank { "unknown" } + when {
-                            c.rooted || c.kernelOk -> if (c.kernelKnown) "  ·  known kernel" else ""
-                            else -> "  ·  need " + c.kernelNeed.ifBlank { "a supported kernel" }
-                        }, c.kernelOk || c.rooted)
-                        CheckLine("android", "boot " + (if (c.bootDone) "finished" else "still going") + (if (c.android.isNotBlank()) "  ·  " + c.android else ""), c.bootDone || c.rooted)
-                        CheckLine("power", powerText, bothPower && c.batteryOk && c.thermalOk)
-                        CheckLine("this boot", if (c.bootUsed && !c.rooted) "attempt already used  ·  restart the headset" else if (c.rooted) "already rooted" else "attempt free", !c.bootUsed || c.rooted)
-                        Spacer(Modifier.height(6.dp))
-                        Note(c.why.ifBlank { if (c.ok) "ready" else "not ready" }, bad = !c.ok)
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
 
-        // action / progress
-        RCard {
-            Column {
                 if (working) {
-                    val secs = info.elapsed
-                    Text(info.phase.ifBlank { "working" }, color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        "${secs / 60}m ${secs % 60}s  ·  " + info.detail,
-                        color = pal.muted,
-                        fontSize = 10.sp
+                    Spacer(Modifier.height(12.dp))
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+                        color = pal.gold,
+                        trackColor = pal.gold.copy(alpha = 0.15f)
                     )
                     if (info.battery >= 0 || info.tempC >= 0.0) {
-                        Spacer(Modifier.height(3.dp))
+                        Spacer(Modifier.height(8.dp))
                         val live = ArrayList<String>()
-                        if (info.battery >= 0) live += "${info.battery}%"
-                        if (info.tempC >= 0.0) live += String.format(Locale.US, "%.1f°C", info.tempC)
-                        Text(
-                            "power at start  ·  " + live.joinToString("  ·  "),
-                            color = pal.muted,
-                            fontSize = 10.sp
-                        )
+                        if (info.battery >= 0) live += "Battery ${info.battery}%"
+                        if (info.tempC >= 0.0) live += String.format(Locale.US, "Heat %.1f°C", info.tempC)
+                        Text("At start: " + live.joinToString("  ·  "), color = pal.muted, fontSize = 11.sp)
                     }
                     if (info.tail.isNotEmpty()) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(info.tail.joinToString("\n"), color = pal.ink, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                        Spacer(Modifier.height(8.dp))
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(pal.bg)
+                                .border(1.dp, pal.line, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                info.tail.takeLast(3).joinToString("\n"),
+                                color = pal.muted,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(8.dp))
                     Text(
-                        "keep the headset awake and let it finish. a notification keeps the run alive while you use other pages. " +
-                            "do not swipe Goldeneyes away and do not start it again until the headset restarts.",
+                        "Keep the headset awake. Do not close Goldeneyes or start again until it finishes. " +
+                            "A notification keeps the run alive if you change pages.",
                         color = pal.muted,
-                        fontSize = 10.sp
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp
                     )
                     val canStop = !info.phase.startsWith("root is live") && !info.phase.startsWith("root is already live")
                     if (canStop) {
+                        Spacer(Modifier.height(10.dp))
+                        BigAction(
+                            if (stopArmed) "Tap again to stop" else "Stop run",
+                            BigKind.DANGER,
+                            Modifier.fillMaxWidth()
+                        ) {
+                            if (!stopArmed) {
+                                stopArmed = true
+                            } else {
+                                stopArmed = false
+                                if (RootTool.stop()) sayRoot("Stopping the root run and cleaning up.", false)
+                                else sayRoot("The root run already finished.", true)
+                            }
+                        }
+                        if (stopArmed) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "Stop uses up this restart's one try. Quest 2 leaves the Kugel process running so a live root is never hurt. Restart the headset before you try again.",
+                                color = pal.muted,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp
+                            )
+                        }
+                    }
+                } else {
+                    if (ready && updatesWarn) {
+                        Spacer(Modifier.height(10.dp))
+                        Note("Updates are on. Turn them off below first, or an update can remove support for this root.", bad = true)
+                    }
+                    if (temp.st == TempRoot.St.FAILED && temp.detail.isNotBlank() && !rooted) {
                         Spacer(Modifier.height(8.dp))
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                            Pill(
-                                if (stopArmed) "tap again to stop" else "stop run",
-                                stopArmed,
-                                sound = SoundKind.BAD,
-                                danger = true
-                            ) {
-                                if (!stopArmed) {
-                                    stopArmed = true
-                                } else {
-                                    stopArmed = false
-                                    if (RootTool.stop()) sayRoot("stopping the root run and cleaning up", false)
-                                    else sayRoot("the root run already finished", true)
+                        Note(temp.detail, bad = true)
+                    }
+                    if (info.st == RootTool.St.FAILED && info.detail.isNotBlank() && info.detail != heroBody) {
+                        Spacer(Modifier.height(8.dp))
+                        Note(info.detail, bad = true)
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    when {
+                        rooted -> {
+                            if (tempOn) {
+                                BigAction("Done", BigKind.PRIMARY, Modifier.fillMaxWidth()) { onBack() }
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    "Root and app root stay on until the headset restarts. Restart the headset to turn root off, " +
+                                        "then run root again next boot. You can turn app root off in Settings while root is live.",
+                                    color = pal.muted,
+                                    fontSize = 11.sp,
+                                    lineHeight = 16.sp
+                                )
+                            } else {
+                                val stopping = temp.st == TempRoot.St.STOPPING
+                                val starting = tempBusy || temp.st == TempRoot.St.STARTING || stopping
+                                BigAction(
+                                    if (stopping) "Turning off app root..." else if (starting) "Turning on app root..." else "Turn on app root",
+                                    BigKind.PRIMARY,
+                                    Modifier.fillMaxWidth(),
+                                    enabled = !starting
+                                ) { setTemp(true) }
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    "App root lets live attach, inject, game hiding and update blocking work without another prompt. It stays on until restart.",
+                                    color = pal.muted,
+                                    fontSize = 11.sp,
+                                    lineHeight = 16.sp
+                                )
+                                if (TempRoot.hasSession() && !starting) {
+                                    Spacer(Modifier.height(8.dp))
+                                    Pill("turn off app root", false) { setTemp(false) }
                                 }
                             }
                         }
-                        Spacer(Modifier.height(5.dp))
-                        Text(
-                            "stop uses up this boot's one try. on Quest 3 and 3S it kills the payload and cleans up; on Quest 2 it removes helper files and leaves the Kugel process alone so it is never killed while root may be live. restart the headset before you try root again.",
-                            color = pal.muted,
-                            fontSize = 10.sp
-                        )
-                    }
-                } else {
-                    when (info.st) {
-                        RootTool.St.SUCCESS -> {
-                            Note(info.detail, bad = false)
-                            Spacer(Modifier.height(8.dp))
+                        !link.connected -> {
+                            BigAction("Open connection settings", BigKind.PRIMARY, Modifier.fillMaxWidth()) { onOpenSettings() }
                         }
-                        RootTool.St.FAILED, RootTool.St.UNSUPPORTED, RootTool.St.WAIT -> {
-                            Note(info.detail.ifBlank { info.phase }, bad = info.st == RootTool.St.FAILED || info.st == RootTool.St.WAIT)
-                            if (info.tail.isNotEmpty()) {
-                                Spacer(Modifier.height(4.dp))
-                                Text(info.tail.joinToString("\n"), color = pal.muted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                            }
-                            Spacer(Modifier.height(8.dp))
+                        busy || c == null || !checkLinked -> {
+                            BigAction("Checking...", BigKind.PRIMARY, Modifier.fillMaxWidth(), enabled = false) {}
                         }
-                        else -> {}
-                    }
-                    if (note.isNotBlank()) {
-                        Text(note, color = if (noteBad) pal.bad else pal.gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(6.dp))
-                    }
-                    if (!rooted && (upd.st == QuestUpdate.St.ON || upd.st == QuestUpdate.St.PARTIAL)) {
-                        Note("auto update is on. turn it off in the Quest OS auto update card below before you root, so the build cannot change under you.", bad = true)
-                        Spacer(Modifier.height(6.dp))
-                    }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (!rooted) {
-                            val used = check?.linked == true && check?.bootUsed == true
-                            Pill(
-                                when {
-                                    used -> "restart the headset to try again"
-                                    armed -> "tap again to confirm and start"
-                                    else -> "root this boot"
-                                },
-                                armed,
-                                onClick = {
-                                    if (working || rooted) return@Pill
-                                    if (used) {
-                                        sayRoot("this boot already used its one exploit try. restart the headset, then try again.", true)
-                                        return@Pill
-                                    }
-                                    if (!link.connected) {
-                                        sayRoot("pair wireless debugging first, then come back", true)
-                                        return@Pill
-                                    }
-                                    if (!armed) {
-                                        armed = true
-                                        sayRoot("this spends the one exploit try for this boot. nothing is flashed. tap again to start.", false)
-                                        if (check?.ok != true) {
-                                            scope.launch { check = RootTool.inspect(ctx) }
-                                        }
-                                        return@Pill
-                                    }
+                        ready -> {
+                            if (armed) {
+                                BigAction("Tap again to start root", BigKind.PRIMARY, Modifier.fillMaxWidth()) {
                                     armed = false
                                     note = ""
                                     if (check?.linked == false) {
                                         sayRoot("wireless debugging is not linked", true)
-                                        return@Pill
-                                    }
-                                    if (Build.VERSION.SDK_INT >= 33) {
-                                        runCatching { notifPerm.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
-                                    }
-                                    RootTool.start(ctx)
-                                }
-                            )
-                        }
-                        if (rooted || TempRoot.hasSession()) {
-                            if (TempRoot.hasSession()) {
-                                Pill("stop temp root", false) {
-                                    scope.launch {
-                                        val msg = runCatching { TempRoot.stop(ctx) }.getOrElse { it.message ?: "temp root did not stop" }
-                                        sayRoot(msg, TempRoot.active())
+                                    } else {
+                                        if (Build.VERSION.SDK_INT >= 33) {
+                                            runCatching { notifPerm.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
+                                        }
+                                        RootTool.start(ctx)
                                     }
                                 }
-                            } else if (rooted) {
-                                Pill("start temp root", false) {
-                                    scope.launch {
-                                        val msg = runCatching { TempRoot.start(ctx) }.getOrElse { it.message ?: "temp root did not start" }
-                                        if (!TempRoot.active()) runCatching { Root.check(ctx) }
-                                        sayRoot(msg, !TempRoot.active())
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    "This uses this restart's only try. Keep the headset awake while it runs.",
+                                    color = pal.gold,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            } else {
+                                BigAction("Start temporary root", BigKind.PRIMARY, Modifier.fillMaxWidth()) {
+                                    armed = true
+                                    sayRoot("This uses this restart's only try. Tap again to start.", false)
+                                    if (check?.ok != true) {
+                                        scope.launch { check = RootTool.inspect(ctx) }
                                     }
                                 }
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    "You tap twice so root never starts by accident. Nothing is flashed, and nothing stays after a restart.",
+                                    color = pal.muted,
+                                    fontSize = 11.sp,
+                                    lineHeight = 16.sp
+                                )
                             }
                         }
-                        if (info.st != RootTool.St.IDLE && info.detail.isNotBlank()) {
-                            Pill("copy status", false) { copyStatus() }
+                        else -> {
+                            BigAction(
+                                if (busy) "Checking..." else "Check again",
+                                BigKind.PRIMARY,
+                                Modifier.fillMaxWidth(),
+                                enabled = !busy
+                            ) { runCheck() }
                         }
                     }
+                }
+
+                if (note.isNotBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        note,
+                        color = if (noteBad) pal.bad else pal.gold,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = 16.sp
+                    )
                 }
             }
         }
-        // Stock game guard: no patch, guard-only payload, no mod script injected.
-        Spacer(Modifier.height(8.dp))
-        RCard {
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("stock game guard", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            "guards stock games on any engine without a patched copy. a game launched from the headset is detected, restarted under Frida spawn, and the guarded copy loads before its first root check. if root comes up while a game is running, it attaches only the guard to that game and loads no mod script. use the button below for a start with no unguarded first launch.",
-                            color = pal.muted,
-                            fontSize = 10.sp
-                        )
+        Spacer(Modifier.height(10.dp))
+
+        // setup steps (until rooted)
+        if (!rooted && !working) {
+            val done1 = link.connected
+            val done2 = done1 && !busy && checkLinked && c != null && (c.ok || c.rooted)
+            RCard {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Setup", color = pal.ink, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Text("${(if (done1) 1 else 0) + (if (done2) 1 else 0)} of 3", color = pal.muted, fontSize = 11.sp)
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Pill("stock guard: " + (if (stockGuardOn) "on" else "off"), stockGuardOn) {
-                        StockGuard.setEnabled(ctx, !stockGuardOn)
-                        if (!stockGuardOn) sayRoot("stock game guard is on", false)
+                    Spacer(Modifier.height(6.dp))
+                    StepRow(
+                        1, "Connect headset",
+                        if (done1) "Wireless debugging is connected." else "Pair wireless debugging once in Settings.",
+                        when { done1 -> 2; else -> 1 }
+                    ) {
+                        if (!done1) {
+                            Spacer(Modifier.height(6.dp))
+                            Pill("open settings", false) { onOpenSettings() }
+                        }
+                    }
+                    StepRow(
+                        2, "Check headset",
+                        when {
+                            !done1 -> "Waits for step 1."
+                            busy || c == null || !checkLinked -> "Reading your headset..."
+                            c.rooted -> "This headset is already rooted."
+                            c.ok -> "Everything passed."
+                            else -> "Needs attention — see the message above."
+                        },
+                        when { done2 -> 2; done1 -> 1; else -> 0 }
+                    ) {
+                        if (done1) {
+                            Spacer(Modifier.height(6.dp))
+                            if (busy) Tag("checking...", pal.gold, true)
+                            else Pill("check again", false) { runCheck() }
+                        }
+                    }
+                    StepRow(
+                        3, "Start temporary root",
+                        when {
+                            rooted -> "Done."
+                            ready -> "Ready. Use the start button above."
+                            usedTry -> "Restart the headset for a new try."
+                            !done1 -> "Waits for step 1."
+                            !done2 -> "Waits for the check."
+                            else -> "Fix the check result above first."
+                        },
+                        when { rooted -> 2; ready -> 1; else -> 0 }
+                    ) {}
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+
+        // headset check results in plain words
+        if (!working && c?.linked == true) {
+            val supportedOk = c.rooted || (c.supported && c.vendorOk)
+            val buildOk = c.rooted || c.buildOk
+            val kernelOk = c.rooted || c.kernelOk
+            val bootOk = c.rooted || c.bootDone
+            val powerOk = c.batteryLevel >= 0 && c.batteryTempC >= 0.0 && c.batteryOk && c.thermalOk
+            RCard {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Headset check", color = pal.ink, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        if (busy) Tag("checking...", pal.gold, true)
+                        else Pill("check again", false) { runCheck() }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    StatusRow(
+                        "Headset",
+                        if (supportedOk) "Supported" else "Not supported",
+                        supportedOk,
+                        listOf(c.deviceLabel, c.model).filter { it.isNotBlank() }.joinToString("  ·  ")
+                    )
+                    StatusRow(
+                        "Software",
+                        if (buildOk) "Supported build" else "Not a supported build",
+                        buildOk,
+                        c.build
+                    )
+                    StatusRow(
+                        "Kernel",
+                        if (kernelOk) "Supported kernel" else "Does not match this build",
+                        kernelOk,
+                        if (c.kernelOk || c.rooted) c.kernel else "Needs ${c.kernelNeed.ifBlank { "a supported kernel" }}"
+                    )
+                    val batteryText = when {
+                        c.batteryLevel < 0 -> "Could not read"
+                        c.batteryOk -> "${c.batteryLevel}% — good"
+                        else -> "${c.batteryLevel}% — charge to ${RootTool.MIN_BATTERY}%"
+                    }
+                    val heatText = if (c.batteryTempC < 0.0) "Could not read" else {
+                        val t = String.format(Locale.US, "%.1f°C", c.batteryTempC)
+                        if (c.thermalOk) "$t — good" else "$t — cool below ${RootTool.MAX_TEMP_C}°C"
+                    }
+                    StatusRow("Battery", batteryText, c.batteryLevel >= 0 && c.batteryOk)
+                    StatusRow("Heat", heatText, c.batteryTempC >= 0.0 && c.thermalOk)
+                    if (!powerOk && c.batteryLevel >= 0 && c.batteryTempC >= 0.0) {
+                        Text("Keep the headset awake, then check again.", color = pal.muted, fontSize = 10.sp, modifier = Modifier.padding(start = 88.dp))
+                    }
+                    StatusRow(
+                        "Startup",
+                        if (bootOk) "Ready" else "Still starting",
+                        bootOk,
+                        if (c.android.isNotBlank()) "Android ${c.android}" else ""
+                    )
+                    StatusRow(
+                        "This restart",
+                        when {
+                            c.rooted || rooted -> "Already rooted"
+                            c.bootUsed -> "Try already used"
+                            else -> "One try available"
+                        },
+                        !c.bootUsed || c.rooted || rooted,
+                        if (c.bootUsed && !c.rooted && !rooted) "Restart the headset for a new try" else ""
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+
+        // keep updates off
+        if (!working) {
+            val updSt = upd.st
+            val updColor = when (updSt) {
+                QuestUpdate.St.OFF -> pal.good
+                QuestUpdate.St.PARTIAL -> pal.gold
+                QuestUpdate.St.NO_ACCESS -> pal.bad
+                else -> pal.muted
+            }
+            val updTitle = when (updSt) {
+                QuestUpdate.St.OFF -> "Updates are off"
+                QuestUpdate.St.ON -> "Updates are on"
+                QuestUpdate.St.PARTIAL -> "Updates are partly off"
+                QuestUpdate.St.NO_ACCESS -> "Update state is locked"
+                else -> "Update state unknown"
+            }
+            val updBody = when (updSt) {
+                QuestUpdate.St.OFF -> "Quest OS updates are off. Your headset stays on this supported build."
+                QuestUpdate.St.ON -> "Turn updates off before rooting so an update cannot remove support."
+                QuestUpdate.St.PARTIAL -> "The setting is off but the update service is still on. Turn updates off again to finish."
+                QuestUpdate.St.NO_ACCESS -> "Connect your headset in Settings first, or turn on app root, then refresh."
+                else -> "Tap refresh to read the update state."
+            }
+            RCard {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(updColor.copy(alpha = 0.13f))
+                                .border(1.dp, updColor.copy(alpha = 0.4f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) { Ic(Ic.SHIELD, updColor, 17.dp) }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Keep updates off", color = pal.ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Text(updTitle, color = updColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Pill(if (updBusy) "working..." else "refresh", false) { refreshUpdates() }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(updBody, color = pal.muted, fontSize = 11.sp, lineHeight = 16.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Uses app root or the wireless connection. You can turn updates back on at any time.",
+                        color = pal.muted,
+                        fontSize = 10.sp
+                    )
+                    if (updSt == QuestUpdate.St.ON || updSt == QuestUpdate.St.PARTIAL) {
+                        Spacer(Modifier.height(8.dp))
+                        BigAction(
+                            when {
+                                updBusy -> "Working..."
+                                updArmed -> "Tap again to turn off"
+                                else -> "Turn off auto update"
+                            },
+                            BigKind.GOLD,
+                            Modifier.fillMaxWidth(),
+                            enabled = !updBusy
+                        ) {
+                            if (!updArmed) {
+                                updArmed = true
+                            } else {
+                                setUpdates(false)
+                            }
+                        }
+                    } else if (updSt == QuestUpdate.St.OFF) {
+                        Spacer(Modifier.height(8.dp))
+                        Pill(if (updBusy) "working..." else "allow updates", false) { setUpdates(true) }
                     }
                 }
-                Spacer(Modifier.height(6.dp))
-                val guardedName = stockGuard.label.ifBlank { stockGuard.pkg }.ifBlank { "game" }
-                val sgText = when {
-                    !stockGuardOn -> "off. turn on to guard stock games as soon as root is ready."
-                    !rooted -> "on. it starts when root is ready."
-                    stockGuard.guarded -> "on. $guardedName is guarded" +
-                        (if (stockGuard.pid.isNotBlank()) " (pid ${stockGuard.pid})" else "") +
-                        (if (stockGuard.mode == "spawn") " under spawn, before its first check." else " while running. no mod script was injected.")
-                    else -> "on. " + stockGuard.note
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+
+        // stock game guard
+        if (!working) {
+            val guardedName = stockGuard.label.ifBlank { stockGuard.pkg }.ifBlank { "Game" }
+            val guardLine = when {
+                !stockGuardOn -> "Protection is off."
+                !rooted -> "Turns on by itself when root is ready."
+                stockGuard.guarded -> "$guardedName is protected" +
+                    if (stockGuard.mode == "spawn") " — hiding loaded before the game started."
+                    else " — hiding attached to the running game."
+                else -> when (stockGuard.note) {
+                    "", "watching for stock games" -> "Watching for a stock game to start."
+                    "waiting for root" -> "Waiting for root."
+                    "another injector is running; stock guard waits" -> "A script is running. Protection waits until it stops."
+                    else -> stockGuard.note
                 }
-                Text(sgText, color = if (stockGuard.guarded) pal.good else pal.muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                if (stockGuardOn && rooted) {
-                    Spacer(Modifier.height(8.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Pill(if (guardPick) "hide games" else "launch a game under the guard only", false) {
+            }
+            RCard {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background((if (stockGuardOn) pal.gold else pal.muted).copy(alpha = 0.13f))
+                                .border(1.dp, (if (stockGuardOn) pal.gold else pal.muted).copy(alpha = 0.4f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) { Ic(Ic.GHOST, if (stockGuardOn) pal.gold else pal.muted, 17.dp) }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Hide root from stock games", color = pal.ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                guardLine,
+                                color = if (stockGuard.guarded) pal.good else pal.muted,
+                                fontSize = 11.sp,
+                                fontWeight = if (stockGuard.guarded) FontWeight.Bold else FontWeight.Normal,
+                                lineHeight = 15.sp
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Pill(if (stockGuardOn) "on" else "off", stockGuardOn) {
+                            StockGuard.setEnabled(ctx, !stockGuardOn)
+                            sayRoot(if (!stockGuardOn) "Stock game protection is on." else "Stock game protection is off.", false)
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Protects stock games you did not patch. A stock game restarts with hiding loaded before it checks for root. " +
+                            "It loads hiding only, never mods.",
+                        color = pal.muted,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp
+                    )
+                    if (stockGuardOn && rooted) {
+                        Spacer(Modifier.height(8.dp))
+                        BigAction(
+                            if (guardPick) "Hide game list" else "Start a game protected",
+                            BigKind.GOLD,
+                            Modifier.fillMaxWidth()
+                        ) {
                             guardPick = !guardPick
                             if (guardPick) {
                                 guardApps = null
@@ -469,23 +859,31 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                                 }
                             }
                         }
-                    }
-                    if (guardPick) {
-                        Spacer(Modifier.height(6.dp))
-                        val list = guardApps
-                        when {
-                            list == null -> Text("scanning games...", color = pal.muted, fontSize = 10.sp)
-                            list.isEmpty() -> Text("no games found", color = pal.muted, fontSize = 10.sp)
-                            else -> FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                list.forEach { t ->
-                                    Pill(t.label, false) {
-                                        scope.launch {
-                                            val msg = runCatching { StockGuard.launchGuarded(ctx, t) }
-                                                .getOrElse { it.message ?: "launch failed" }
-                                            sayRoot(msg, msg.contains("starting under the guard only"))
+                        AnimatedVisibility(
+                            visible = guardPick,
+                            enter = fadeIn(tween(160)) + expandVertically(tween(200)),
+                            exit = fadeOut(tween(120)) + shrinkVertically(tween(160))
+                        ) {
+                            Column {
+                                Spacer(Modifier.height(8.dp))
+                                val list = guardApps
+                                when {
+                                    list == null -> Text("Looking for games...", color = pal.muted, fontSize = 11.sp)
+                                    list.isEmpty() -> Text("No games found on this headset.", color = pal.muted, fontSize = 11.sp)
+                                    else -> FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        list.forEach { t ->
+                                            Pill(t.label, false) {
+                                                scope.launch {
+                                                    val msg = runCatching { StockGuard.launchGuarded(ctx, t) }
+                                                        .getOrElse { it.message ?: "Could not start the game." }
+                                                    val ok = msg.contains("is starting under the guard only")
+                                                    if (ok) guardPick = false
+                                                    sayRoot(if (ok) "${t.label} is starting with root hidden." else msg, !ok)
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -494,169 +892,232 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                     }
                 }
             }
+            Spacer(Modifier.height(10.dp))
         }
-        Spacer(Modifier.height(8.dp))
+
+        // last root run
         val lastRoot = (rootLast ?: savedLast)?.takeIf {
             it.kind == "root" && (info.st == RootTool.St.IDLE || info.st == RootTool.St.READY ||
                 info.st == RootTool.St.WAIT || info.st == RootTool.St.UNSUPPORTED)
         }
         if (lastRoot != null) {
-            Spacer(Modifier.height(8.dp))
             RCard {
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(if (lastRoot.ok) pal.good else pal.bad))
-                        Spacer(Modifier.width(7.dp))
-                        Text("last root run", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(if (lastRoot.ok) pal.good else pal.bad))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Last root run", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                         Text(LastRun.ago(System.currentTimeMillis(), lastRoot.at), color = pal.muted, fontSize = 10.sp)
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        if (lastRoot.ok) "root came up" else lastRoot.title.ifBlank { "root did not come up" },
+                        if (lastRoot.ok) "Root came up" else lastRoot.title.ifBlank { "Root did not come up" },
                         color = if (lastRoot.ok) pal.good else pal.bad,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
                     if (lastRoot.msg.isNotBlank()) {
                         Spacer(Modifier.height(3.dp))
-                        Text(lastRoot.msg, color = pal.muted, fontSize = 10.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                        Text(lastRoot.msg, color = pal.muted, fontSize = 11.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
         }
 
-        // Quest OS auto update
+        // details for advanced users
         RCard {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Quest OS auto update", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            upd.text.ifBlank { "read the update state" },
-                            color = when (upd.st) {
-                                QuestUpdate.St.OFF -> pal.good
-                                QuestUpdate.St.PARTIAL -> pal.gold
-                                QuestUpdate.St.NO_ACCESS -> pal.bad
-                                else -> pal.muted
-                            },
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Text("Details for advanced users", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text("Build rules, raw values, safety notes and status copy.", color = pal.muted, fontSize = 10.sp)
                     }
                     Spacer(Modifier.width(8.dp))
-                    Pill(if (updBusy) "working..." else "refresh", false) {
-                        if (!updBusy) {
-                            updBusy = true
-                            scope.launch {
-                                try { runCatching { QuestUpdate.refresh() } } finally { updBusy = false }
-                            }
+                    Pill(if (showDetails) "hide" else "show", showDetails) { showDetails = !showDetails }
+                }
+                AnimatedVisibility(
+                    visible = showDetails,
+                    enter = fadeIn(tween(160)) + expandVertically(tween(200)),
+                    exit = fadeOut(tween(120)) + shrinkVertically(tween(160))
+                ) {
+                    Column {
+                        Spacer(Modifier.height(10.dp))
+                        Text("Build rules", color = pal.gold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            "Quest 3 (eureka) build 53145330037100520 and Quest 3S (panther) build 4183210024500610 run the ReLapse one.sh method " +
+                                "on one of the known 5.10.252 kernels. Quest 2 (hollywood) runs the Kugel method on the builds in its table, up to " +
+                                "${RootTool.Q2_MAX_BUILD}, each with its matching 4.19.325 kernel. The maker must be Meta. Any other device, build " +
+                                "or kernel is refused on purpose. Every run also needs battery at least ${RootTool.MIN_BATTERY}%, heat below " +
+                                "${RootTool.MAX_TEMP_C}°C, a finished boot, and an unused one-try marker for this restart. Turning updates off " +
+                                "helps only when the headset is already on a supported build.",
+                            color = pal.muted,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text("Your headset right now", color = pal.gold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(3.dp))
+                        val raw = if (c?.linked == true) {
+                            "device=${c.device}  model=${c.model}\n" +
+                                "build=${c.build}\n" +
+                                "kernel=${c.kernel}\n" +
+                                "android=${c.android}  boot=${c.bootId}\n" +
+                                "battery=${c.batteryLevel}%  heat=${String.format(Locale.US, "%.1f", c.batteryTempC)}°C\n" +
+                                "rooted=${c.rooted}  ok=${c.ok}  why=${c.why}\n" +
+                                "appRoot=${temp.st.name.lowercase()}" + (if (temp.source.isNotBlank()) " via ${temp.source}" else "") + "\n" +
+                                "updates=${upd.st.name.lowercase()}  (${upd.detail.ifBlank { upd.text }})"
+                        } else {
+                            "Not connected. appRoot=${temp.st.name.lowercase()}"
                         }
+                        Text(raw, color = pal.muted, fontSize = 10.sp, fontFamily = FontFamily.Monospace, lineHeight = 15.sp)
+                        if (info.tail.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text("Last run lines", color = pal.gold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(3.dp))
+                            Text(info.tail.joinToString("\n"), color = pal.muted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Pill("copy status", false) { copyStatus() }
+                        Spacer(Modifier.height(10.dp))
+                        Text("Safety", color = pal.gold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            "Temporary root lives in memory until the headset restarts. Nothing is flashed and no boot or system partition is written. " +
+                                "Each restart allows one root try; after a failure restart the headset before trying again. " +
+                                "Never press Install or Flash in a Magisk app and never add Magisk modules. " +
+                                "A kernel exploit can still crash the headset; a crash only needs a restart. " +
+                                "On Quest 3 and 3S one.sh checks its payload hash after unpacking. On Quest 2 the Kugel process stays in memory " +
+                                "until restart and is never killed.",
+                            color = pal.muted,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp
+                        )
                     }
                 }
-                if (upd.detail.isNotBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(upd.detail, color = pal.muted, fontSize = 10.sp)
-                }
-                Spacer(Modifier.height(8.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Pill(
-                        when {
-                            updBusy -> "working..."
-                            updArmed -> "tap again to turn off"
-                            else -> "turn off auto update"
-                        },
-                        upd.st == QuestUpdate.St.OFF || updArmed
-                    ) {
-                        if (!updBusy) {
-                            if (!updArmed) {
-                                updArmed = true
-                            } else {
-                                updArmed = false
-                                updBusy = true
-                                scope.launch {
-                                    try { runCatching { QuestUpdate.setEnabled(false) } } finally { updBusy = false }
-                                }
-                            }
-                        }
-                    }
-                    Pill(if (updBusy) "working..." else "turn on auto update", upd.st == QuestUpdate.St.ON) {
-                        if (!updBusy) {
-                            updArmed = false
-                            updBusy = true
-                            scope.launch {
-                                try { runCatching { QuestUpdate.setEnabled(true) } } finally { updBusy = false }
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    "turn off disables the Quest update service (com.oculus.updater) and sets the Android update setting off. " +
-                        "it uses root, temp root or linked wireless debugging. turn on puts the service back and clears the setting. " +
-                        "if the home menu has trouble after turning it off, tap turn on auto update, or from a PC run: " +
-                        "adb shell pm enable --user 0 com.oculus.updater",
-                    color = pal.muted,
-                    fontSize = 10.sp
-                )
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(26.dp))
+    }
+}
 
-        // how it works and limits
-        RCard {
-            Column {
-                Text("will it work on my headset", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    "Only these devices and builds are allowed:\n" +
-                        "• Quest 3 (eureka): build 53145330037100520 on one of the known 5.10.252 kernels\n" +
-                        "• Quest 3S (panther): build 4183210024500610 on one of the known 5.10.252 kernels: 5.10.252-g5f77d6a0d7d3, 5.10.252-g6deb404545b9, 5.10.252-g3da587732ff5\n" +
-                        "• Quest 2 (hollywood): a build in the Kugel table, up to ${RootTool.Q2_MAX_BUILD}, with its matching 4.19.325 kernel\n" +
-                        "• the maker must be Meta Quest\n" +
-                        "• the battery must be at least ${RootTool.MIN_BATTERY}%, and the headset below ${RootTool.MAX_TEMP_C}°C\n\n" +
-                        "Quest 3 and 3S use the ReLapse one.sh script. Quest 2 uses the Kugel root exploit. " +
-                        "Any other maker, build or kernel is refused on purpose, so a wrong kernel is never touched. " +
-                        "Turning off auto update helps only if the headset is already on a supported build. " +
-                        "If it is on a build that is not covered, this tool will not run on it.\n\n" +
-                        "Tap check my headset above to see your build. You can also check on a PC with: " +
-                        "adb shell getprop ro.build.version.incremental",
-                    color = pal.muted,
-                    fontSize = 10.sp
-                )
-            }
-        }
-        Spacer(Modifier.height(8.dp))
+// ------------------------------------------------------------------ root bits
 
-        RCard {
-            Column {
-                Text("steps and safety", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    "1. Keep auto update OFF (use the Quest OS auto update card above). Do not install Horizon OS updates: a newer build patches this exploit. " +
-                        "Do not update apps or accept system updates while you use this.\n" +
-                        "2. Charge the headset to at least ${RootTool.MIN_BATTERY}% and keep it below ${RootTool.MAX_TEMP_C}°C. Keep it awake on your head or on a flat surface near Wi-Fi.\n" +
-                        "3. Turn on developer mode and wireless debugging. In this app's settings, tap pair with code, " +
-                        "keep the headset pair dialog open, type the six digit code and pair port, then connect (type the debug port or leave it blank).\n" +
-                        "4. Come back here and tap check my headset. It must say ready to root this boot: the build, kernel, battery and heat must all pass.\n" +
-                        "5. Tap root this boot, then tap again to confirm. On Quest 3 and Quest 3S the app runs the ReLapse one.sh root script, the same method as the ReLapse app. On Quest 2 it runs the Kugel root exploit. " +
-                        "The kernel race on Quest 3 and 3S usually takes 1 to 3 minutes (worst case about 15 to 20). On Quest 2, Kugel can take a few seconds to a few minutes; the app waits up to 10 minutes. " +
-                        "The screen may freeze and adb may disconnect for a moment: wait. " +
-                        "Every check runs again right before launch. The app checks the runner hash before launch, and one.sh checks its payload hash after it unpacks it.\n" +
-                        "6. One try per boot, saved in two places. If it fails, the boot is spent: restart the headset, re-check, and try again.\n" +
-                        "7. When it says root ready, temp root starts by itself. Live attach and root features work until the headset restarts. " +
-                        "After a restart, run root this boot again.\n" +
-                        "8. Never press Install or Flash in any Magisk app and never add Magisk modules. " +
-                        "This tool does not flash anything and does not write boot or system partitions. " +
-                        "Root is temporary and lives only in memory until restart. No tool can promise zero risk: " +
-                        "a kernel race can still crash the headset, but a crash only needs a restart.",
-                    color = pal.muted,
-                    fontSize = 10.sp
-                )
-            }
+private enum class BigKind { PRIMARY, GOLD, SECONDARY, DANGER }
+
+@Composable
+private fun BigAction(
+    text: String,
+    kind: BigKind,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val pal = LocalPal.current
+    val bg = when {
+        !enabled -> pal.panel
+        kind == BigKind.PRIMARY -> pal.gold
+        kind == BigKind.GOLD -> pal.gold.copy(alpha = 0.10f)
+        kind == BigKind.DANGER -> pal.bad.copy(alpha = 0.10f)
+        else -> pal.panel
+    }
+    val edge = when {
+        !enabled -> pal.line
+        kind == BigKind.PRIMARY -> pal.gold
+        kind == BigKind.GOLD -> pal.gold.copy(alpha = 0.65f)
+        kind == BigKind.DANGER -> pal.bad
+        else -> pal.line
+    }
+    val ink = when {
+        !enabled -> pal.muted
+        kind == BigKind.PRIMARY -> Color(0xFF15120D)
+        kind == BigKind.GOLD -> pal.gold
+        kind == BigKind.DANGER -> pal.bad
+        else -> pal.ink
+    }
+    val sound = when {
+        !enabled -> SoundKind.CLICK
+        kind == BigKind.DANGER -> SoundKind.BAD
+        else -> SoundKind.OK
+    }
+    Box(
+        modifier
+            .height(46.dp)
+            .clip(RoundedCornerShape(13.dp))
+            .background(bg)
+            .border(1.dp, edge, RoundedCornerShape(13.dp))
+            .tap(sound) { if (enabled) onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text, color = ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun Tag(text: String, color: Color, active: Boolean) {
+    val pal = LocalPal.current
+    val edge by animateColorAsState(if (active) color.copy(alpha = 0.45f) else pal.line, tween(180), label = "tagedge")
+    val ink by animateColorAsState(if (active) color else pal.muted, tween(180), label = "tagink")
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (active) color.copy(alpha = 0.12f) else pal.panel)
+            .border(1.dp, edge, RoundedCornerShape(8.dp))
+            .padding(horizontal = 9.dp, vertical = 4.dp)
+    ) {
+        Text(text, color = ink, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun StepRow(
+    number: Int,
+    title: String,
+    detail: String,
+    state: Int,
+    action: @Composable () -> Unit
+) {
+    val pal = LocalPal.current
+    val done = state == 2
+    val now = state == 1
+    val tint = if (done) pal.good else if (now) pal.gold else pal.muted
+    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.Top) {
+        Box(
+            Modifier
+                .size(24.dp)
+                .clip(CircleShape)
+                .background(if (now || done) tint.copy(alpha = 0.15f) else pal.panel)
+                .border(1.dp, tint.copy(alpha = if (now || done) 0.6f else 0.35f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(if (done) "✓" else "$number", color = tint, fontSize = 11.sp, fontWeight = FontWeight.Bold)
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                color = if (state == 0) pal.muted else pal.ink,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(detail, color = pal.muted, fontSize = 11.sp, lineHeight = 15.sp)
+            action()
+        }
+    }
+}
+
+@Composable
+private fun StatusRow(label: String, value: String, ok: Boolean, sub: String = "") {
+    val pal = LocalPal.current
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.Top) {
+        Text(label, color = pal.muted, fontSize = 12.sp, modifier = Modifier.width(88.dp).padding(top = 1.dp))
+        Column(Modifier.weight(1f)) {
+            Text(value, color = if (ok) pal.good else pal.bad, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            if (sub.isNotBlank()) Text(sub, color = pal.muted, fontSize = 10.sp, lineHeight = 14.sp)
+        }
+        Spacer(Modifier.width(6.dp))
+        Box(Modifier.padding(top = 4.dp).size(7.dp).clip(CircleShape).background(if (ok) pal.good else pal.bad))
     }
 }
 
@@ -666,27 +1127,11 @@ private fun RCard(content: @Composable () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(pal.panel)
-            .border(1.dp, pal.line, RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .border(1.dp, pal.line, RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp)
     ) { content() }
-}
-
-@Composable
-private fun CheckLine(key: String, value: String, ok: Boolean) {
-    val pal = LocalPal.current
-    Row(Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
-        Text(key, color = pal.muted, fontSize = 10.sp, modifier = Modifier.width(70.dp))
-        Text(
-            value,
-            color = if (ok) pal.good else pal.bad,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.Monospace,
-            modifier = Modifier.weight(1f)
-        )
-    }
 }
 
 /**
@@ -740,7 +1185,7 @@ object QuestUpdate {
     private fun noAccess() = Info(
         St.NO_ACCESS,
         "needs root or wireless debugging",
-        "root is not ready and wireless debugging is not linked. link wireless debugging in settings first."
+        "Connect the headset in settings first, or turn on app root."
     )
 
     private fun errorLines(out: String): String = out.lines().map { it.trim() }.filter {

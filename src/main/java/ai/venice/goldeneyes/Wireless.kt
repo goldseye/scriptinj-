@@ -375,6 +375,10 @@ object Wireless {
     }
 
     suspend fun pair(ctx: Context, code: String, manualPort: Int = 0, connectPort: Int = 0) {
+        gate.withLock { pairLocked(ctx, code, manualPort, connectPort) }
+    }
+
+    private suspend fun pairLocked(ctx: Context, code: String, manualPort: Int, connectPort: Int) {
         val mine = gen
         withContext(Dispatchers.IO) {
             if (mine != gen) return@withContext
@@ -434,7 +438,7 @@ object Wireless {
             if (mine != gen) return@withContext
             delay(600)
             if (mine != gen) return@withContext
-            connect(ctx, next ?: 0)
+            connectLocked(ctx, next ?: 0)
             // The headset saves the new key just after the pairing dialog ends.
             // If the first connect fails, retry only the known debug port(s)
             // for a few seconds instead of a full scan every time. A wrong
@@ -477,12 +481,15 @@ object Wireless {
     }
 
     suspend fun connect(ctx: Context, manualPort: Int = 0) {
+        gate.withLock { connectLocked(ctx, manualPort) }
+    }
+
+    private suspend fun connectLocked(ctx: Context, manualPort: Int) {
         if (manualPort !in 0..65535) {
             state.value = St("idle", "invalid debug port")
             return
         }
-        gate.withLock {
-            withContext(Dispatchers.IO) {
+        withContext(Dispatchers.IO) {
                 val mine = gen
                 val keyErr = ensureKeys(ctx)
                 if (keyErr != null) {
@@ -564,7 +571,6 @@ object Wireless {
                 } else {
                     state.value = St("idle", "no debug port answered, is wireless debugging on?")
                 }
-            }
         }
     }
 

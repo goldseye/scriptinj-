@@ -463,7 +463,7 @@ fun App(ctx: Context) {
                         root = root,
                         note = link.note,
                         linkArmed = linkArmed,
-                        onRoot = { scr = Pg.ROOT },
+                        onRoot = { if (scr == Pg.LIVE) leaveLive(); scr = Pg.ROOT },
                         onHelp = { help = true },
                         onSettings = {
                             armNote = ""
@@ -766,12 +766,12 @@ fun App(ctx: Context) {
                                         onCopy = { copy(logs.joinToString("\n")) }
                                     )
 
-                                    Pg.LIVE -> Stock(ctx, apps, scanError, hideRoot = hideRoot) {
+                                    Pg.LIVE -> Stock(ctx, apps, scanError, hideRoot = hideRoot, onOpenRoot = { leaveLive(); scr = Pg.ROOT }) {
                                         leaveLive()
                                         scr = Pg.HOME
                                     }
 
-                                    Pg.INJECT -> QuickInject(ctx, apps, initialScript = injectSeed, hideRoot = hideRoot, onBack = {
+                                    Pg.INJECT -> QuickInject(ctx, apps, initialScript = injectSeed, hideRoot = hideRoot, onOpenRoot = { scr = Pg.ROOT }, onBack = {
                                         injectSeed = null
                                         scr = Pg.HOME
                                     })
@@ -920,9 +920,15 @@ fun App(ctx: Context) {
                                     armNote = "asking the root manager"
                                     armBad = false
                                     val ok = runCatching { Root.check(ctx) }.getOrDefault(false)
-                                    armNote = if (ok) "root ready, live attach works without wireless" else Root.label()
+                                    val msg = if (ok) "Root ready. Live attach works without wireless."
+                                    else when (Root.status.value) {
+                                        Root.St.READY -> "App root is off. Open root headset and tap Turn on app root."
+                                        Root.St.DENIED -> "Root was denied. Allow Goldeneyes in your root manager, then check again."
+                                        else -> "No root yet. Open root headset for guided steps."
+                                    }
+                                    armNote = msg
                                     armBad = !ok
-                                    say(if (ok) "root ready" else Root.label(), ok)
+                                    say(msg, ok)
                                 }
                             },
                             onTempStart = {
@@ -931,8 +937,8 @@ fun App(ctx: Context) {
                                     work.launch {
                                         try {
                                             val msg = runCatching { TempRoot.start(ctx) }
-                                                .getOrElse { it.message ?: "temp root did not start" }
-                                            say(msg, TempRoot.active())
+                                                .getOrElse { it.message ?: "app root did not turn on" }
+                                            say(if (TempRoot.active()) "App root is on until the headset restarts." else msg, TempRoot.active())
                                         } finally {
                                             tempBusy = false
                                         }
@@ -945,13 +951,20 @@ fun App(ctx: Context) {
                                     work.launch {
                                         try {
                                             val msg = runCatching { TempRoot.stop(ctx) }
-                                                .getOrElse { it.message ?: "temp root did not stop" }
-                                            say(msg, !TempRoot.active())
+                                                .getOrElse { it.message ?: "app root did not turn off" }
+                                            say(if (!TempRoot.active()) "App root is off." else msg, !TempRoot.active())
                                         } finally {
                                             tempBusy = false
                                         }
                                     }
                                 }
+                            },
+                            onOpenRoot = {
+                                if (scr == Pg.LIVE) leaveLive()
+                                armNote = ""
+                                armBad = false
+                                settings = false
+                                scr = Pg.ROOT
                             },
                             onClose = { settings = false }
                         )
@@ -1198,24 +1211,27 @@ internal fun Note(text: String, bad: Boolean = false) {
 
 /** Shows the superuser state on the live screens. */
 @Composable
-fun RootBanner(root: Root.St, onGrant: () -> Unit) {
+fun RootBanner(root: Root.St, onGrant: () -> Unit, onOpenRoot: (() -> Unit)? = null, rootOffByUser: Boolean = false) {
     val pal = LocalPal.current
     val ready = root == Root.St.READY
     val denied = root == Root.St.DENIED
+    val off = ready && rootOffByUser
     val title = when (root) {
-        Root.St.READY -> "root ready"
-        Root.St.DENIED -> "root denied"
-        Root.St.ABSENT -> "no root"
-        Root.St.UNKNOWN -> "checking root"
+        Root.St.READY -> "Root is on until restart"
+        Root.St.DENIED -> "Root was denied"
+        Root.St.ABSENT -> "No root yet"
+        Root.St.UNKNOWN -> "Checking root"
     }
-    val sub = when (root) {
-        Root.St.READY -> "live attach works on stock games without wireless debugging"
-        Root.St.DENIED -> "allow this app in your root manager, then check again"
-        Root.St.ABSENT -> "live attach needs root. patch a game works without root"
-        Root.St.UNKNOWN -> "asking the root manager"
+    val sub = when {
+        off -> "app root is off. Open root headset and tap Turn on app root to use live attach and root tools."
+        root == Root.St.READY -> "live attach and root tools work now"
+        root == Root.St.DENIED -> "allow Goldeneyes in your root app, then tap check root"
+        root == Root.St.ABSENT -> "live attach needs root. patch a game works without root, or get temporary root"
+        else -> "asking the root manager"
     }
     val edge by animateColorAsState(
         when {
+            off -> pal.gold
             ready -> pal.good
             denied -> pal.bad
             else -> pal.line
@@ -1223,30 +1239,42 @@ fun RootBanner(root: Root.St, onGrant: () -> Unit) {
         tween(220),
         label = "rootedge"
     )
-    Row(
+    Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(pal.panel)
-            .border(1.dp, edge, RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .border(1.dp, edge, RoundedCornerShape(14.dp))
+            .padding(horizontal = 13.dp, vertical = 11.dp)
     ) {
-        PulseDot(ready, pal.good, if (denied) pal.bad else pal.muted)
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                title,
-                color = if (ready) pal.good else if (denied) pal.bad else pal.ink,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(sub, color = pal.muted, fontSize = 10.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            PulseDot(ready && !off, pal.good, if (denied) pal.bad else pal.muted)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    color = if (off) pal.gold else if (ready) pal.good else if (denied) pal.bad else pal.ink,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(sub, color = pal.muted, fontSize = 11.sp, lineHeight = 15.sp)
+            }
         }
-        if (root == Root.St.DENIED || root == Root.St.ABSENT) {
-            Spacer(Modifier.width(8.dp))
-            Pill("check root", false, onClick = onGrant)
+        if (root == Root.St.DENIED || root == Root.St.ABSENT || off) {
+            Spacer(Modifier.height(8.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (!off) Pill("check root", false, onClick = onGrant)
+                if (onOpenRoot != null) {
+                    Pill(
+                        if (root == Root.St.ABSENT) "get temporary root" else "open root headset",
+                        off || root == Root.St.ABSENT,
+                        onClick = onOpenRoot
+                    )
+                } else if (off) {
+                    Pill("check root", false, onClick = onGrant)
+                }
+            }
         }
     }
 }
@@ -1357,12 +1385,13 @@ private fun Home(connected: Boolean, root: Root.St, hideRoot: Boolean, defaultNa
     LaunchedEffect(Unit) { appear = true }
     val liveReady = root == Root.St.READY || connected
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Text("what are we doing", color = pal.ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text("What do you want to do?", color = pal.ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(4.dp))
         Text(
-            "inject scripts into your games. patch a copy with no root, or attach live with root.",
+            "Pick a tool below. Patch a game with no root, or attach live and use root tools.",
             color = pal.muted,
-            fontSize = 12.sp
+            fontSize = 12.sp,
+            lineHeight = 17.sp
         )
         if (lastRun != null) {
             Spacer(Modifier.height(12.dp))
@@ -1416,7 +1445,12 @@ private fun Home(connected: Boolean, root: Root.St, hideRoot: Boolean, defaultNa
         Spacer(Modifier.height(9.dp))
         Tile(2, Ic.LINK, "go live", "attach live with root, or pair wireless debugging and swap scripts in a patched copy.", true, appear, 40, onTile)
         Spacer(Modifier.height(9.dp))
-        Tile(10, Ic.GEAR, "root headset", "temporary root until restart for Quest 2, Quest 3 and Quest 3S on a supported build. needs wireless debugging. shows your build first.", true, appear, 60, onTile)
+        Tile(
+            10, Ic.GEAR, "root headset",
+            if (root == Root.St.READY) "Root is on until restart. Keep updates off, hide root from games, and manage root here."
+            else "Temporary root until restart for Quest 2, 3 and 3S. Guided steps: connect, check, start.",
+            true, appear, 60, onTile
+        )
         if (!hideRoot) {
             Spacer(Modifier.height(9.dp))
             Tile(4, Ic.PLAY, "spawn and hide", "launch a stock game under the guard before its first check. needs root.", liveReady, appear, 80, onTile)
@@ -2464,9 +2498,9 @@ private fun Help(onClose: () -> Unit) {
                 "on Gorilla Tag it injects gtagmenu.js (wrist fly with body velocity, long arms) and X or Start opens its panel; in every other Unity game it injects goldeneyes.js. the overlay is optional. the page drives every feature and keybind, and the Settings tab has the diagnostics, headlock fix and full reset. the shell comes from root, a wireless link, or the localhost:5555 port Ocular Migraine opens."),
             "pairing" to ("wireless debugging is optional when the app has root. it lets the app reach the headset through its adb shell instead. to pair, turn wireless debugging on, open pair with code on the headset and keep that dialog open. type the six digits and the pair port in settings, then connect with the debug port shown on the wireless debugging screen. leave a port blank and the app finds it.\n\n" +
                 "if pairing fails, close the pair dialog and open it again for a new code and port. a headset reboot can clear its trusted keys; pair again when the headset rejects the key. once paired it reconnects on its own."),
-            "root headset" to ("gives this app temporary root until the headset restarts. on Quest 3 and Quest 3S it runs the ReLapse one.sh root script, the same method as the ReLapse app, with the uar466 kernel race payload over the app's wireless debugging shell, and only on Meta Quest 3 build 53145330037100520 or Quest 3S build 4183210024500610 with one of the known 5.10.252 kernels. on Quest 2 it runs the Kugel root exploit, which covers the Quest 2 builds in its table up to ${RootTool.Q2_MAX_BUILD} with their matching 4.19.325 kernels. any other maker, device, build or kernel is refused.\n\n" +
-                "before it starts, the app checks that the battery is at least ${RootTool.MIN_BATTERY}% and the headset is below ${RootTool.MAX_TEMP_C}°C. if either reading is missing, it refuses to run. it waits for a quiet CPU, checks the runner hash before launch, and uses a one-try marker in /data/local/tmp with a second copy in app storage so it cannot run twice in one boot; one.sh also checks its payload hash after it unpacks it. if it fails, restart the headset and try again. nothing is flashed and no boot or system partition is written. the working card shows the battery and heat from the start of the run, and stop run asks for a second tap: it uses up the boot's try, kills the runner and payload on Quest 3 and 3S, and on Quest 2 removes helper files and leaves the Kugel process alone. when root comes up, temp root starts by itself through the root shell, so live attach and root features work. on Quest 2 the Kugel root process stays in memory until restart. a headset restart removes temp root, and the last run card says so if the headset restarted during a run.\n\n" +
-                "never press install or flash in a Magisk app and never add Magisk modules. keep auto update off with the button on the root headset page so the headset stays on a supported build. the home screen keeps the last run result. no tool can promise zero risk: a kernel race can still crash the headset, but a crash only needs a restart."),
+            "root headset" to ("gives the headset temporary root until it restarts. open root headset and follow the three steps: connect the headset, check the headset, then tap start temporary root twice. the page says in plain words what passed and what to fix. Quest 3 (eureka) build 53145330037100520 and Quest 3S (panther) build 4183210024500610 use the ReLapse one.sh method on the known 5.10.252 kernels. Quest 2 (hollywood) uses Kugel on the builds in its table up to ${RootTool.Q2_MAX_BUILD}, each with its matching 4.19.325 kernel. any other maker, device, build or kernel is refused.\n\n" +
+                "before it starts, the app checks that the battery is at least ${RootTool.MIN_BATTERY}% and the headset is below ${RootTool.MAX_TEMP_C}°C. if either reading is missing, it refuses to run. each restart allows one root try. nothing is flashed and no boot or system partition is written. when root comes up, app root turns on by itself so live attach, inject, game hiding and update blocking work. keep updates off with the Keep updates off card on the root headset page so the headset stays on a supported build. hide root from stock games with the Hide root from stock games card.\n\n" +
+                "never press install or flash in a Magisk app and never add Magisk modules. on Quest 3 and 3S one.sh checks its payload hash after unpacking. on Quest 2 the Kugel process stays in memory until restart and is never killed. a headset restart removes app root, and the last run card says so if the headset restarted during a run. no tool can promise zero risk: a kernel exploit can still crash the headset, but a crash only needs a restart."),
             "guard and stealth" to ("the hiding guard always runs. it scrubs thread names and the memory map, redirects proc reads, hides root traces (su, Magisk, root apps, mount tables, SELinux permissive mode and root property output) and strips helper lines from process and file probes. a patched copy loads the guard before the game starts. the stock game guard on the root screen needs no patch: it covers stock games on any engine, not only Unity games. when a game launches from the headset, the watcher restarts it under Frida spawn, so the guarded copy loads before its first instruction and its first root check. use launch a game under the guard only on the root screen for a start with no unguarded first launch. if root comes up while a stock game is already running, the guard attaches to that game only and loads no mod script. spawn and hide does this for Unity games too, and live attach is too late for launch checks. stealth picks extra hiding depth. the delay is how long after launch the certificate check waits.\n\n" +
                 "in a patched copy the guard answers in-app signing certificate checks with the original signature, for every game, and the versionCode stays the store value, so java signature checks see the original certificate. the private signing key is never inside an apk and cannot be read. checks that read the apk file directly, native checks, and server checks like Meta sign-in can still refuse a patched copy. live attach leaves the signature alone.")
         )
@@ -2564,6 +2598,7 @@ private fun Settings(
     onGrantRoot: () -> Unit,
     onTempStart: () -> Unit,
     onTempStop: () -> Unit,
+    onOpenRoot: () -> Unit,
     onClose: () -> Unit
 ) {
     val pal = LocalPal.current
@@ -2607,21 +2642,25 @@ private fun Settings(
 
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text("root features", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text("Root buttons", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             Text(
-                if (root == Root.St.READY) "root is ready, so they are shown"
-                else "hidden by default while no root is found; it turns off when root is ready",
+                if (root == Root.St.READY) "Root is ready, so they are shown."
+                else "Hidden while root is off. They turn on by themselves when root is ready.",
                 color = pal.muted,
-                fontSize = 10.sp
+                fontSize = 10.sp,
+                lineHeight = 14.sp
             )
         }
         Spacer(Modifier.width(8.dp))
-        Pill("hide root features: " + (if (hideRoot) "on" else "off"), hideRoot) { onHideRoot(!hideRoot) }
+        Pill("root buttons: " + (if (hideRoot) "hidden" else "shown"), hideRoot) { onHideRoot(!hideRoot) }
     }
     Spacer(Modifier.height(12.dp))
 
     if (!hideRoot) {
-        RootBanner(root, onGrantRoot)
+        RootBanner(
+            root, onGrantRoot, onOpenRoot,
+            rootOffByUser = root == Root.St.READY && !Root.ready() && TempRoot.stoppedByUser(LocalContext.current)
+        )
         Spacer(Modifier.height(8.dp))
     }
     Note(
@@ -2637,59 +2676,66 @@ private fun Settings(
 
     Spacer(Modifier.height(16.dp))
     if (!hideRoot) {
-    Text("temp root", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    Text("App root", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(6.dp))
-    Note(
-        when (temp.st) {
-            TempRoot.St.ACTIVE ->
-                "state: active - ${temp.detail.ifBlank { "shell access granted" }}" +
-                    (if (temp.pid > 0) " (pid ${temp.pid})" else "") +
-                    (if (temp.source.isNotBlank()) " via ${temp.source}" else "")
-            TempRoot.St.STARTING -> "state: starting, asking the su that is already allowed"
-            TempRoot.St.STOPPING -> "state: stopping"
-            TempRoot.St.FAILED -> "state: failed - ${temp.detail.ifBlank { "could not start" }}"
-            TempRoot.St.STOPPED ->
-                "state: stopped" + (if (temp.detail.isNotBlank() && temp.detail != "temp root is off") " - ${temp.detail}" else "")
-        },
-        bad = temp.st == TempRoot.St.FAILED
-    )
+    val rootSource = when (temp.source) {
+        "root manager" -> "root manager"
+        "rooted adb shell" -> "wireless root shell"
+        "Kugel root shell" -> "Quest 2 root shell"
+        else -> temp.source
+    }
+    val tempLine = when (temp.st) {
+        TempRoot.St.ACTIVE ->
+            "On until the headset restarts — using $rootSource." + (if (temp.pid > 0) "  (pid ${temp.pid})" else "")
+        TempRoot.St.STARTING -> "Turning on..."
+        TempRoot.St.STOPPING -> "Turning off..."
+        TempRoot.St.FAILED -> temp.detail.ifBlank { "Could not turn on app root." }
+        TempRoot.St.STOPPED ->
+            "Off." + (if (temp.detail.isNotBlank() && temp.detail != "temp root is off" && temp.detail != "temp root stopped, temp files removed") "  " + temp.detail else "")
+    }
+    Note(tempLine, bad = temp.st == TempRoot.St.FAILED)
     Spacer(Modifier.height(8.dp))
-    WrapRow {
-        Pill(
-            if (tempBusy || temp.st == TempRoot.St.STARTING) "starting..." else "start temp root",
-            temp.st == TempRoot.St.ACTIVE
-        ) {
-            if (!tempBusy && temp.st != TempRoot.St.ACTIVE && temp.st != TempRoot.St.STARTING && !TempRoot.hasSession()) onTempStart()
+    val tempWorking = tempBusy || temp.st == TempRoot.St.STARTING || temp.st == TempRoot.St.STOPPING
+    if (temp.st == TempRoot.St.ACTIVE || TempRoot.hasSession()) {
+        Pill(if (tempWorking) "working..." else "turn off app root", false) {
+            if (!tempWorking) onTempStop()
         }
-        Pill(
-            if (tempBusy || temp.st == TempRoot.St.STOPPING) "stopping..." else "stop temp root",
-            false
-        ) {
-            if (!tempBusy && (temp.st == TempRoot.St.ACTIVE || TempRoot.hasSession())) onTempStop()
+    } else {
+        Pill(if (tempWorking) "turning on..." else "turn on app root", true) {
+            if (!tempWorking) onTempStart()
         }
     }
     Spacer(Modifier.height(5.dp))
     Text(
-        "start uses an su that already runs: the root manager grant or a rooted adb shell. it gives this app a shell " +
-            "through that su until you stop it. stop kills the shell and removes its temp files.",
+        "Lets Goldeneyes use root without another prompt until the headset restarts. The root headset page sets this up " +
+            "for you in one tap after root is on. Turning it off does not remove temporary root until the next restart; " +
+            "opening a root tool or checking root turns app root back on while temporary root is live.",
         color = pal.muted,
-        fontSize = 10.sp
+        fontSize = 10.sp,
+        lineHeight = 15.sp
     )
+    Spacer(Modifier.height(8.dp))
+    Pill("open root headset", false) { onOpenRoot() }
     }
 
     Spacer(Modifier.height(16.dp))
-    Text("wireless debugging (optional with root)", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    Text("Headset connection (wireless debugging)", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(5.dp))
     Text(
-        "1. turn wireless debugging on\n2. tap pair with code on the headset and keep that dialog open\n3. type the six digits and the pair port shown with them\n4. type the debug port from the wireless debugging screen. leave a port blank to find it\nif pairing fails, close the pair dialog and open it again: the headset makes a new code and port",
+        "1. On the headset, turn on Wireless debugging.\n" +
+            "2. Tap Pair device with pairing code and keep that popup open.\n" +
+            "3. Type the 6-digit code and the pairing port from that popup.\n" +
+            "4. The connect port is on the Wireless debugging screen. You can leave both ports empty and let the app find them.\n" +
+            "If pairing fails, close the popup and open it again for a new code and port.",
         color = pal.muted,
-        fontSize = 11.sp
+        fontSize = 11.sp,
+        lineHeight = 16.sp
     )
     Spacer(Modifier.height(9.dp))
     OutlinedTextField(
         value = code,
         onValueChange = { v -> code = v.filter { it in '0'..'9' }.take(6) },
-        label = { Text("six digit code", color = pal.muted, fontSize = 11.sp) },
+        label = { Text("6-digit pairing code", color = pal.muted, fontSize = 11.sp) },
         singleLine = true,
         enabled = !locked,
         interactionSource = codeSrc,
@@ -2702,7 +2748,7 @@ private fun Settings(
         OutlinedTextField(
             value = pairPort,
             onValueChange = { v -> pairPort = v.filter { it in '0'..'9' }.take(5) },
-            label = { Text("pair port", color = pal.muted, fontSize = 11.sp) },
+            label = { Text("pairing port", color = pal.muted, fontSize = 11.sp) },
             singleLine = true,
             enabled = !locked,
             interactionSource = pairSrc,
@@ -2714,7 +2760,7 @@ private fun Settings(
         OutlinedTextField(
             value = debugPort,
             onValueChange = { v -> debugPort = v.filter { it in '0'..'9' }.take(5) },
-            label = { Text("debug port", color = pal.muted, fontSize = 11.sp) },
+            label = { Text("connect port (optional)", color = pal.muted, fontSize = 11.sp) },
             singleLine = true,
             enabled = !locked,
             interactionSource = debugSrc,
@@ -2725,13 +2771,14 @@ private fun Settings(
     }
     Spacer(Modifier.height(5.dp))
     Text(
-        "pair port is shown with the code. debug port is on the wireless debugging screen. leave a port blank to search for it. the app drops an old debug port when the headset rejects the key.",
+        "The pairing port is shown next to the 6-digit code. The connect port is on the Wireless debugging screen. Leave a port empty and the app searches for it.",
         color = pal.muted,
-        fontSize = 10.sp
+        fontSize = 10.sp,
+        lineHeight = 15.sp
     )
     Spacer(Modifier.height(9.dp))
     WrapRow {
-        Pill(if (busy == "pair") "pairing..." else "pair", busy == "pair") {
+        Pill(if (busy == "pair") "pairing..." else "pair and connect", busy == "pair") {
             if (locked) return@Pill
             if (code.length != 6) {
                 onNote("the code is six digits")
@@ -2749,7 +2796,7 @@ private fun Settings(
             }
             onPair(code, pPort, dPort)
         }
-        Pill(if (busy == "connect") "connecting..." else "connect", false) {
+        Pill(if (busy == "connect") "connecting..." else "connect with saved link", false) {
             if (locked) return@Pill
             val dPort = debugPort.toIntOrNull() ?: 0
             if (debugPort.isNotEmpty() && dPort !in 1..65535) {
@@ -2758,7 +2805,7 @@ private fun Settings(
             }
             onConnect(dPort)
         }
-        Pill("forget", false) {
+        Pill("forget link", false) {
             if (locked) return@Pill
             code = ""
             pairPort = ""

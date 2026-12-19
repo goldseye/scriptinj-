@@ -62,7 +62,7 @@ private fun apkOf(ctx: Context, pkg: String): String = runCatching {
  * when the game restarts or the injector stops.
  */
 @Composable
-fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null, hideRoot: Boolean = false, onBack: () -> Unit) {
+fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null, hideRoot: Boolean = false, onOpenRoot: () -> Unit = {}, onBack: () -> Unit) {
     val pal = LocalPal.current
     val fire = LocalSound.current
     val link by Wireless.state.collectAsState()
@@ -385,7 +385,7 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
 
         Spacer(Modifier.height(12.dp))
         if (!hideRoot) {
-            RootBanner(root) {
+            RootBanner(root, {
                 scope.launch {
                     val ok = withContext(Dispatchers.IO) { runCatching { Root.check(ctx) }.getOrDefault(false) }
                     if (ok) {
@@ -395,13 +395,14 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
                     } else {
                         failed = true
                         status = when (Root.status.value) {
+                            Root.St.READY -> "app root is off; open the root headset page and tap turn on app root"
                             Root.St.DENIED -> "root was denied; allow this app in your root manager"
                             else -> "no root found; patch a game works without root"
                         }
                         fire(SoundKind.BAD)
                     }
                 }
-            }
+            }, onOpenRoot, rootOffByUser = root == Root.St.READY && !Root.ready() && TempRoot.stoppedByUser(ctx))
             Spacer(Modifier.height(12.dp))
         }
         Text("inject into a running app", color = pal.ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)

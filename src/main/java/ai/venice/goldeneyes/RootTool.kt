@@ -603,6 +603,8 @@ object RootTool {
         state.value = Info(St.WORKING, "root is already live", "starting temp root", 0, emptyList(), c)
         val msg = ensureTempRoot(ctx)
         if (TempRoot.active()) {
+            // Remove leftover helper files on Quest 2 but keep the live Kugel process.
+            if (c.device == "hollywood") runCatching { cleanupPayload("hollywood", keepRoot = true) }
             state.value = Info(St.SUCCESS, "root ready", "this boot is already rooted. $msg", 0, emptyList(), c)
         } else {
             fail("this boot is rooted, but temp root did not start: $msg", check = c)
@@ -904,7 +906,8 @@ object RootTool {
             val localSaved = ctx.getSharedPreferences(SAFE_PREFS, Context.MODE_PRIVATE)
                 .edit().putString("boot", c1.bootId).putString("run_boot", c1.bootId).putLong("run_at", System.currentTimeMillis()).commit()
             if (!localSaved) {
-                fail("could not save the one-try marker. nothing was started. restart the headset, then try again.", check = markedCheck)
+                marked = c1
+                fail("could not save the one-try marker. nothing was started. restart the headset, then try again.", check = c1)
                 return
             }
             state.value = Info(
