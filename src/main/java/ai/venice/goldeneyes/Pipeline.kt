@@ -207,9 +207,11 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = channelFlow {
         if (orig != null && !orig.contentEquals(certBytes)) {
             Log.d("in-app signature checks will answer with the original signature")
         }
-        val bypass = tomahawkBypass(ctx)
-        val body = guardScript(pkg, certBytes, o.delay, o.stealth, true, orig, modFiles.map { it.first }) + "\n" +
-            (if (bypass.isNotBlank()) bypass + "\n" else "") + o.script
+        val body = guardPrelude(
+            ctx,
+            guardScript(pkg, certBytes, o.delay, o.stealth, true, orig, modFiles.map { it.first }),
+            o.script
+        )
         val script = File(libDir, "libhook.so")
         script.writeText(withJavaBridge(ctx, body))
 

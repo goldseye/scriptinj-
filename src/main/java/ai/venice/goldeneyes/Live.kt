@@ -221,7 +221,9 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
                     return
                 }
                 status = "sending " + (if (lastPreset.isNotBlank()) lastPreset else "the script") + " to ${t.label}"
-                val res = withContext(Dispatchers.IO) { Runtime.pushLive(ctx, t.pkg, body) }
+                val res = withContext(Dispatchers.IO) {
+                    Runtime.pushLive(ctx, t.pkg, antiBanWrap(ctx, body))
+                }
                 failed = !res.startsWith("sent")
                 if (!failed) {
                     val pid = runCatching { Runtime.pidOf(t.pkg) }.getOrDefault("")

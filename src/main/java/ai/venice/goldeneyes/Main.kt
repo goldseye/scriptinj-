@@ -88,11 +88,33 @@ fun hexToBytes(h: String): ByteArray? {
 
 fun certFile(ctx: Context, pkg: String): File = File(ctx.filesDir, "origcert-$pkg.hex")
 
+// The anti-ban layer, loaded before every guarded script (live attach, spawn,
+// inject and patched copies). It is a no-op when a shipped script already
+// carries the same layer, because both share the __GE_ANTIBAN global.
+fun antiBanLayer(ctx: Context): String =
+    runCatching { ctx.assets.open("antiban.js").use { it.readBytes().toString(Charsets.UTF_8) } }.getOrDefault("")
+
 // The Tomahawk anti-cheat bypass, loaded on top of the guard for every
 // guarded script (live attach, spawn, inject and patched copies). It is a
 // no-op when the guard already installed the same bypass.
 fun tomahawkBypass(ctx: Context): String =
     runCatching { ctx.assets.open("presets/tomahawk.js").use { it.readBytes().toString(Charsets.UTF_8) } }.getOrDefault("")
+
+// Puts the anti-ban layer in front of a bare script payload, such as a live swap.
+fun antiBanWrap(ctx: Context, script: String): String {
+    val antiban = antiBanLayer(ctx)
+    return if (antiban.isBlank()) script else antiban + "\n" + script
+}
+
+// Joins the full guarded payload in order: guard, anti-ban, Tomahawk, script.
+fun guardPrelude(ctx: Context, guard: String, script: String): String {
+    val antiban = antiBanLayer(ctx)
+    val bypass = tomahawkBypass(ctx)
+    return guard + "\n" +
+        (if (antiban.isNotBlank()) antiban + "\n" else "") +
+        (if (bypass.isNotBlank()) bypass + "\n" else "") +
+        script
+}
 
 // Adds the hiding guard to every script. The store certificate is optional:
 // it is read from the game's apk the first time it is needed and cached, and
@@ -106,8 +128,7 @@ fun guardFor(ctx: Context, pkg: String, apk: String, script: String, delay: Int,
     } ?: runCatching {
         File(ctx.filesDir, "origcert.hex").readText()
     }.getOrNull()?.let { hexToBytes(it) }
-    val bypass = tomahawkBypass(ctx)
-    return guardScript(pkg, found ?: ByteArray(0), delay, stealth, fullJava, found) + "\n" + (if (bypass.isNotBlank()) bypass + "\n" else "") + script
+    return guardPrelude(ctx, guardScript(pkg, found ?: ByteArray(0), delay, stealth, fullJava, found), script)
 }
 
 // True when the installed copy is signed with our generated key.

@@ -1,86 +1,314 @@
-// forces Boolean ban/moderation checks to return false
-function exp(n) { try { return Module.getGlobalExportByName(n); } catch (e) { return null; } }
+// forces ban, kick, moderation, report and anti-cheat checks to answer clean
+// GE-ANTIBAN-START
+// Goldeneyes anti-ban layer.
+//
+// Runs before every script on top of the guard. It hooks IL2CPP ban, kick,
+// moderation, report and anti-cheat verdict checks so they answer "clean" or
+// "not banned". It also watches classes that load late. It changes check
+// answers only: it does not block player actions or mod kick, and it cannot
+// overrule a ban decided by the game server.
+(function () {
+  'use strict';
+  var old = globalThis.__GE_ANTIBAN;
+  if (old && old.on) return;
+  var A = {
+    on: true, classes: 0, hooked: 0, hooks: [],
+    seenPtr: new Set(), seenMethod: new Set(), seenClass: new Set(), seenImage: new Set(),
+    fromHooked: false, tries: 0, logs: 0
+  };
+  globalThis.__GE_ANTIBAN = A;
 
-let tries = 0;
-const timer = setInterval(() => {
-  tries++;
-  try {
-    const d = exp('il2cpp_domain_get');
-    if (!d) { if (tries > 120) clearInterval(timer); return; }
-    const dom = new NativeFunction(d, 'pointer', []);
-    if (dom().isNull()) { if (tries > 120) clearInterval(timer); return; }
-    clearInterval(timer);
-    boot();
-  } catch (e) { if (tries > 120) clearInterval(timer); }
-}, 500);
+  function log(m) {
+    if (A.logs++ >= 30) return;
+    try { send('[antiban] ' + m); } catch (e) {}
+    try { console.log('[antiban] ' + m); } catch (e) {}
+  }
 
-function boot() {
-  try {
-    const domFn = exp('il2cpp_domain_get');
-    const attachFn = exp('il2cpp_thread_attach');
-    const fromName = exp('il2cpp_class_from_name');
-    const clsName = exp('il2cpp_class_get_name');
-    const getMethods = exp('il2cpp_class_get_methods');
-    const mName = exp('il2cpp_method_get_name');
-    const retType = exp('il2cpp_method_get_return_type');
-    const tName = exp('il2cpp_type_get_name');
-    if (!domFn || !attachFn || !fromName || !clsName || !getMethods || !mName || !retType || !tName) return;
-    const dom = new NativeFunction(domFn, 'pointer', []);
-    const attach = new NativeFunction(attachFn, 'void', ['pointer']);
+  function gexp(n) {
+    try {
+      if (typeof Module.getGlobalExportByName === 'function') {
+        var p = Module.getGlobalExportByName(n);
+        if (p) return p;
+      }
+    } catch (e) {}
+    try { return Module.findExportByName(null, n); } catch (e) { return null; }
+  }
 
-    const d = dom();
-    if (d.isNull()) return;
-    attach(d);
+  function nf(n, r, a) {
+    var p = gexp(n);
+    return p ? new NativeFunction(p, r, a) : null;
+  }
 
-    const fCls = new NativeFunction(clsName, 'pointer', ['pointer']);
-    const fMethods = new NativeFunction(getMethods, 'pointer', ['pointer', 'pointer']);
-    const fName = new NativeFunction(mName, 'pointer', ['pointer']);
-    const fRet = new NativeFunction(retType, 'pointer', ['pointer']);
-    const fType = new NativeFunction(tName, 'pointer', ['pointer']);
+  function readC(p) {
+    try { return p && !p.isNull() ? (p.readUtf8String() || '') : ''; } catch (e) { return ''; }
+  }
 
-    const classHit = /ban|moderat|suspend|blocklist|penal/i;
-    const seenClass = new Set();
-    const seenMethod = new Set();
-    const seenCode = new Set();
-    const ps = Process.pointerSize;
+  function getF() {
+    var F = {
+      domGet: nf('il2cpp_domain_get', 'pointer', []),
+      domAsm: nf('il2cpp_domain_get_assemblies', 'pointer', ['pointer', 'pointer']),
+      asmImg: nf('il2cpp_assembly_get_image', 'pointer', ['pointer']),
+      imgCount: nf('il2cpp_image_get_class_count', 'uint32', ['pointer']),
+      imgClass: nf('il2cpp_image_get_class', 'pointer', ['pointer', 'uint32']),
+      clsName: nf('il2cpp_class_get_name', 'pointer', ['pointer']),
+      kNs: nf('il2cpp_class_get_namespace', 'pointer', ['pointer']),
+      meths: nf('il2cpp_class_get_methods', 'pointer', ['pointer', 'pointer']),
+      mName: nf('il2cpp_method_get_name', 'pointer', ['pointer']),
+      mRet: nf('il2cpp_method_get_return_type', 'pointer', ['pointer']),
+      tType: nf('il2cpp_type_get_type', 'int32', ['pointer']),
+      tName: nf('il2cpp_type_get_name', 'pointer', ['pointer']),
+      fromName: gexp('il2cpp_class_from_name')
+    };
+    if (!F.domGet || !F.domAsm || !F.asmImg || !F.imgCount || !F.imgClass || !F.clsName || !F.meths || !F.mName || !F.mRet) return null;
+    if (!F.tType && !F.tName) return null;
+    return F;
+  }
 
-    function str(p) { try { return p.readUtf8String() || ''; } catch (e) { return ''; } }
+  // Classes that can hold ban, moderation, report or anti-cheat checks.
+  var CLASS_RE = /ban|moderat|suspend|blocklist|blacklist|penal|anti.?cheat|anticheat|tomahawk|integrity|attest|tamper|root.?detect|security|cheat.?detect|trust|safety|abuse|enforce|verdict|restrict|backend|account|session|profile|player|report|kick|vote|client/i;
+  // Unmistakable verdict names. These are also checked on classes that do
+  // not match CLASS_RE when the game loads the class by name.
+  var STRICT_RE = /^(?:(?:is|are|was|were|has|have|am)\s+)?(?:(?:not|no|zero|un)\s*)?(?:(?:any\s+)?ban(?:s|ned)?|suspended|blocked|blacklisted|kicked|flagged|reported|marked|detected|tampered|failed|invalid|cheating|hacked|rooted|clean|valid|validated|trusted|legit|legitimate|genuine|allowed|verified|safe|good|ok|passed|(?:cheat|root|tamper)\s+detected|(?:uid\s+)?excluded)(?:\s+(?:by|from)\s+[a-z]+)?$/i;
+  var STRICT_COUNT_RE = /^(?:(?:is|are|was|were|has|have|am)\s+)?(?:(?:not|no|zero)\s+)?(?:(?:bans?|strikes?|warnings?|reports?|flags?|errors?|kicks?|suspensions?|violations?|detections?)(?:\s+(?:count|total))?|(?:ban|strike|warning|report|flag|error|kick|suspension|violation|detection)\s+(?:count|total)|count|total)$/i;
 
-    Interceptor.attach(fromName, {
-      onLeave(r) {
-        if (r.isNull()) return;
-        const cls = str(fCls(r));
-        if (!cls || !classHit.test(cls) || seenClass.has(cls)) return;
-        seenClass.add(cls);
-        send('[unban] class ' + cls);
+  function makeMap(s) {
+    var m = {}, a = s.split(' ');
+    for (var i = 0; i < a.length; i++) if (a[i]) m[a[i]] = true;
+    return m;
+  }
+  function has(map, x) {
+    if (!x) return false;
+    if (map[x]) return true;
+    return x.length > 3 && x.charAt(x.length - 1) === 's' && !!map[x.slice(0, -1)];
+  }
+  function negated(x) {
+    return x === 'not' || x === 'no' || x === 'never' || x === 'without' || x === 'non' || x === 'zero';
+  }
 
-        const iter = Memory.alloc(ps);
-        iter.writePointer(NULL);
-        while (true) {
-          const m = fMethods(r, iter);
-          if (!m || m.isNull()) break;
-          if (seenMethod.has(m.toString())) continue;
-          const mn = str(fName(m));
-          if (!mn || !/ban|suspend|block|penal/i.test(mn)) continue;
-          if (str(fType(fRet(m))) !== 'System.Boolean') continue;
-          seenMethod.add(m.toString());
-          // MethodInfo is metadata, not code. Hook its native method pointer.
-          const code = m.readPointer();
-          if (!code || code.isNull()) continue;
-          const range = Process.findRangeByAddress(code);
-          if (!range || !range.protection.includes('x')) continue;
-          if (seenCode.has(code.toString())) continue;
-          seenCode.add(code.toString());
-          try {
-            Interceptor.attach(code, { onLeave(v) { v.replace(ptr(0)); } });
-            send('[unban] ' + cls + '.' + mn + ' -> false');
-          } catch (e) {}
+  var NEG = makeMap(
+    'banned ban suspended suspension blocked block blacklisted blacklist kicked kick flagged flag ' +
+    'reported report marked detected detection detect cheating cheat hacked hack hacking rooted root ' +
+    'emulator emulated debugger debuggable tampered tamper injected modified compromised spoofed invalid bad ' +
+    'violation violations strike strikes warning warnings restricted penalized penalised excluded failed failure ' +
+    'suspicious untrusted distrusted terminated terminate termination moderated moderation anticheat unsafe'
+  );
+  var POS = makeMap(
+    'valid validated validate clean trusted trust trustworthy legit legitimate genuine ok good allowed verified ' +
+    'pass passed safe secure healthy eligible permitted authorized authorised whitelisted integrity ' +
+    'unbanned unblocked unsuspended unkicked unflagged unreported unmarked undetected untampered'
+  );
+  var COUNT = makeMap(
+    'bans suspension suspensions strikes strike warnings warning violations violation reports report flags flag ' +
+    'detections detection errors error kicks kick cheats cheat infractions infraction penalties penalty risk threat suspicion'
+  );
+  var ACTION = makeMap('play join access connect enter continue proceed run load launch');
+  var QUERY = makeMap('is are was were has have can should check verify validate did does will any get');
+
+  // Returns 1 to force true, 0 to force false or zero, or null to leave alone.
+  function verdictOf(name, strictOnly) {
+    if (!name || name.charAt(0) === '.' || /^set_/i.test(name)) return null;
+    var raw = name.replace(/^get_/i, '');
+    var norm = raw.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/_/g, ' ').toLowerCase();
+    var w = norm.split(/\s+/).filter(Boolean);
+    if (!w.length) return null;
+    if (strictOnly && !STRICT_RE.test(norm) && !STRICT_COUNT_RE.test(norm)) return null;
+    var last = w[w.length - 1];
+    var prev = w.length > 1 ? w[w.length - 2] : '';
+
+    // NoBans, NoStrikes, IsNotBanned and IsUnbanned must answer true.
+    if (negated(prev) && (has(NEG, last) || has(COUNT, last) || has(POS, last))) return has(POS, last) ? 0 : 1;
+    if (has(COUNT, last)) return 0;
+    if (last === 'count' || last === 'total' || last === 'score' || last === 'level' || last === 'points') {
+      for (var c = 0; c < w.length - 1; c++) if (has(COUNT, w[c]) || has(NEG, w[c])) return 0;
+    }
+    if (has(NEG, last)) return 0;
+    if (has(POS, last)) return 1;
+
+    var query = false;
+    for (var q = 0; q < w.length; q++) if (QUERY[w[q]]) query = true;
+    if (query && has(ACTION, last)) return 1;
+
+    for (var n = 0; n < w.length; n++) {
+      if (has(NEG, w[n])) return negated(n > 0 ? w[n - 1] : '') ? 1 : 0;
+    }
+    for (var p = 0; p < w.length; p++) {
+      if (has(POS, w[p])) return negated(p > 0 ? w[p - 1] : '') ? 0 : 1;
+    }
+    if (query) {
+      for (var a = 0; a < w.length; a++) if (has(ACTION, w[a])) return 1;
+    }
+    return null;
+  }
+
+  function typeOf(F, mm) {
+    if (F.tType && F.mRet) {
+      try {
+        var t = F.mRet(mm);
+        if (t && !t.isNull()) {
+          var c = F.tType(t);
+          if (c === 0x02) return 'b';
+          if (c === 0x08 || c === 0x09 || c === 0x0a || c === 0x0b) return 'n';
+          return '';
+        }
+      } catch (e) {}
+    }
+    try {
+      if (F.tName && F.mRet) {
+        var nm = readC(F.tName(F.mRet(mm)));
+        if (nm === 'System.Boolean') return 'b';
+        if (nm === 'System.Int32' || nm === 'System.UInt32' || nm === 'System.Int64' || nm === 'System.UInt64') return 'n';
+      }
+    } catch (e) {}
+    return '';
+  }
+
+  function hookOne(mm, label, val, ty) {
+    if (A.hooked >= 600) return false;
+    try {
+      var mp = mm.readPointer();
+      if (!mp || mp.isNull()) return false;
+      var key = mp.toString();
+      if (A.seenPtr.has(key)) return false;
+      var range = Process.findRangeByAddress(mp);
+      if (!range || !/x/.test(range.protection || '')) return false;
+      A.seenPtr.add(key);
+      Interceptor.attach(mp, {
+        onLeave: function (retval) {
+          try { retval.replace(ptr(val)); } catch (e) {}
+        }
+      });
+      A.hooked++;
+      A.hooks.push(label + ' -> ' + (ty === 'b' ? (val ? 'true' : 'false') : String(val)));
+      log('hook ' + label + ' -> ' + val);
+      return true;
+    } catch (e) { return false; }
+  }
+
+  function hookClass(F, k, label, strictOnly) {
+    if (!k || k.isNull()) return 0;
+    var kk = k.toString();
+    if (A.seenClass.has(kk)) return 0;
+    A.seenClass.add(kk);
+    var added = 0;
+    var it = Memory.alloc(Process.pointerSize);
+    it.writePointer(ptr(0));
+    for (var j = 0; j < 450; j++) {
+      var mm = null;
+      try { mm = F.meths(k, it); } catch (e) { break; }
+      if (!mm || mm.isNull()) break;
+      var mn = readC(F.mName(mm));
+      if (!mn) continue;
+      var v = verdictOf(mn, strictOnly);
+      if (v === null) continue;
+      var mk = mm.toString();
+      if (A.seenMethod.has(mk)) continue;
+      A.seenMethod.add(mk);
+      var ty = typeOf(F, mm);
+      if (ty !== 'b' && ty !== 'n') continue;
+      if (hookOne(mm, label + '.' + mn, v, ty)) added++;
+    }
+    A.classes++;
+    if (added) log('hooked ' + added + ' checks on ' + label + ' (total ' + A.hooked + ')');
+    return added;
+  }
+
+  function imagesOf(F) {
+    var images = [];
+    try {
+      var dom = F.domGet();
+      if (dom && !dom.isNull()) {
+        var n = Memory.alloc(8);
+        n.writeU32(0);
+        var arr = F.domAsm(dom, n);
+        var len = n.readU32();
+        if (len > 512) len = 512;
+        for (var i = 0; i < len; i++) {
+          var a = arr.add(i * Process.pointerSize).readPointer();
+          if (!a || a.isNull()) continue;
+          var im = F.asmImg(a);
+          if (im && !im.isNull()) images.push(im);
         }
       }
-    });
-
-    send('[unban] armed, join a server');
-  } catch (e) {
-    send('[unban] boot failed ' + e);
+    } catch (e) {}
+    return images;
   }
-}
+
+  function scan(F, images) {
+    var checked = 0;
+    for (var ii = 0; ii < images.length; ii++) {
+      var im = images[ii];
+      var ik = im.toString();
+      if (A.seenImage.has(ik)) continue;
+      A.seenImage.add(ik);
+      var count = 0;
+      try { count = F.imgCount(im) >>> 0; } catch (e) { continue; }
+      var lim = Math.min(count, 60000);
+      for (var i = 0; i < lim; i++) {
+        var k = null;
+        try { k = F.imgClass(im, i); } catch (e) { continue; }
+        if (!k || k.isNull()) continue;
+        var kk = k.toString();
+        if (A.seenClass.has(kk)) continue;
+        var nm = readC(F.clsName(k));
+        var ns = F.kNs ? readC(F.kNs(k)) : '';
+        var full = ns ? ns + '.' + nm : nm;
+        if (!CLASS_RE.test(full)) continue;
+        hookClass(F, k, full, false);
+        checked++;
+      }
+    }
+    return checked;
+  }
+
+  function hookFromName(F) {
+    if (A.fromHooked || !F.fromName) return;
+    try {
+      Interceptor.attach(F.fromName, {
+        onEnter: function (args) {
+          try {
+            var ns = readC(args[1]);
+            var nm = readC(args[2]);
+            this.label = ns ? ns + '.' + nm : nm;
+          } catch (e) { this.label = ''; }
+        },
+        onLeave: function (rv) {
+          try {
+            if (this.label && rv && !rv.isNull()) {
+              hookClass(F, rv, this.label, !CLASS_RE.test(this.label));
+            }
+          } catch (e) {}
+        }
+      });
+      A.fromHooked = true;
+      log('watching classes loaded by name');
+    } catch (e) {}
+  }
+
+  function step() {
+    if (!A.on) return;
+    A.tries++;
+    var F = null;
+    try { F = getF(); } catch (e) { F = null; }
+    if (!F) {
+      if (A.tries < 100) setTimeout(step, 1000);
+      else log('il2cpp did not appear');
+      return;
+    }
+    hookFromName(F);
+    var images = imagesOf(F);
+    if (images.length) {
+      try { scan(F, images); } catch (e) { log('scan error: ' + e); }
+    }
+    if (A.tries === 1) log('watching ' + images.length + ' images, ' + A.hooked + ' hooks');
+    if (A.tries < 80) {
+      setTimeout(step, images.length ? 2000 : 1000);
+    } else if (images.length === 0) {
+      log('no il2cpp images after retries, stopping');
+    } else {
+      setTimeout(step, 5000);
+    }
+  }
+
+  setTimeout(step, 800);
+})();
+// GE-ANTIBAN-END
