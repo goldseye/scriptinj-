@@ -6,8 +6,8 @@
 // metadata (T_CV, T_CVR, T_FC, IsFailed, ForceTerminate,
 // tomahawkCoreIsFailed, tomahawkCoreGetErrorCount, ...), then walks all
 // loaded anti-cheat il2cpp classes and forces their detection checks to
-// answer "clean". If no guard is active it also installs Java hiding for
-// package, process and task lists.
+// answer "clean". If the guard is missing or its Java root hooks are off,
+// it also installs Java hiding for packages, root apps, processes and tasks.
 // GE-ANTIBAN-START
 // Goldeneyes anti-ban layer.
 //
@@ -366,10 +366,15 @@
 
   function javaFallback() {
     if (typeof Java === 'undefined' || !Java.available) return;
-    if (globalThis.__geGuardActive) { log('guard active, java hiding already on'); return; }
+    if (globalThis.__geGuardActive && globalThis.__geGuardJavaRoot) { log('guard active, java root hiding already on'); return; }
     try {
-      const HIDE = /^(golds\.script\.inj|ai\.venice\.goldeneyes|.*ocularmigraine.*|re\.frida.*|.*frida.*|com\.petermg\..*)$/i;
-      const hide = function (n) { try { return HIDE.test(String(n)); } catch (e) { return false; } };
+      const HIDE = /^(golds\.script\.inj|ai\.venice\.goldeneyes|.*ocularmigraine.*|re\.frida.*|.*frida.*|com\.petermg\..*|com\.topjohnwu\.magisk.*|io\.github\..*magisk.*|com\.noshufou\.android\.su.*|eu\.chainfire\.supersu|com\.koushikdutta\.superuser|com\.kingroot\..*|com\.kingo\.root|com\.kingoroot\..*|com\.smedialink\.oneclickroot|me\.weishu\.kernelsu.*|com\.rifsxd\.ksunext.*|me\.bmax\.apatch.*|com\.lumi\.singularity.*|dev\.verlari\.relapse.*|com\.singularity\.magisk.*|org\.lsposed\..*|io\.github\.lsposed\..*|com\.dergoogler\.mmrl.*|com\.gameguardian.*|com\.luckypatcher.*|com\.lucky\.patcher.*|de\.robv\.android\.xposed\.installer|com\.saurik\.substrate|com\.ramdroid\.appquarantine.*|com\.devadvance\.rootcloak.*|com\.formyhm\.hideroot.*|com\.chelpus\.lackypatch|com\.dimonvideo\.luckypatcher|com\.forpix\.valet)$/i;
+      const hide = function (n) {
+        try {
+          if (typeof geHidePkg === 'function') return geHidePkg(n);
+          return HIDE.test(String(n));
+        } catch (e) { return false; }
+      };
       const APM = Java.use('android.app.ApplicationPackageManager');
       const NF = Java.use('android.content.pm.PackageManager$NameNotFoundException');
       const fl = 'android.content.pm.PackageManager$PackageInfoFlags';
@@ -450,7 +455,10 @@
         const FOS = Java.use('java.io.FileOutputStream');
         const BR = Java.use('java.io.BufferedReader');
         const ISR = Java.use('java.io.InputStreamReader');
-        const bad = /frida|gum-js|gumjs|linjector|unityext|libhook|gadget|ocularmigraine|golds\.script\.inj|re\.frida|magisk|kernelsu|libgemod_/i;
+        const bad = /frida|gum-js|gumjs|linjector|unityext|libhook|gadget|ocularmigraine|golds\.script\.inj|re\.frida|ai\.venice\.goldeneyes|magisk|kernelsu|ksud|apatch|lsposed|zygisk|shamiko|riru|debug_ramdisk|kugel|one_root|ge_one|com\.lumi\.singularity|dev\.verlari\.relapse|uar466|ge-tr-|\.ge-|\/data\/local\/tmp|\/data\/adb|gmaps|gsmaps|gstatus|gtcp|gunix|gminfo|gmounts|gcmd|gcomm|gprops|genforce|gnew|libgemod_/i;
+        const rootCmd = /(?:^|[;&|]\s*)(?:\S*\/)?(?:su|daemonsu|magisk|magiskhide|magiskd|magiskinit|ksud|kernelsu|resetprop|apatch)(?:\s|$)/i;
+        const rootProbe = /\b(?:which|type|command|whereis)\b[^;&|]*\b(?:su|magisk|kernelsu|ksud|apatch)\b/i;
+        const rootTokens = /(?:^|[\s;&|'"/])(?:\S*\/)?(?:su|daemonsu|magisk|magiskhide|magiskd|magiskinit|ksud|kernelsu|resetprop|apatch)(?:[\s;&|'"]|$)/i;
         const scrub = function (text) {
           return text.split('\n').filter(function (l) { return l && !bad.test(l); }).join('\n') + '\n';
         };
@@ -461,6 +469,7 @@
         };
         const ex = Runtime.exec.overload('java.lang.String');
         ex.implementation = function (cmd) {
+          if (typeof cmd === 'string' && (rootCmd.test(cmd) || rootProbe.test(cmd) || rootTokens.test(cmd))) return Runtime.getRuntime().exec(['sh', '-c', 'exit 1']);
           if (typeof cmd !== 'string' || !/\b(ps|top|pidof|ls|find|which)\b/.test(cmd)) return ex.call(this, cmd);
           const p = ex.call(this, cmd);
           try {
@@ -476,6 +485,28 @@
             return Runtime.getRuntime().exec(['sh', '-c', 'cat \'' + String(path).replace(/'/g, "'\\''") + '\'; rm -f \'' + String(path).replace(/'/g, "'\\''") + '\'']);
           } catch (e) { return p; }
         };
+        try {
+          const exa = Runtime.exec.overload('[Ljava.lang.String;');
+          exa.implementation = function (arr) {
+            let s = '';
+            try { for (let i = 0; i < arr.length; i++) s += String(arr[i]) + ' '; } catch (e) {}
+            if (rootTokens.test(s) || rootCmd.test(s.trim()) || rootProbe.test(s)) return Runtime.getRuntime().exec(['sh', '-c', 'exit 1']);
+            return exa.call(this, arr);
+          };
+        } catch (e) {}
+        try {
+          const PB = Java.use('java.lang.ProcessBuilder');
+          const st = PB.start.overload();
+          st.implementation = function () {
+            let s = '';
+            try {
+              const cmds = this.command();
+              for (let i = 0; i < cmds.size(); i++) s += String(cmds.get(i)) + ' ';
+            } catch (e) {}
+            if (rootTokens.test(s) || rootCmd.test(s.trim()) || rootProbe.test(s)) return Runtime.getRuntime().exec(['sh', '-c', 'exit 1']);
+            return st.call(this);
+          };
+        } catch (e) {}
       } catch (e) {}
       T.java = true;
       log('java fallback hiding installed');

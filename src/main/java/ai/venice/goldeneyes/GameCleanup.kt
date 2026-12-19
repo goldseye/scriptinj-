@@ -24,12 +24,16 @@ import kotlinx.coroutines.launch
 
 /**
  * Remembers patched games that have a live script in their side folder, so the
- * cleanup service can stop that script when the game closes.
+ * cleanup engine can stop that script when the game closes.
  */
 object GameCleanup {
     private const val PREFS = "ge_sessions"
     private const val KEY_LIVE = "live_pkgs"
     private const val KEY_PENDING = "pending_pkgs"
+
+    private val fallbackScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val fallbackLock = Any()
+    @Volatile private var fallbackJob: Job? = null
 
     private fun prefs(ctx: Context) =
         ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -90,73 +94,53 @@ object GameCleanup {
 
     fun pendingPackages(ctx: Context): Set<String> =
         prefs(ctx).getStringSet(KEY_PENDING, emptySet())?.toSet() ?: emptySet()
+
+    /**
+     * Runs cleanup inside the app process. Android 12 and newer can block a new
+     * foreground service start from the background, even when another
+     * Goldeneyes service is running. The fallback keeps cleanup working there.
+     */
+    internal fun startFallback(ctx: Context) {
+        val app = ctx.applicationContext
+        var old: Job? = null
+        synchronized(fallbackLock) {
+            // Replace an old loop so a new session never lands in its idle
+            // shutdown window and loses cleanup.
+            old = fallbackJob
+            fallbackJob = fallbackScope.launch {
+                val self = currentCoroutineContext()[Job]
+                try {
+                    CleanupEngine(app).runWatch()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                } finally {
+                    synchronized(fallbackLock) {
+                        if (fallbackJob === self) fallbackJob = null
+                    }
+                }
+            }
+        }
+        old?.cancel()
+    }
+
+    internal fun stopFallback() {
+        val job = synchronized(fallbackLock) {
+            val j = fallbackJob
+            fallbackJob = null
+            j
+        }
+        job?.cancel()
+    }
 }
 
 /**
- * Watches running mod sessions and stops them when a game closes or another
- * app takes over. It kills leftover injectors for dead or replaced games and
- * sends the stop marker to patched copies that were using a live script.
- *
- * This keeps one game's mods from staying alive and breaking the next game.
+ * One cleanup loop. It kills leftover injectors for dead or replaced games,
+ * keeps new guards alive while a game starts, and sends the stop marker to
+ * patched copies that were using a live script.
  */
-class GameCleanupService : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var watchJob: Job? = null
-    @Volatile private var foregroundOk = false
-
+internal class CleanupEngine(private val appCtx: Context) {
     private data class FiProc(val pid: String, val targetPid: String, val targetPkg: String, val script: String)
-
-    override fun onCreate() {
-        super.onCreate()
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (nm.getNotificationChannel(CHANNEL) == null) {
-            nm.createNotificationChannel(
-                NotificationChannel(CHANNEL, "Goldeneyes mod cleanup", NotificationManager.IMPORTANCE_LOW)
-            )
-        }
-        val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        val notif: Notification = Notification.Builder(this, CHANNEL)
-            .setContentTitle("Goldeneyes")
-            .setContentText("Stopping mods automatically when a game closes")
-            .setSmallIcon(android.R.drawable.ic_menu_manage)
-            .setContentIntent(open)
-            .setOngoing(true)
-            .build()
-        val started = try {
-            if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(NOTIF, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            } else {
-                startForeground(NOTIF, notif)
-            }
-            true
-        } catch (_: Throwable) {
-            false
-        }
-        if (!started) {
-            stopSelf()
-            return
-        }
-        foregroundOk = true
-        runCatching { Runtime.restore(applicationContext) }
-        runCatching { TempRoot.restore(applicationContext) }
-        ensureWatch(false)
-    }
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // A new session may arrive while the old loop is about to stop.
-        if (foregroundOk) ensureWatch(true)
-        return START_NOT_STICKY
-    }
-
-    override fun onDestroy() {
-        scope.cancel()
-        super.onDestroy()
-    }
-
-    override fun onBind(intent: Intent?): IBinder? = null
 
     private fun argOf(cmd: String, flag: String): String =
         Regex("(?:^|\\s)" + Regex.escape(flag) + "\\s+(\\S+)").find(cmd)?.groupValues?.getOrNull(1) ?: ""
@@ -298,7 +282,7 @@ class GameCleanupService : Service() {
                 val pid = Runtime.pidOf(fi.targetPkg)
                 if (pid.isBlank()) {
                     val since = spawnMissingSince.getOrPut(fi.pid) { now }
-                    if (now - since > 30000L) {
+                    if (now - since > 60000L) {
                         killInjector(fi.pid)
                         spawnMissingSince.remove(fi.pid)
                         spawnFirstSeen.remove(fi.pid)
@@ -371,24 +355,8 @@ class GameCleanupService : Service() {
         return active > 0
     }
 
-    private fun ensureWatch(restart: Boolean) {
-        val old = watchJob
-        watchJob = scope.launch {
-            val self = currentCoroutineContext()[Job]
-            try {
-                watchLoop()
-            } finally {
-                if (watchJob === self) {
-                    watchJob = null
-                    stopSelf()
-                }
-            }
-        }
-        if (restart) old?.cancel()
-    }
-
-    private suspend fun watchLoop() {
-        val ctx = applicationContext
+    suspend fun runWatch() {
+        val ctx = appCtx
         // Wires the root or wireless shell after a process restart, before any
         // command is sent to look for injectors.
         runCatching { Runtime.prepare(ctx) }
@@ -410,17 +378,98 @@ class GameCleanupService : Service() {
         } catch (_: Throwable) {
         }
     }
+}
+
+/**
+ * Foreground watcher for running mod sessions. When Android blocks this
+ * service from starting in the background, GameCleanup runs the same engine
+ * inside the app process instead.
+ */
+class GameCleanupService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var watchJob: Job? = null
+    @Volatile private var foregroundOk = false
+
+    override fun onCreate() {
+        super.onCreate()
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (nm.getNotificationChannel(CHANNEL) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL, "Goldeneyes mod cleanup", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notif: Notification = Notification.Builder(this, CHANNEL)
+            .setContentTitle("Goldeneyes")
+            .setContentText("Stopping mods automatically when a game closes")
+            .setSmallIcon(android.R.drawable.ic_menu_manage)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .build()
+        val started = try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIF, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(NOTIF, notif)
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+        if (!started) {
+            GameCleanup.startFallback(applicationContext)
+            stopSelf()
+            return
+        }
+        foregroundOk = true
+        GameCleanup.stopFallback()
+        runCatching { Runtime.restore(applicationContext) }
+        runCatching { TempRoot.restore(applicationContext) }
+        ensureWatch(false)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // A new session may arrive while the old loop is about to stop.
+        if (foregroundOk) ensureWatch(true)
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun ensureWatch(restart: Boolean) {
+        val old = watchJob
+        watchJob = scope.launch {
+            val self = currentCoroutineContext()[Job]
+            try {
+                CleanupEngine(applicationContext).runWatch()
+            } finally {
+                if (watchJob === self) {
+                    watchJob = null
+                    stopSelf()
+                }
+            }
+        }
+        if (restart) old?.cancel()
+    }
 
     companion object {
         private const val CHANNEL = "ge_cleanup"
         private const val NOTIF = 5
 
         fun start(ctx: Context) {
-            runCatching {
-                ctx.applicationContext.startForegroundService(
-                    Intent(ctx.applicationContext, GameCleanupService::class.java)
-                )
-            }
+            val app = ctx.applicationContext
+            val ok = runCatching {
+                app.startForegroundService(Intent(app, GameCleanupService::class.java))
+            }.isSuccess
+            if (ok) GameCleanup.stopFallback() else GameCleanup.startFallback(app)
         }
     }
 }

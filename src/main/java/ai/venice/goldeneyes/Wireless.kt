@@ -51,6 +51,8 @@ object Wireless {
 
     @Volatile private var adb: AdbLink? = null
     @Volatile private var lastPort = 0
+    @Volatile private var keyRejectPort = 0
+    @Volatile private var keyRejectAt = 0L
     @Volatile private var keep: Job? = null
     @Volatile private var gen = 0
     private val connectionLock = Any()
@@ -198,7 +200,12 @@ object Wireless {
         return try {
             AdbLink.connect("127.0.0.1", port, key.priv, key.pub, "goldeneyes", 1_500, 3_000)
         } catch (e: AdbLink.Refused) {
-            Log.d("adb port $port rejected the key: ${e.cause?.message ?: e.message}")
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (keyRejectPort != port || now - keyRejectAt > 60_000L) {
+                keyRejectPort = port
+                keyRejectAt = now
+                Log.d("adb port $port rejected the key: ${e.cause?.message ?: e.message}")
+            }
             refused?.add(e.message ?: "the headset rejected the key, pair again")
             // A saved port that rejects the key is stale. Drop it so the next
             // try asks the headset for its current port instead of this one.

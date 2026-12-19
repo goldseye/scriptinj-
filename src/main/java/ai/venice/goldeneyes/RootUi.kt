@@ -1184,10 +1184,17 @@ object QuestUpdate {
         val after = out.substringAfter("---", "")
         val disabled = before.lines().any { it.trim() == "package:$PKG" }
         val raw = after.lines().map { it.trim() }.firstOrNull { it == "0" || it == "1" || it == "null" } ?: "unknown"
-        val detail = "update service " + (if (disabled) "disabled" else "enabled") + ", system update setting " + flagLabel(raw)
+        val detail = when {
+            disabled && raw == "1" -> "update service off, system update setting off"
+            disabled -> "update service off, system update setting " + flagLabel(raw)
+            raw == "1" -> "system update setting off"
+            else -> "update service on, system update setting " + flagLabel(raw)
+        }
+        // When the system update setting is off, the Software update toggles in
+        // Settings are off too. Do not warn that updates are only partly off
+        // just because the updater package itself could not be disabled.
         return when {
-            disabled -> Info(St.OFF, "auto update is off", detail)
-            raw == "1" -> Info(St.PARTIAL, "update setting is off, update service still enabled", detail)
+            disabled || raw == "1" -> Info(St.OFF, "auto update is off", detail)
             raw == "0" || raw == "null" -> Info(St.ON, "auto update is on", detail)
             else -> Info(St.UNKNOWN, "could not read the update state", detail)
         }

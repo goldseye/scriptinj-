@@ -73,6 +73,13 @@ object Runtime {
      * otherwise a reason the user can act on.
      */
     private suspend fun acquire(ctx: Context): String? {
+        // Root is already up. Skip a fresh probe and temp root round trip on
+        // every attach, so adding mods does not stall for seconds.
+        if (Root.ready()) {
+            localRoot = true
+            if (!rootMode) setRoot(ctx, true)
+            return null
+        }
         if (Root.check(ctx)) {
             localRoot = true
             setRoot(ctx, true)
@@ -301,7 +308,7 @@ object Runtime {
         launchInjector(pid, SCRIPT, LOG)
         var alive = ""
         var n = 0
-        while (alive.isBlank() && n < 30) {
+        while (alive.isBlank() && n < 60) {
             delay(400)
             alive = injectorPid()
             n++

@@ -43,6 +43,8 @@ object StockGuard {
     const val LOG = "/data/local/tmp/.gg.log"
     private const val PREFS = "ge_stock_guard"
     private const val KEY_ON = "on"
+    internal const val FORCE_SPAWN_PKG = "com.playgilla.gilla"
+    internal const val SPAWN_TIMEOUT_MS = 45000L
 
     data class Info(
         val on: Boolean = true,
@@ -126,7 +128,7 @@ object StockGuard {
             Runtime.spawnWithScript(t.pkg, SCRIPT, LOG)
             var alive = ""
             var n = 0
-            while (alive.isBlank() && n < 25) {
+            while (alive.isBlank() && n < 60) {
                 delay(300)
                 alive = Runtime.injectorPid()
                 n++
@@ -341,6 +343,7 @@ class StockGuardService : Service() {
         }
         var knownPids: Set<String> = emptySet()
         var firstScan = true
+        var gillaSpawnDue = true
         // 0 = idle, 1 = spawn requested, 2 = attach requested
         var pendingMode = 0
         var pendingPkg = ""
@@ -421,7 +424,7 @@ class StockGuardService : Service() {
                         pendingPkg = ""
                         pendingOldPid = ""
                         pendingAt = 0
-                    } else if (now - pendingAt < 12000) {
+                    } else if (now - pendingAt < StockGuard.SPAWN_TIMEOUT_MS && (spawnGuard || now - pendingAt < 5000)) {
                         val label = byPkg[pendingPkg]?.label ?: pendingPkg
                         publish(
                             StockGuard.Info(
@@ -460,7 +463,7 @@ class StockGuardService : Service() {
                         pendingPkg = ""
                         pendingPid = ""
                         pendingAt = 0
-                    } else if (now - pendingAt < 5000) {
+                    } else if (now - pendingAt < 12000) {
                         val label = byPkg[pendingPkg]?.label ?: pendingPkg
                         if (snap.games.none { it.pid == pendingPid }) {
                             val closedPkg = pendingPkg
@@ -525,7 +528,7 @@ class StockGuardService : Service() {
                                 orphanGuardPkg = fp
                                 orphanGuardSince = now
                             }
-                            if (now - orphanGuardSince < 15000) {
+                            if (now - orphanGuardSince < StockGuard.SPAWN_TIMEOUT_MS) {
                                 val fl = byPkg[fp]?.label ?: fp
                                 lastNote = "starting $fl under the guard"
                                 publish(StockGuard.Info(on = true, active = true, pkg = fp, label = fl, note = lastNote))
@@ -627,13 +630,18 @@ class StockGuardService : Service() {
                                     }
                                 }
                                 val isNewNow = !wasFirst && ft.pid !in prevKnown
-                                val spawnBlockedNow = spawnBlockedPkg == ft.pkg && tick < spawnBlockedUntil
-                                val wantSpawn = isNewNow && !spawnBlockedNow
+                                // Gilla reads root early. Always start a fresh
+                                // guarded copy of it when hide root is on, even if
+                                // the watcher started while Gilla was already open.
+                                val gillaFresh = ft.pkg == StockGuard.FORCE_SPAWN_PKG && (isNewNow || gillaSpawnDue)
+                                val spawnBlockedNow = spawnBlockedPkg == ft.pkg && now < spawnBlockedUntil
+                                val wantSpawn = (isNewNow || gillaFresh) && !spawnBlockedNow
                                 val key = ft.pkg + (if (wantSpawn) "|s" else "|a")
                                 val err = if (stagedKey == key) "" else StockGuard.stage(app, ft.pkg, wantSpawn)
                                 if (err.isEmpty()) {
                                     stagedKey = key
                                     if (wantSpawn) {
+                                        if (ft.pkg == StockGuard.FORCE_SPAWN_PKG) gillaSpawnDue = false
                                         Runtime.spawnWithScript(ft.pkg, StockGuard.SCRIPT, StockGuard.LOG)
                                         pendingMode = 1
                                         pendingPkg = ft.pkg

@@ -45,13 +45,13 @@ const GE_LEVEL = $level;
 const GE_JAVA = $fullJava;
 const GE_PLAY = "$PLAY";
 const GE_DOLLAR = String.fromCharCode(36);
-const GE_GOT = GE_PKG === "com.playgilla.gilla";
+const GE_GOT = GE_PKG === "com.playgilla.gilla" || GE_LEVEL >= 1;
 const GE_MODS = [${nativeMods.joinToString(", ") { "\"$it\"" }}];
 const GE_MODS_WAIT = ["libil2cpp.so", "libunity.so", "libmono.so", "libmonobdwgc-2.0.so"];
-const GE_NOISE = /frida|ocularmigraine|golds\.script\.inj|gum-js|gumjs|gum-js-loop|\bgmain\b|pool-frida|\bgdbus\b|linjector|unityext|gadget|libhook|\.ge-live\.js|\.ge-menu\.json|re\.frida|\.g(?:maps|smaps|numa|cmd|comm|status|stat|tstatus|tcomm|pstatus|tcp6?|unix|minfo|mounts)(?:-[0-9]+)*\b|\.gps\d+\.tmp\b|ge-upload|ge-part|ge-next|ge-run|ge-tr-|\/data\/local\/tmp|\/data\/adb|debug_ramdisk|magisk|kernelsu|apatch|lsposed|zygisk|shamiko|libriru|\bksu\b|\.fs\b|\.fi\b|libgemod_/i;
+const GE_NOISE = /frida|ocularmigraine|golds\.script\.inj|ai\.venice\.goldeneyes|gum-js|gumjs|gum-js-loop|\bgmain\b|pool-frida|\bgdbus\b|linjector|unityext|gadget|libhook|\.ge-live\.js|\.ge-menu\.json|re\.frida|\.g(?:maps|smaps|numa|cmd|comm|status|stat|tstatus|tcomm|pstatus|tcp6?|unix|minfo|mounts|props|enforce|new)(?:-[0-9]+)*\b|\.gps\d+\.tmp\b|ge-upload|ge-part|ge-next|ge-run|ge-tr-|kugel|one_root|ge_one|uar466|com\.lumi\.singularity|dev\.verlari\.relapse|com\.singularity\.magisk|\/data\/local\/tmp|\/data\/adb|debug_ramdisk|magisk|kernelsu|apatch|lsposed|zygisk|shamiko|libriru|\bksu\b|\.fs\b|\.fi\b|libgemod_/i;
 const GE_THREAD_NOISE = /frida|gum|linjector|gadget|gmain|pool-frida|gdbus|unityext|libhook/i;
-const GE_HIDE_PATH = /frida|ocularmigraine|golds\.script\.inj|gameguardian|luckypatcher|lackypatch|lucky\.patcher|catch_\.me_\.if|sxbuIDfx|gum-js|gumjs|linjector|unityext|libhook|gadget|com\.lumi\.singularity|dev\.verlari\.relapse|com\.singularity\.magisk|me\.bmax\.apatch|org\.lsposed\.manager|io\.github\.lsposed\.manager|io\.github\.lsposed\.lspatch|\.ge-live\.js|\.ge-menu\.json|ge-upload-|ge-part-|ge-next-|ge-run-|ge-tr-|\.g(?:maps|smaps|numa|cmd|comm|status|stat|tstatus|tcomm|pstatus|tcp6?|unix|minfo|mounts)(?:-[0-9]+)*\b|\.gps\d+\.tmp\b|(?:^|\/)(?:\.fs|\.fi|\.s\.js|\.fi\.log|\.gm|\.sp\.js|\.sp\.log|re\.frida(?:\.server)?)(?:\/|\b)|(?:^|\/)(?:system|vendor|odm|product|system_ext)\/(?:x?bin|sbin)\/(?:su|daemonsu|busybox)(?:\/|\b)|(?:^|\/)system\/bin\/\.ext(?:\/|\b)|(?:^|\/)system\/usr\/we-need-root(?:\/|\b)|(?:^|\/)system\/bin\/failsafe\/su(?:\/|\b)|(?:^|\/)system\/sd\/xbin\/su(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:app|priv-app)\/[^\/]*(?:superuser|supersu|magisk|kernelsu|kingroot|rootcloak)[^\/]*\.apk(?:\/|\b)|(?:^|\/)sbin\/su(?:\/|\b)|(?:^|\/)su\/bin\/su(?:\/|\b)|(?:^|\/)debug_ramdisk(?:\/|\b)|(?:^|\/)data\/local\/(?:x?bin\/)?su(?:\/|\b)|(?:^|\/)data\/local\/x?bin\/daemonsu(?:\/|\b)|(?:^|\/)system\/(?:app|priv-app)\/Superuser\.apk(?:\/|\b)|(?:^|\/)data\/adb(?:\/|\b)|(?:^|\/)data\/local\/tmp(?:\/|\b)|(?:^|\/)dev\/\.?magisk(?:\/|\b)|(?:^|\/)[^\/]*magisk[^\/]*(?:\/|\b)|(?:^|\/)[^\/]*(?:kernelsu|ksud|\.ksu)[^\/]*(?:\/|\b)|libgemod_/i;
-const GE_HIDE_NAME = /^(su|daemonsu|busybox|magisk|magiskhide|magiskd|magiskinit|magiskpolicy|resetprop|ksud|kernelsu|apatch|apatch[._-].*|.*[._-]apatch[._-].*|.*lsposed.*|.*zygisk.*|.*shamiko.*|libriru.*|riru|riru[._-].*|.*[._-]riru[._-].*|superuser\.apk|.*gameguardian.*|.*luckypatcher.*|.*lackypatch.*|.*catch_\.me_.*|.*sxbuIDfx.*|.*frida.*|.*unityext.*|ocularmigraine.*|golds\.script\.inj|\.magisk.*|\.ksu.*|ge-tr-.*|\.ge-.*|re\.frida.*|\.g(?:maps|smaps|numa|cmd|comm|status|stat|tstatus|tcomm|pstatus|tcp6?|unix|minfo|mounts)(?:-[0-9]+)*|\.gps\d+\.tmp|\.fi|\.fs|\.s\.js|\.fi\.log|\.gm|\.sp\.js|\.sp\.log|libgemod_.*)$/i;
+const GE_HIDE_PATH = /frida|ocularmigraine|golds\.script\.inj|ai\.venice\.goldeneyes|gameguardian|luckypatcher|lackypatch|lucky\.patcher|catch_\.me_\.if|sxbuIDfx|gum-js|gumjs|linjector|unityext|libhook|gadget|com\.lumi\.singularity|dev\.verlari\.relapse|com\.singularity\.magisk|me\.bmax\.apatch|org\.lsposed\.manager|io\.github\.lsposed\.manager|io\.github\.lsposed\.lspatch|\.ge-live\.js|\.ge-menu\.json|ge-upload-|ge-part-|ge-next-|ge-run-|ge-tr-|(?:^|\/)(?:kugel|one_root|ge_one|uar466)(?:[\/._-]|$)|com\.kugel[^\/]*(?:\/|\b)|\.g(?:maps|smaps|numa|cmd|comm|status|stat|tstatus|tcomm|pstatus|tcp6?|unix|minfo|mounts|props|enforce|new)(?:-[0-9]+)*\b|\.gps\d+\.tmp\b|(?:^|\/)(?:\.fs|\.fi|\.s\.js|\.fi\.log|\.gm|\.sp\.js|\.sp\.log|re\.frida(?:\.server)?)(?:\/|\b)|(?:^|\/)(?:system|vendor|odm|product|system_ext)\/(?:x?bin|sbin)\/(?:su|daemonsu|busybox)(?:\/|\b)|(?:^|\/)system\/bin\/\.ext(?:\/|\b)|(?:^|\/)system\/usr\/we-need-root(?:\/|\b)|(?:^|\/)system\/bin\/failsafe\/su(?:\/|\b)|(?:^|\/)system\/sd\/xbin\/su(?:\/|\b)|(?:^|\/)(?:system|vendor)\/(?:app|priv-app)\/[^\/]*(?:superuser|supersu|magisk|kernelsu|kingroot|rootcloak)[^\/]*\.apk(?:\/|\b)|(?:^|\/)sbin\/su(?:\/|\b)|(?:^|\/)su\/bin\/su(?:\/|\b)|(?:^|\/)debug_ramdisk(?:\/|\b)|(?:^|\/)data\/local\/(?:x?bin\/)?su(?:\/|\b)|(?:^|\/)data\/local\/x?bin\/daemonsu(?:\/|\b)|(?:^|\/)system\/(?:app|priv-app)\/Superuser\.apk(?:\/|\b)|(?:^|\/)data\/(?:adb|misc\/adb)(?:\/|\b)|(?:^|\/)data\/local\/tmp(?:\/|\b)|(?:^|\/)dev\/\.?magisk(?:\/|\b)|(?:^|\/)[^\/]*magisk[^\/]*(?:\/|\b)|(?:^|\/)[^\/]*(?:kernelsu|ksud|\.ksu)[^\/]*(?:\/|\b)|libgemod_/i;
+const GE_HIDE_NAME = /^(su|daemonsu|busybox|magisk|magiskhide|magiskd|magiskinit|magiskpolicy|resetprop|ksud|kernelsu|apatch|apatch[._-].*|.*[._-]apatch[._-].*|.*lsposed.*|.*zygisk.*|.*shamiko.*|libriru.*|riru|riru[._-].*|.*[._-]riru[._-].*|superuser\.apk|.*gameguardian.*|.*luckypatcher.*|.*lackypatch.*|.*catch_\.me_.*|.*sxbuIDfx.*|.*frida.*|.*unityext.*|ocularmigraine.*|golds\.script\.inj|ai\.venice\.goldeneyes.*|\.magisk.*|\.ksu.*|ge-tr-.*|\.ge-.*|kugel.*|one_root.*|ge_one.*|.*(?:lumi\.singularity|verlari\.relapse|singularity\.magisk).*|.*uar466.*|re\.frida.*|\.g(?:maps|smaps|numa|cmd|comm|status|stat|tstatus|tcomm|pstatus|tcp6?|unix|minfo|mounts|props|enforce|new)(?:-[0-9]+)*|\.gps\d+\.tmp|\.fi|\.fs|\.s\.js|\.fi\.log|\.gm|\.sp\.js|\.sp\.log|libgemod_.*)$/i;
 const GE_ROOT_PKGS = [
   'com.topjohnwu.magisk', 'io.github.huskydg.magisk', 'io.github.vvb2060.magisk',
   'com.noshufou.android.su', 'com.noshufou.android.su.elite', 'eu.chainfire.supersu',
@@ -72,10 +72,15 @@ const GE_ROOT_PKGS = [
   'com.rifsxd.ksunext.debug', 'me.weishu.kernelsu.debug',
   'com.gameguardian', 'com.gameguardian.pro', 'com.gameguardian.free',
   'com.lucky.patcher', 'com.luckypatcher', 'org.gameguardian',
+  'com.kingoroot.supersu', 'com.kingoroot.free', 'com.mgyun.shua.su', 'com.qihoo.root',
+  'com.zhiqupk.root', 'com.baidu.root', 'com.shuame.rootgenius', 'com.dianxinos.superuser',
+  'com.bitcrack.android.rootchecker', 'com.luckypatchers', 'ru.koalexpert.servicecontroll',
   'catch_.me_.if_.you_.can_', 'ru.sxbuIDfx.pFSOyagrF'
 ];
+// Package names of root and cheat apps are also hidden as folders and files.
+const GE_ROOT_PKG_RE = new RegExp('(?:^|/)(?:' + GE_ROOT_PKGS.map(function (p) { return p.split('.').join('[.]'); }).join('|') + ')(?:-[A-Za-z0-9_.-]+)?(?:/|' + String.fromCharCode(36) + ')', 'i');
 // Patcher, mod menu helper and Frida packages are hidden from the game.
-const GE_HIDE_PKG = /^(golds\.script\.inj|ai\.venice\.goldeneyes|.*ocularmigraine.*|re\.frida.*|.*frida.*|com\.petermg\..*|com\.gameguardian.*|com\.lucky\.patcher.*|com\.luckypatcher.*|org\.gameguardian.*|catch_\.me_\.if_\.you_\.can_.*|ru\.sxbuIDfx\.pFSOyagrF.*)$/i;
+const GE_HIDE_PKG = /^(golds\.script\.inj|ai\.venice\.goldeneyes|.*ocularmigraine.*|re\.frida.*|.*frida.*|com\.petermg\..*|com\.gameguardian.*|com\.lucky\.patcher.*|com\.luckypatcher.*|org\.gameguardian.*|catch_\.me_\.if_\.you_\.can_.*|ru\.sxbuIDfx\.pFSOyagrF.*|.*kugel.*|.*one_root.*|.*ge_one.*|.*uar466.*)$/i;
 function geHidePkg(n) {
   try {
     const s = String(n);
@@ -102,13 +107,32 @@ const GE_PROPS = {
   'ro.build.selinux': '1',
   'service.adb.tcp.port': '',
   'persist.adb.tcp.port': '',
+  'service.adb.tls_server.enable': '0',
+  'service.adb.tls_server.port': '',
+  'persist.adb.tls_server.enable': '0',
+  'persist.adb.tls_server.port': '',
+  'ro.system.build.type': 'user',
+  'ro.vendor.build.type': 'user',
+  'ro.product.build.type': 'user',
+  'ro.odm.build.type': 'user',
+  'ro.system_ext.build.type': 'user',
+  'ro.system.build.tags': 'release-keys',
+  'ro.vendor.build.tags': 'release-keys',
+  'ro.product.build.tags': 'release-keys',
+  'ro.odm.build.tags': 'release-keys',
+  'ro.system.build.debuggable': '0',
+  'ro.vendor.build.debuggable': '0',
+  'service.adb.listen_addrs': '',
+  'persist.sys.usb.config': 'none',
+  'sys.usb.config': 'none',
+  'sys.usb.state': 'none',
   'init.svc.adbd': 'stopped',
   'init.svc.su': 'stopped',
   'init.svc.daemonsu': 'stopped',
   'init.svc.magisk': 'stopped',
   'init.svc.ksud': 'stopped'
 };
-const GE_PROP_NOISE = /magisk|kernelsu|ksud|\bksu\b|daemonsu|superuser|rootcloak|resetprop|apatch|lsposed|zygisk|shamiko|riru|frida|gadget|ocularmigraine|golds\.script\.inj|re\.frida|relapse|singularity|one_root|ge_one/i;
+const GE_PROP_NOISE = /magisk|kernelsu|ksud|\bksu\b|daemonsu|superuser|rootcloak|resetprop|apatch|lsposed|zygisk|shamiko|riru|frida|gadget|ocularmigraine|golds\.script\.inj|re\.frida|relapse|singularity|one_root|ge_one|kugel|kugel_q2|ge_kugel|uar466/i;
 function gePropFake(key, real) {
   try {
     const k = String(key || '');
@@ -138,6 +162,7 @@ let geCommTmp = null;
 let geCommPtr = null;
 let geTmpMap = {};
 let geLastScrubAt = 0;
+let geScrubBusy = false;
 let geRenameFn = null;
 let geCPtrCache = {};
 let geSelfExePtr = null;
@@ -158,6 +183,7 @@ let geCmdFakePtrs = {};
 let geInternalTid = -1;
 
 globalThis.__geGuardActive = true;
+globalThis.__geGuardJavaRoot = false;
 
 function geExport(name) {
   try { const p = Module.getGlobalExportByName(name); if (p) return p; } catch (e) {}
@@ -305,7 +331,12 @@ function geWriteText(path, text) {
 
 function geHidePath(p) {
   if (typeof p !== 'string' || !p) return false;
-  try { return GE_HIDE_PATH.test(p); } catch (e) { return false; }
+  try { return GE_HIDE_PATH.test(p) || GE_ROOT_PKG_RE.test(p); } catch (e) { return false; }
+}
+
+function geHideNameAny(n) {
+  if (typeof n !== 'string' || !n) return false;
+  try { return GE_HIDE_NAME.test(n) || GE_ROOT_PKG_RE.test(n); } catch (e) { return false; }
 }
 
 function geProcPath(p, leaf) {
@@ -416,6 +447,9 @@ function geTcpClean(raw) {
     for (const l of lines) {
       if (!l) continue;
       if (l.indexOf('local_address') >= 0) { out.push(l); continue; }
+      // Any LISTEN socket could be a helper or adbd. Hide all of them.
+      const tf = l.trim().split(/\s+/);
+      if (tf.length > 3 && tf[3] === '0A') continue;
       // Hide every loopback socket, in any state, on IPv4 and IPv6. This
       // covers the helper listener and its random port connections.
       if (/\s0100007F:[0-9A-F]{4}\s/.test(l)) continue;
@@ -434,7 +468,7 @@ function geUnixClean(raw) {
     const lines = raw.split('\n');
     for (const l of lines) {
       if (!l) continue;
-      if (/frida|gum-js|gumjs|linjector|re\.frida|unityext|libhook|gadget|magisk|kernelsu|ksud|apatch|lsposed|zygisk|shamiko|libriru|debug_ramdisk|\/data\/adb|\/data\/local\/tmp|singularity|relapse/i.test(l)) continue;
+      if (GE_NOISE.test(l) || geHidePath(l) || /adb|adbd/i.test(l)) continue;
       out.push(l);
     }
     return out.join('\n') + '\n';
@@ -447,7 +481,7 @@ function geMountClean(raw) {
     const lines = raw.split('\n');
     for (const l of lines) {
       if (!l) continue;
-      if (/magisk|kernelsu|ksu|frida|gadget|libhook|unityext|re\.frida|debug_ramdisk|failsafe|ge-tr-|\/data\/adb|\/data\/local\/tmp|\/data\/local\/su|\/system\/bin\/\.ext/i.test(l) || geHidePath(l)) continue;
+      if (GE_NOISE.test(l) || /magisk|kernelsu|ksu|frida|gadget|libhook|unityext|re\.frida|debug_ramdisk|failsafe|ge-tr-|\/data\/adb|\/data\/local\/tmp|\/data\/local\/su|\/system\/bin\/\.ext/i.test(l) || geHidePath(l)) continue;
       out.push(l);
     }
     return out.join('\n') + '\n';
@@ -456,7 +490,7 @@ function geMountClean(raw) {
 
 function geMapKeepLine(l) {
   if (!l) return false;
-  if (GE_NOISE.test(l) || GE_HIDE_PATH.test(l)) return false;
+  if (GE_NOISE.test(l) || GE_HIDE_PATH.test(l) || GE_ROOT_PKG_RE.test(l)) return false;
   if (GE_LEVEL >= 2 && l.indexOf('/memfd:') >= 0) return false;
   if (GE_LEVEL >= 1) {
     const fm = /^\S+\s+(....)\s+\S+\s+\S+\s+\d+\s*(.*)$/.exec(l);
@@ -503,7 +537,10 @@ function geScrubSmapsText(raw) {
 }
 
 function geScrubProc() {
+  if (geScrubBusy) return;
+  geScrubBusy = true;
   geLastScrubAt = Date.now();
+  try {
   const base = geBase();
   try { geEnforcePtr = geTmpPtr('enforce', '1\n'); } catch (e) {}
   let mapsNow = '';
@@ -577,12 +614,17 @@ function geScrubProc() {
       if (geMountsPtr === null) geMountsPtr = Memory.allocUtf8String(geMountsTmp);
     }
   } catch (e) {}
+  } finally {
+    geScrubBusy = false;
+    if (geMapsPtr === null) geLastScrubAt = Date.now() - 80;
+  }
 }
 
 // Rebuilds the scrubbed proc files before a game reads them, so a spawn
 // guard never answers with a snapshot from before the game loaded its libs.
 function geEnsureScrub() {
   try {
+    if (geScrubBusy) return;
     if (Date.now() - geLastScrubAt < 120) return;
     geScrubProc();
   } catch (e) {}
@@ -632,11 +674,12 @@ function geSwapPath(args, idx, s) {
     if (pc[2] === 'exe') { if (geSelfExePtr) args[idx] = geSelfExePtr; return; }
     if (geHideCommFile() && geCommPtr) { args[idx] = geCommPtr; return; }
   }
-  if (geProcPath(s, 'maps')) { if (geMapsPtr) args[idx] = geMapsPtr; return; }
-  if (geProcPath(s, 'smaps')) { if (geSmapsPtr) args[idx] = geSmapsPtr; return; }
-  if (geProcPath(s, 'status')) { if (geStatusPtr) args[idx] = geStatusPtr; return; }
+  if (geProcPath(s, 'maps')) { if (!geMapsPtr) geEnsureScrub(); if (geMapsPtr) args[idx] = geMapsPtr; return; }
+  if (geProcPath(s, 'smaps')) { if (!geSmapsPtr) geEnsureScrub(); if (geSmapsPtr) args[idx] = geSmapsPtr; return; }
+  if (geProcPath(s, 'status')) { if (!geStatusPtr) geEnsureScrub(); if (geStatusPtr) args[idx] = geStatusPtr; return; }
   const net = /^\/proc\/(?:self|thread-self|\d+)\/net\/(tcp|tcp6|unix)$/.exec(s);
   if (net) {
+    if (!geTcpPtr) geEnsureScrub();
     if (net[1] === 'tcp' && geTcpPtr) { args[idx] = geTcpPtr; return; }
     if (net[1] === 'tcp6' && geTcp6Ptr) { args[idx] = geTcp6Ptr; return; }
     if (net[1] === 'unix' && geUnixPtr) { args[idx] = geUnixPtr; return; }
@@ -649,9 +692,9 @@ function geSwapPath(args, idx, s) {
     if (geEnforcePtr) args[idx] = geEnforcePtr;
     return;
   }
-  if (s === '/etc/mtab') { if (geMountsPtr) args[idx] = geMountsPtr; return; }
-  if (geProcPath(s, 'mountinfo')) { if (geMountInfoPtr) args[idx] = geMountInfoPtr; return; }
-  if (geProcPath(s, 'mounts')) { if (geMountsPtr) args[idx] = geMountsPtr; return; }
+  if (s === '/etc/mtab') { if (!geMountsPtr) geEnsureScrub(); if (geMountsPtr) args[idx] = geMountsPtr; return; }
+  if (geProcPath(s, 'mountinfo')) { if (!geMountInfoPtr) geEnsureScrub(); if (geMountInfoPtr) args[idx] = geMountInfoPtr; return; }
+  if (geProcPath(s, 'mounts')) { if (!geMountsPtr) geEnsureScrub(); if (geMountsPtr) args[idx] = geMountsPtr; return; }
   if (/^\/proc\/(?:self|thread-self|\d+)(?:\/task\/\d+)?\/numa_maps$/.test(s)) {
     try {
       const rawN = geReadText(s);
@@ -739,6 +782,7 @@ function gePathHook(name, idx) {
 function geHookSyscall() {
   const fn = geExport('syscall');
   if (!fn) return;
+  let geSysFalse = null;
   try {
     Interceptor.attach(fn, {
       onEnter: function (args) {
@@ -746,6 +790,18 @@ function geHookSyscall() {
         try {
           if (geIsInternal()) return;
           const nr = args[0].toInt32();
+          if (nr === 221 || nr === 281) {
+            const pi = nr === 221 ? 1 : 2;
+            const ep = args[pi];
+            if (ep && !ep.isNull()) {
+              const es = ep.readUtf8String(1024);
+              if (es && GE_ROOT_EXE.test(es)) {
+                if (geSysFalse === null) geSysFalse = Memory.allocUtf8String('/system/bin/false');
+                args[pi] = geSysFalse;
+              }
+            }
+            return;
+          }
           let idx = -1;
           // arm64: openat 56, faccessat 48, faccessat2 439, readlinkat 78,
           // newfstatat 79, statx 291. every one takes dirfd then pathname.
@@ -1019,13 +1075,13 @@ function geFakeCmd(cmd) {
       return null;
     }
     if (/^(?:[^\s;|&]*\/)?mount(?:\s+-l)?$/i.test(c)) {
-      return 'mount 2>/dev/null | grep -vi -e magisk -e kernelsu -e ksud -e ksu -e frida -e debug_ramdisk -e failsafe -e /data/adb -e /data/local -e /system/bin/su -e /sbin/su -e apatch -e lsposed -e zygisk -e shamiko -e riru';
+      return 'mount 2>/dev/null | grep -vi -e magisk -e kernelsu -e ksud -e ksu -e frida -e debug_ramdisk -e failsafe -e /data/adb -e /data/local -e /system/bin/su -e /sbin/su -e apatch -e lsposed -e zygisk -e shamiko -e riru -e kugel -e one_root -e ge_one -e relapse -e singularity -e uar466 -e ge-tr- -e gmaps -e gsmaps -e gstatus -e gtcp -e gunix -e gminfo -e gmounts -e gcmd -e gcomm -e gprops -e genforce -e gnew';
     }
     if (/^(?:[^\s;|&]*\/)?ps(?:\s+[-A-Za-z0-9=]+)*$/i.test(c)) {
-      return c + ' 2>/dev/null | grep -vi -e frida -e magisk -e kernelsu -e ksud -e daemonsu -e debug_ramdisk -e golds.script.inj -e ai.venice.goldeneyes -e ocularmigraine -e com.lumi.singularity -e dev.verlari.relapse -e unityext -e libhook -e gadget -e apatch -e lsposed -e zygisk -e shamiko -e riru';
+      return c + ' 2>/dev/null | grep -vi -e frida -e magisk -e kernelsu -e ksud -e daemonsu -e debug_ramdisk -e golds.script.inj -e ai.venice.goldeneyes -e ocularmigraine -e com.lumi.singularity -e dev.verlari.relapse -e unityext -e libhook -e gadget -e apatch -e lsposed -e zygisk -e shamiko -e riru -e kugel -e one_root -e ge_one -e uar466 -e ge-tr- -e /data/local/tmp -e .ge-live -e .ge-menu -e gmaps -e gsmaps -e gstatus -e gtcp -e gunix -e gminfo -e gmounts -e gcmd -e gcomm -e gprops -e genforce -e gnew';
     }
     if (/^(?:[^\s;|&]*\/)?(?:pm|cmd\s+package)\s+list\s+packages(?:\s+[-A-Za-z0-9]+)*$/i.test(c)) {
-      return c + ' 2>/dev/null | grep -vi -e magisk -e kernelsu -e ksud -e singularit -e relapse -e golds.script.inj -e ai.venice.goldeneyes -e ocularmigraine -e lackypatch -e luckypatcher -e gameguardian -e catch_.me -e sxbuIDfx -e superuser -e chainfire -e topjohnwu -e apatch -e lsposed -e zygisk -e shamiko -e riru';
+      return c + ' 2>/dev/null | grep -vi -e magisk -e kernelsu -e ksud -e singularit -e relapse -e golds.script.inj -e ai.venice.goldeneyes -e ocularmigraine -e lackypatch -e luckypatcher -e gameguardian -e catch_.me -e sxbuIDfx -e superuser -e chainfire -e topjohnwu -e apatch -e lsposed -e zygisk -e shamiko -e riru -e kingoroot -e qihoo -e mgyun -e shuame -e rootgenius -e dianxinos -e bitcrack -e koalexpert -e luckypatchers';
     }
   } catch (e) {}
   return null;
@@ -1115,7 +1171,7 @@ function geHookReaddir() {
             if (!ret || ret.isNull()) return;
             const p = ret.add(19);
             const nm = p.readCString();
-            if (nm && nm.length >= 2 && nm.length <= 255 && GE_HIDE_NAME.test(nm)) p.writeUtf8String('sh');
+            if (nm && nm.length >= 2 && nm.length <= 255 && geHideNameAny(nm)) p.writeUtf8String('sh');
           } catch (e) {}
         }
       });
@@ -1277,15 +1333,60 @@ function geGotReaddir(name) {
   if (!fn) return null;
   const cb = new NativeCallback(function (d) {
     try {
-      const r = fn(d);
-      if (r && !r.isNull() && !geIsInternal()) {
+      if (geIsInternal()) return fn(d);
+      for (let i = 0; i < 4096; i++) {
+        const r = fn(d);
+        if (!r || r.isNull()) return r;
         const np = r.add(19);
         const nm = np.readCString();
-        if (nm && nm.length >= 2 && nm.length <= 255 && GE_HIDE_NAME.test(nm)) np.writeUtf8String('sh');
+        if (nm && nm.length >= 2 && nm.length <= 255 && geHideNameAny(nm)) continue;
+        return r;
       }
-      return r;
+      return ptr(0);
     } catch (e) { return ptr(0); }
   }, 'pointer', ['pointer']);
+  return geGotAdd(name, cb);
+}
+
+// scandir fills a NULL ended array of dirent pointers. Drop hidden names from
+// that array, so a game listing its own folder never sees the guard files.
+function geGotScandir(name, pathIdx, types) {
+  if (geGotCbs[name]) return geGotCbs[name];
+  const fn = geGotFn(name, 'int', types);
+  if (!fn) return null;
+  const n = types.length;
+  const listIdx = pathIdx + 1;
+  const cb = new NativeCallback(function (a0, a1, a2, a3, a4) {
+    const a = [a0, a1, a2, a3, a4];
+    try {
+      geGotSwap(a, pathIdx);
+      const r = geNum(n === 4 ? fn(a[0], a[1], a[2], a[3]) : fn(a[0], a[1], a[2], a[3], a[4]));
+      if (r > 0 && !geIsInternal()) {
+        const nl = a[listIdx];
+        if (nl && !nl.isNull()) {
+          const sz = Process.pointerSize;
+          let keep = 0;
+          for (let i = 0; i < r; i++) {
+            const ent = nl.add(i * sz).readPointer();
+            let hidden = false;
+            try {
+              if (ent && !ent.isNull()) {
+                const nm = ent.add(19).readCString();
+                if (nm && nm.length >= 2 && nm.length <= 255 && geHideNameAny(nm)) hidden = true;
+              }
+            } catch (e) {}
+            if (!hidden) {
+              if (keep !== i) nl.add(keep * sz).writePointer(ent);
+              keep++;
+            }
+          }
+          nl.add(keep * sz).writePointer(ptr(0));
+          return keep;
+        }
+      }
+      return r;
+    } catch (e) { return -1; }
+  }, 'int', types);
   return geGotAdd(name, cb);
 }
 
@@ -1332,6 +1433,11 @@ function geGotDlsym(name) {
   return geGotAdd(name, cb);
 }
 
+function gePortBlocked(port) {
+  return (port >= 27040 && port <= 27060) || port === 5555 || port === 5556 || port === 5557 ||
+    port === 5037 || port === 5039 || port === 8700 || port === 23946;
+}
+
 function geGotConnect(name) {
   if (geGotCbs[name]) return geGotCbs[name];
   const fn = geGotFn(name, 'int', ['int', 'pointer', 'uint']);
@@ -1342,12 +1448,90 @@ function geGotConnect(name) {
         const fam = addr.readU16();
         if (fam === 2 || fam === 10) {
           const port = (addr.add(2).readU8() << 8) | addr.add(3).readU8();
-          if (port >= 27040 && port <= 27060) return -1;
+          if (gePortBlocked(port)) return -1;
         }
       }
     } catch (e) {}
     try { return geNum(fn(fd, addr, len)); } catch (e2) { return -1; }
   }, 'int', ['int', 'pointer', 'uint']);
+  return geGotAdd(name, cb);
+}
+
+let geFalseReq = null;
+function geFalsePath() {
+  if (!geFalseReq) geFalseReq = Memory.allocUtf8String('/system/bin/false');
+  return geFalseReq;
+}
+
+function geGotArgvRoot(argvPtr) {
+  try {
+    if (!argvPtr || argvPtr.isNull()) return false;
+    const sz = Process.pointerSize;
+    for (let i = 0; i < 4; i++) {
+      const a = argvPtr.add(sz * i).readPointer();
+      if (!a || a.isNull()) break;
+      const s = a.readUtf8String(1024) || '';
+      if (s && geIsRootCmd(s, 0)) return true;
+    }
+  } catch (e) {}
+  return false;
+}
+
+function geGotShell(name) {
+  if (geGotCbs[name]) return geGotCbs[name];
+  const isPopen = name === 'popen';
+  const fn = geGotFn(name, isPopen ? 'pointer' : 'int', isPopen ? ['pointer', 'pointer'] : ['pointer']);
+  if (!fn) return null;
+  const cb = new NativeCallback(function (a0, a1) {
+    let cmd = a0;
+    try {
+      if (a0 && !a0.isNull() && !geIsInternal() && !gePropBusy) {
+        const s = a0.readUtf8String(4096) || '';
+        if (s) {
+          if (geIsRootCmd(s, 0)) cmd = geFalsePath();
+          else {
+            const fake = geFakeCmd(s);
+            if (fake) cmd = geCStr(fake);
+          }
+        }
+      }
+    } catch (e) {}
+    try { return isPopen ? fn(cmd, a1) : fn(cmd); }
+    catch (e2) { return isPopen ? ptr(0) : -1; }
+  }, isPopen ? 'pointer' : 'int', isPopen ? ['pointer', 'pointer'] : ['pointer']);
+  return geGotAdd(name, cb);
+}
+
+function geGotExec(name, ret, types, pathIdx, argvIdx) {
+  if (geGotCbs[name]) return geGotCbs[name];
+  const fn = geGotFn(name, ret, types);
+  if (!fn) return null;
+  const n = types.length;
+  const cb = new NativeCallback(function (a0, a1, a2, a3, a4, a5) {
+    const a = [a0, a1, a2, a3, a4, a5];
+    try {
+      if (!geIsInternal()) {
+        const p = a[pathIdx];
+        if (p && !p.isNull()) {
+          const s = p.readUtf8String(1024) || '';
+          if (GE_ROOT_EXE.test(s) || (argvIdx >= 0 && geGotArgvRoot(a[argvIdx]))) a[pathIdx] = geFalsePath();
+        }
+      }
+      if (n === 2) return fn(a[0], a[1]);
+      if (n === 3) return fn(a[0], a[1], a[2]);
+      if (n === 4) return fn(a[0], a[1], a[2], a[3]);
+      if (n === 5) return fn(a[0], a[1], a[2], a[3], a[4]);
+      return fn(a[0], a[1], a[2], a[3], a[4], a[5]);
+    } catch (e) {
+      try {
+        if (n === 2) return fn(a0, a1);
+        if (n === 3) return fn(a0, a1, a2);
+        if (n === 4) return fn(a0, a1, a2, a3);
+        if (n === 5) return fn(a0, a1, a2, a3, a4);
+        return fn(a0, a1, a2, a3, a4, a5);
+      } catch (e2) { return -1; }
+    }
+  }, ret, types);
   return geGotAdd(name, cb);
 }
 
@@ -1360,7 +1544,15 @@ function geGotSyscall(name) {
       if (geIsInternal()) return geNum(fn(p0, p1, p2, p3, p4, p5, p6));
       const nr = gePtrInt(p0);
       const a = [p0, p1, p2, p3, p4, p5, p6];
-      if (nr === 56 || nr === 48 || nr === 439 || nr === 437 || nr === 78 || nr === 79 || nr === 291) geGotSwap(a, 2);
+      if (nr === 221 || nr === 281) {
+        const pi = nr === 221 ? 1 : 2;
+        const ai = nr === 221 ? 2 : 3;
+        const pp = a[pi];
+        if (pp && !pp.isNull()) {
+          const s = pp.readUtf8String(1024) || '';
+          if (GE_ROOT_EXE.test(s) || geGotArgvRoot(a[ai])) a[pi] = geFalsePath();
+        }
+      } else if (nr === 56 || nr === 48 || nr === 439 || nr === 437 || nr === 78 || nr === 79 || nr === 291) geGotSwap(a, 2);
       const r = geNum(fn(a[0], a[1], a[2], a[3], a[4], a[5], a[6]));
       if (nr === 78 && r > 0 && a[3] && !a[3].isNull()) {
         const cap = gePtrInt(a[4]);
@@ -1500,8 +1692,8 @@ function geGotMakeCb(name) {
     case 'access': return geGotPath(name, 'int', ['pointer', 'int'], 0);
     case 'faccessat': case 'faccessat2': return geGotPath(name, 'int', ['int', 'pointer', 'int', 'int'], 1);
     case 'opendir': return geGotPath(name, 'pointer', ['pointer'], 0);
-    case 'scandir': return geGotPath(name, 'int', ['pointer', 'pointer', 'pointer', 'pointer'], 0);
-    case 'scandirat': return geGotPath(name, 'int', ['int', 'pointer', 'pointer', 'pointer', 'pointer'], 1);
+    case 'scandir': return geGotScandir(name, 0, ['pointer', 'pointer', 'pointer', 'pointer']);
+    case 'scandirat': return geGotScandir(name, 1, ['int', 'pointer', 'pointer', 'pointer', 'pointer']);
     case 'realpath': return geGotPath(name, 'pointer', ['pointer', 'pointer'], 0);
     case 'canonicalize_file_name': return geGotPath(name, 'pointer', ['pointer'], 0);
     case 'readlink': return geGotReadlink(name, 0, 1, 2, ['pointer', 'pointer', 'size_t']);
@@ -1511,6 +1703,10 @@ function geGotMakeCb(name) {
     case 'dlopen': return geGotPath(name, 'pointer', ['pointer', 'int'], 0);
     case 'dlsym': return geGotDlsym(name);
     case 'connect': return geGotConnect(name);
+    case 'system': case 'popen': return geGotShell(name);
+    case 'execve': return geGotExec(name, 'int', ['pointer', 'pointer', 'pointer'], 0, 1);
+    case 'execv': case 'execvp': case 'execvpe': return geGotExec(name, 'int', ['pointer', 'pointer'], 0, 1);
+    case 'posix_spawn': case 'posix_spawnp': return geGotExec(name, 'int', ['pointer', 'pointer', 'pointer', 'pointer', 'pointer', 'pointer'], 1, 4);
     case 'syscall': return geGotSyscall(name);
     case '__system_property_get': return geGotPropGet(name);
     case '__system_property_find': return geGotPropFind(name);
@@ -1622,13 +1818,38 @@ function geInstallHooks() {
   geHookExec();
 }
 
+// Java streams do not go through the game's GOT, so redirect hidden and proc
+// files to the guard's scrubbed copies before Java opens them.
+function geProcRedirect(p) {
+  try {
+    if (geIsInternal()) return null;
+    const s = String(p || '');
+    if (!s) return null;
+    if (geHidePath(s)) return '/ge-missing-7f3a';
+    if (s.indexOf('/proc/') !== 0 && s !== '/etc/mtab' && s !== '/sys/fs/selinux/enforce') return null;
+    if (s === '/sys/fs/selinux/enforce') {
+      if (!geEnforcePtr) geEnforcePtr = geTmpPtr('enforce', '1\n');
+      return geEnforcePtr ? geBase() + '/.genforce' : '/ge-missing-7f3a';
+    }
+    if (geProcPath(s, 'maps')) { if (!geMapsPtr) geEnsureScrub(); return geMapsPtr ? geMapsTmp : null; }
+    if (geProcPath(s, 'smaps')) { if (!geSmapsPtr) geEnsureScrub(); return geSmapsPtr ? geSmapsTmp : null; }
+    if (geProcPath(s, 'status')) { if (!geStatusPtr) geEnsureScrub(); return geStatusPtr ? geStatusTmp : null; }
+    if (s === '/etc/mtab' || geProcPath(s, 'mounts')) { if (!geMountsPtr) geEnsureScrub(); return geMountsPtr ? geMountsTmp : null; }
+    if (geProcPath(s, 'mountinfo')) { if (!geMountInfoPtr) geEnsureScrub(); return geMountInfoPtr ? geMountInfoTmp : null; }
+    if (/^\/proc\/(?:self|thread-self|\d+)\/net\/unix$|^\/proc\/net\/unix$/.test(s)) { if (!geUnixPtr) geEnsureScrub(); return geUnixPtr ? geUnixTmp : null; }
+    if (/^\/proc\/(?:self|thread-self|\d+)\/net\/tcp6$|^\/proc\/net\/tcp6$/.test(s)) { if (!geTcp6Ptr) geEnsureScrub(); return geTcp6Ptr ? geTcp6Tmp : null; }
+    if (/^\/proc\/(?:self|thread-self|\d+)\/net\/tcp$|^\/proc\/net\/tcp$/.test(s)) { if (!geTcpPtr) geEnsureScrub(); return geTcpPtr ? geTcpTmp : null; }
+  } catch (e) {}
+  return null;
+}
+
 function geJavaFileHooks() {
   const File = Java.use('java.io.File');
   const hide = function (p) {
     try { if (geIsInternal()) return false; return typeof p === 'string' && geHidePath(p); } catch (e) { return false; }
   };
   const hideName = function (n) {
-    try { if (geIsInternal()) return false; return typeof n === 'string' && GE_HIDE_PATH.test(n); } catch (e) { return false; }
+    try { if (geIsInternal()) return false; return typeof n === 'string' && (GE_HIDE_PATH.test(n) || GE_ROOT_PKG_RE.test(n)); } catch (e) { return false; }
   };
   File.exists.implementation = function () {
     let p = '';
@@ -1814,6 +2035,86 @@ function geJavaFileHooks() {
       isf.implementation = function (p, o) {
         if (hideP(p)) return false;
         try { return isf.call(Files, p, o); } catch (e) { return false; }
+      };
+    } catch (e) {}
+  } catch (e) {}
+  // Stream reads of hidden root files and of proc files get the missing path
+  // or the scrubbed guard copy instead.
+  try {
+    const FIS = Java.use('java.io.FileInputStream');
+    const c1 = FIS[GE_DOLLAR + 'init'].overload('java.io.File');
+    c1.implementation = function (f) {
+      let r = null;
+      try { if (f !== null) r = geProcRedirect(String(f.getAbsolutePath())); } catch (e) {}
+      return r ? c1.call(this, File[GE_DOLLAR + 'new'](r)) : c1.call(this, f);
+    };
+    const c2 = FIS[GE_DOLLAR + 'init'].overload('java.lang.String');
+    c2.implementation = function (s) {
+      let r = null;
+      try { r = geProcRedirect(String(s)); } catch (e) {}
+      return r ? c2.call(this, r) : c2.call(this, s);
+    };
+  } catch (e) {}
+  try {
+    const RAF = Java.use('java.io.RandomAccessFile');
+    const r1 = RAF[GE_DOLLAR + 'init'].overload('java.io.File', 'java.lang.String');
+    r1.implementation = function (f, mode) {
+      let r = null;
+      try { if (f !== null) r = geProcRedirect(String(f.getAbsolutePath())); } catch (e) {}
+      return r ? r1.call(this, File[GE_DOLLAR + 'new'](r), mode) : r1.call(this, f, mode);
+    };
+    const r2 = RAF[GE_DOLLAR + 'init'].overload('java.lang.String', 'java.lang.String');
+    r2.implementation = function (s, mode) {
+      let r = null;
+      try { r = geProcRedirect(String(s)); } catch (e) {}
+      return r ? r2.call(this, r, mode) : r2.call(this, s, mode);
+    };
+  } catch (e) {}
+  try {
+    const FR = Java.use('java.io.FileReader');
+    const f1 = FR[GE_DOLLAR + 'init'].overload('java.io.File');
+    f1.implementation = function (f) {
+      let r = null;
+      try { if (f !== null) r = geProcRedirect(String(f.getAbsolutePath())); } catch (e) {}
+      return r ? f1.call(this, File[GE_DOLLAR + 'new'](r)) : f1.call(this, f);
+    };
+    const f2 = FR[GE_DOLLAR + 'init'].overload('java.lang.String');
+    f2.implementation = function (s) {
+      let r = null;
+      try { r = geProcRedirect(String(s)); } catch (e) {}
+      return r ? f2.call(this, r) : f2.call(this, s);
+    };
+  } catch (e) {}
+  try {
+    const NFiles = Java.use('java.nio.file.Files');
+    const Paths = Java.use('java.nio.file.Paths');
+    const pg = Paths.get.overload('java.lang.String', '[Ljava.lang.String;');
+    const pathOf = function (r) {
+      return pg.call(Paths, r, Java.array('java.lang.String', []));
+    };
+    try {
+      const mb = NFiles.readAllBytes.overload('java.nio.file.Path');
+      mb.implementation = function (p) {
+        let r = null;
+        try { r = geProcRedirect(String(p.toString())); } catch (e) {}
+        return r ? mb.call(NFiles, pathOf(r)) : mb.call(NFiles, p);
+      };
+    } catch (e) {}
+    try {
+      const rl = NFiles.readAllLines.overload('java.nio.file.Path');
+      rl.implementation = function (p) {
+        let r = null;
+        try { r = geProcRedirect(String(p.toString())); } catch (e) {}
+        return r ? rl.call(NFiles, pathOf(r)) : rl.call(NFiles, p);
+      };
+    } catch (e) {}
+    try {
+      const oo = '[Ljava.nio.file.OpenOption;';
+      const ni = NFiles.newInputStream.overload('java.nio.file.Path', oo);
+      ni.implementation = function (p, opts) {
+        let r = null;
+        try { r = geProcRedirect(String(p.toString())); } catch (e) {}
+        return r ? ni.call(NFiles, pathOf(r), opts) : ni.call(NFiles, p, opts);
       };
     } catch (e) {}
   } catch (e) {}
@@ -2112,6 +2413,28 @@ function geJavaRootHooks() {
         try { return filterApps(list); } catch (e) { return list; }
       };
     } catch (e) {}
+    // Launcher and intent queries can also list our package and cheat apps.
+    try {
+      const qf = function (list) {
+        try {
+          if (list === null || list === undefined) return list;
+          const ArrayList = Java.use('java.util.ArrayList');
+          const out = ArrayList[GE_DOLLAR + 'new']();
+          for (let i = 0; i < list.size(); i++) {
+            const it = list.get(i);
+            let n = '';
+            try { n = String(it.activityInfo.value.packageName.value); } catch (e) {}
+            if (!geHidePkg(n)) out.add(it);
+          }
+          return out;
+        } catch (e) { return list; }
+      };
+      const q1 = APM.queryIntentActivities.overload('android.content.Intent', 'int');
+      q1.implementation = function (intent, flags) { return qf(q1.call(this, intent, flags)); };
+      const rfl = 'android.content.pm.PackageManager' + GE_DOLLAR + 'ResolveInfoFlags';
+      const q2 = APM.queryIntentActivities.overload('android.content.Intent', rfl);
+      q2.implementation = function (intent, flags) { return qf(q2.call(this, intent, flags)); };
+    } catch (e) {}
   } catch (e) {}
 }
 
@@ -2183,47 +2506,55 @@ function geJavaActivityHooks() {
 }
 
 function geJavaSettingsHooks() {
+  const zeroKey = function (key) {
+    try {
+      const k = String(key);
+      return k === 'adb_enabled' || k === 'development_settings_enabled' || k === 'adb_wifi_enabled' || k === 'adb_wifi_port';
+    } catch (e) { return false; }
+  };
   const zero = function (clazz) {
     try {
       const cls = Java.use(clazz);
       try {
         const m3 = cls.getInt.overload('android.content.ContentResolver', 'java.lang.String', 'int');
         m3.implementation = function (cr, key, def) {
-          try {
-            const k = String(key);
-            if (k === 'adb_enabled' || k === 'development_settings_enabled' || k === 'adb_wifi_enabled') return 0;
-          } catch (e) {}
+          try { if (zeroKey(key)) return 0; } catch (e) {}
           return m3.call(this, cr, key, def);
         };
       } catch (e) {}
       try {
         const m2 = cls.getInt.overload('android.content.ContentResolver', 'java.lang.String');
         m2.implementation = function (cr, key) {
-          try {
-            const k = String(key);
-            if (k === 'adb_enabled' || k === 'development_settings_enabled' || k === 'adb_wifi_enabled') return 0;
-          } catch (e) {}
+          try { if (zeroKey(key)) return 0; } catch (e) {}
           return m2.call(this, cr, key);
         };
       } catch (e) {}
       try {
         const m4 = cls.getIntForUser.overload('android.content.ContentResolver', 'java.lang.String', 'int', 'int');
         m4.implementation = function (cr, key, def, user) {
-          try {
-            const k = String(key);
-            if (k === 'adb_enabled' || k === 'development_settings_enabled' || k === 'adb_wifi_enabled') return 0;
-          } catch (e) {}
+          try { if (zeroKey(key)) return 0; } catch (e) {}
           return m4.call(this, cr, key, def, user);
         };
       } catch (e) {}
       try {
         const ms = cls.getString.overload('android.content.ContentResolver', 'java.lang.String');
         ms.implementation = function (cr, key) {
-          try {
-            const k = String(key);
-            if (k === 'adb_enabled' || k === 'development_settings_enabled' || k === 'adb_wifi_enabled') return '0';
-          } catch (e) {}
+          try { if (zeroKey(key)) return '0'; } catch (e) {}
           return ms.call(this, cr, key);
+        };
+      } catch (e) {}
+      try {
+        const ml = cls.getLong.overload('android.content.ContentResolver', 'java.lang.String', 'long');
+        ml.implementation = function (cr, key, def) {
+          try { if (zeroKey(key)) return 0; } catch (e) {}
+          return ml.call(this, cr, key, def);
+        };
+      } catch (e) {}
+      try {
+        const ml2 = cls.getLong.overload('android.content.ContentResolver', 'java.lang.String');
+        ml2.implementation = function (cr, key) {
+          try { if (zeroKey(key)) return 0; } catch (e) {}
+          return ml2.call(this, cr, key);
         };
       } catch (e) {}
     } catch (e) {}
@@ -2453,11 +2784,18 @@ function geJavaHooks() {
       try { geJavaFileHooks(); } catch (e) {}
       try { if (GE_JAVA) geJavaCertHooks(); } catch (e) {}
       try { if (GE_JAVA) geJavaPsHook(); } catch (e) {}
-      try { if (GE_JAVA) geJavaRootHooks(); } catch (e) {}
+      try {
+        if (GE_JAVA) {
+          geJavaRootHooks();
+          globalThis.__geGuardJavaRoot = true;
+        }
+      } catch (e) {}
       try { if (GE_JAVA) geJavaInstallHooks(); } catch (e) {}
       try { if (GE_JAVA) geJavaActivityHooks(); } catch (e) {}
       try { geJavaBuildHooks(); } catch (e) {}
       try { geJavaSettingsHooks(); } catch (e) {}
+      // Java is ready now, so build the scrubbed proc files at once.
+      try { geScrubProc(); } catch (e) {}
     });
   } catch (e) {}
 }

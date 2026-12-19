@@ -64,6 +64,7 @@ object TempRoot {
     private val seq = AtomicLong(0)
 
     @Volatile private var session: Session? = null
+    @Volatile private var activeLogged = ""
 
     // Bootstrap picked by findBootstrap for the start command.
     @Volatile private var usingAdb = false
@@ -128,6 +129,7 @@ object TempRoot {
         }
         p.edit().clear().commit()
         session = null
+        activeLogged = ""
         markStopped(app, false)
         state.value = Info(St.STOPPED, "temp root is off: the headset restarted")
         Root.syncTemp(false)
@@ -180,6 +182,7 @@ object TempRoot {
     }
 
     private fun clear(ctx: Context) {
+        activeLogged = ""
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
     }
 
@@ -643,7 +646,11 @@ object TempRoot {
                 val pid = s.pid.takeIf { it > 0 } ?: readPid(File(s.comm, "pid"))
                 state.value = Info(St.ACTIVE, ACTIVE_DETAIL, pid, s.source)
                 Root.syncTemp(true)
-                Log.d("temp root active: pid $pid via ${s.source}")
+                val tag = "$pid|${s.source}"
+                if (activeLogged != tag) {
+                    activeLogged = tag
+                    Log.d("temp root active: pid $pid via ${s.source}")
+                }
                 return@withLock "temp root is active"
             }
             if (ps == -1) {

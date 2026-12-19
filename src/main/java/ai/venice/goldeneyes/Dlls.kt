@@ -115,7 +115,7 @@ fun Dlls(
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            "loads native dll mod files (.dll or .so arm64 libraries) when a patched game starts, like MelonLoader. " +
+            "loads native dll mod files (.dll or .so arm64 libraries) when a patched game starts, like MelonLoader's mod loader, without using MelonLoader. " +
                 "import dll mods, pick the ones to load, then tap patch a game. this screen never attaches a game script: " +
                 "dll mods load at game start in a patched copy and are hidden from Tomahawk anti-cheat checks with the guard. " +
                 "managed .NET .dll files need MelonLoader's .NET runtime and are refused with a message. " +

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,8 +58,8 @@ private fun apkOf(ctx: Context, pkg: String): String = runCatching {
 
 /**
  * Mods a game that is already open. The page finds running games, picks the
- * default mod, and attaches with one tap. The cleanup service stops the mods
- * when the game closes.
+ * mod built for that game, and attaches with one tap. The cleanup service
+ * stops the mods when the game closes.
  */
 @Composable
 fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null, hideRoot: Boolean = false, onOpenRoot: () -> Unit = {}, onBack: () -> Unit) {
@@ -74,11 +75,11 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
         mutableStateOf(
             when {
                 !initialScript.isNullOrBlank() && File(presetDir(ctx), initialScript).isFile -> listOf(initialScript)
-                File(presetDir(ctx), defaultScript).isFile -> listOf(defaultScript)
                 else -> emptyList()
             }
         )
     }
+    var modsTouched by remember { mutableStateOf(!initialScript.isNullOrBlank()) }
     var chosenMods by remember { mutableStateOf(emptyList<String>()) }
     var auto by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -105,6 +106,23 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
         return raw.ifBlank { "the game" }
     }
 
+    fun chooseGameMods(t: Target?) {
+        if (t == null || modsTouched) return
+        val seed = gameModFor(ctx, t.pkg, t.label)
+        // Only a generic menu may be used for a game without its own preset.
+        // Never inject another game's script just because it is the default.
+        val generic = defaultScript == "goldeneyes.js" || defaultScript == "menu.js"
+        val pick = if (seed != null) listOf(seed) else {
+            if (generic && File(presetDir(ctx), defaultScript).isFile) listOf(defaultScript) else emptyList()
+        }
+        if (chosen != pick) {
+            chosen = pick
+            status = if (seed != null) "Picked ${modName(seed)} for ${t.label}."
+            else if (pick.isEmpty()) "No mod is built for ${t.label} yet. Tap Change mods to pick one."
+        }
+        failed = false
+    }
+
     suspend fun scanRunning() {
         scanning = true
         val list = withContext(Dispatchers.IO) {
@@ -117,6 +135,7 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
             target = list.first().pkg
             lastPid = ""
         }
+        chooseGameMods(list.firstOrNull { it.pkg == target })
     }
 
     LaunchedEffect(Unit) { scanRunning() }
@@ -189,9 +208,22 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
     }
 
     suspend fun doAttach(pid: String): String = lock.withLock {
-        val body = guardedBody() ?: return@withLock "Pick at least one mod."
+        status = "Preparing the hiding guard for ${gameName()}..."
+        failed = false
+        val body = guardedBody()
+        if (body == null) {
+            failed = true
+            status = "Pick at least one mod."
+            return@withLock "Pick at least one mod."
+        }
+        status = "Checking the injector..."
         val armed = Runtime.ensure(ctx)
-        if (!armed.startsWith("ready")) return@withLock armed
+        if (!armed.startsWith("ready")) {
+            failed = true
+            status = "Could not add mods: $armed"
+            return@withLock armed
+        }
+        status = "Attaching mods to ${gameName()}..."
         val out = Runtime.attach(pid, body)
         val ok = out.startsWith("attached")
         if (ok) {
@@ -408,6 +440,8 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
                     fire(SoundKind.BAD)
                     return@launch
                 }
+                status = "Checking root access..."
+                failed = false
                 val why = withContext(Dispatchers.IO) { Runtime.prepare(ctx) }
                 if (why != null) {
                     failed = true
@@ -415,6 +449,7 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
                     fire(SoundKind.BAD)
                     return@launch
                 }
+                status = "Looking for ${gameName()}..."
                 val pid = resolvePid()
                 if (pid.isBlank()) {
                     failed = true
@@ -502,7 +537,7 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
         }
 
         Text(
-            "Start your game first. Goldeneyes finds the open game, adds your mods, and stops them when you close the game.",
+            "Start your game first. Goldeneyes finds the open game, picks the mod made for that game, adds it, and stops it when you close the game.",
             color = pal.muted,
             fontSize = 12.sp,
             lineHeight = 17.sp
@@ -531,6 +566,8 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
                                 target = t.pkg
                                 lastPid = ""
                                 failed = false
+                                modsTouched = false
+                                chooseGameMods(t)
                             },
                             modifier = Modifier.widthIn(max = 240.dp),
                             sound = SoundKind.CLICK
@@ -565,6 +602,8 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
                             target = t.pkg
                             lastPid = ""
                             failed = false
+                            modsTouched = false
+                            chooseGameMods(t)
                         },
                         modifier = Modifier.widthIn(max = 240.dp),
                         sound = SoundKind.CLICK
@@ -593,7 +632,7 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
                     Pill(
                         (if (chosen.size > 1) "${i + 1}. " else "") + modName(n),
                         true,
-                        onClick = { chosen = chosen - n },
+                        onClick = { chosen = chosen - n; modsTouched = true },
                         modifier = Modifier.widthIn(max = 240.dp)
                     )
                 }
@@ -608,7 +647,7 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
             if (presets.isEmpty()) {
                 Text("No mods yet. Add one on the Mods page.", color = pal.muted, fontSize = 11.sp)
             } else {
-                Text("Tap mods in the order they should run. Your default is picked for you.", color = pal.muted, fontSize = 10.sp)
+                Text("Tap mods in the order they should run. The mod built for this game is picked for you.", color = pal.muted, fontSize = 10.sp)
                 Spacer(Modifier.height(6.dp))
                 FlowRow(
                     Modifier.fillMaxWidth(),
@@ -624,6 +663,7 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
                             onClick = {
                                 chosen = if (on) chosen - f.name else chosen + f.name
                                 lastPid = ""
+                                modsTouched = true
                             },
                             modifier = Modifier.widthIn(max = 240.dp)
                         )
@@ -708,6 +748,14 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
                 .padding(12.dp)
         ) {
             Column {
+                if (busy) {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(3.dp)),
+                        color = pal.gold,
+                        trackColor = pal.line
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
                 Text(status, color = ink, fontSize = 12.sp, lineHeight = 17.sp)
                 if (injectedPkg.isNotBlank()) {
                     Spacer(Modifier.height(3.dp))

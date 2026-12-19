@@ -137,7 +137,7 @@ private suspend fun foregroundOf(target: String): Pair<Boolean, String> {
 internal suspend fun checkSpawned(pkg: String, label: String, logPath: String): SpawnCheck {
     var pid = ""
     var w = 0
-    while (pid.isBlank() && w < 20) {
+    while (pid.isBlank() && w < 60) {
         delay(250)
         pid = Runtime.pidOf(pkg)
         w++
@@ -150,7 +150,7 @@ internal suspend fun checkSpawned(pkg: String, label: String, logPath: String): 
     var front = false
     var other = ""
     var round = 0
-    while (round < 8) {
+    while (round < 12) {
         delay(500)
         if (!Runtime.pidAlive(pid)) { alive = false; break }
         val fg = foregroundOf(pkg)
@@ -162,7 +162,7 @@ internal suspend fun checkSpawned(pkg: String, label: String, logPath: String): 
     if (alive && !front && other.isNotBlank() && Runtime.injectorPid().isNotBlank()) {
         Runtime.launch(pkg)
         var r = 0
-        while (r < 4) {
+        while (r < 12) {
             delay(500)
             if (!Runtime.pidAlive(pid)) { alive = false; break }
             val fg = foregroundOf(pkg)
@@ -225,7 +225,7 @@ suspend fun spawnAndHide(ctx: Context, t: Target, script: String, stealth: Int, 
             Runtime.spawnWithScript(t.pkg, SP_SCRIPT, SP_LOG)
             var alive = ""
             var n = 0
-            while (alive.isBlank() && n < 25) {
+            while (alive.isBlank() && n < 60) {
                 delay(300)
                 alive = Runtime.injectorPid()
                 n++

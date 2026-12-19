@@ -106,8 +106,58 @@ fun modName(fileName: String): String {
     }
 }
 
-/** Opens the headset's Android settings. Returns an empty string on success. */
+/** The mod built for a game, when that preset is installed. */
+fun gameModFor(ctx: Context, pkg: String, label: String = ""): String? {
+    val p = pkg.lowercase()
+    val l = label.lowercase()
+    val both = "$p $l"
+    val name = when {
+        both.contains("wardraft") -> "Wardraft.js"
+        both.contains("gorillatag") || l.contains("gorilla tag") -> "gtagmenu.js"
+        both.contains("gilla") -> "gilla.js"
+        both.contains("animalcompany") || l.contains("animal company") -> "AnimalCompany.js"
+        both.contains("lethalape") || l.contains("lethal ape") -> "LethalApe.js"
+        both.contains("monkrot") || l.contains("monk rot") -> "MonkRot.js"
+        both.contains("scarybaboon") || l.contains("scary baboon") -> "ScaryBaboon.js"
+        both.contains("mbg") -> "MBG.js"
+        both.contains("yeeps") -> "Yeeps.js"
+        both.contains("capuchin") -> "Capuchin.js"
+        p.contains("urban") || l == "ug" || l.startsWith("ug ") -> "UG.js"
+        else -> null
+    } ?: return null
+    return if (File(presetDir(ctx), name).isFile) name else null
+}
+
+/**
+ * Opens a Horizon OS built-in panel through the official systemux deep link:
+ * Settings, Files, Store and others. Returns true when the panel was opened.
+ */
+fun openQuestPanel(ctx: Context, panel: String, uri: String = ""): Boolean {
+    val tries = ArrayList<Intent>()
+    runCatching {
+        ctx.packageManager.getLaunchIntentForPackage("com.oculus.vrshell")?.let { i ->
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            i.putExtra("intent_data", panel)
+            i.putExtra("uri", uri)
+            tries += i
+        }
+    }
+    tries += Intent(Intent.ACTION_VIEW)
+        .setClassName("com.oculus.vrshell", "com.oculus.vrshell.MainActivity")
+        .setData(Uri.parse(panel))
+        .putExtra("intent_data", panel)
+        .putExtra("uri", uri)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    tries += Intent(Intent.ACTION_VIEW).setData(Uri.parse(panel)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    for (intent in tries) {
+        if (runCatching { ctx.startActivity(intent) }.isSuccess) return true
+    }
+    return false
+}
+
+/** Opens the Quest Settings panel. Returns an empty string on success. */
 fun openAndroidSettings(ctx: Context): String {
+    if (openQuestPanel(ctx, "systemux://settings")) return ""
     val tries = listOf(
         Intent(Settings.ACTION_SETTINGS),
         Intent().setComponent(ComponentName("com.android.settings", "com.android.settings.Settings")),
@@ -123,6 +173,12 @@ fun openAndroidSettings(ctx: Context): String {
         }
     }
     return "Could not open Android settings on this headset."
+}
+
+/** Opens the Quest Files app at Downloads. Returns an empty string on success. */
+fun openQuestFiles(ctx: Context): String {
+    if (openQuestPanel(ctx, "systemux://file-manager", "/downloads/")) return ""
+    return "Could not open the Files app on this headset."
 }
 
 data class Progress(val stage: Stage, val fraction: Float, val note: String = "")

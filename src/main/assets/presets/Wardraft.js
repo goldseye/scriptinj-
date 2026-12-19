@@ -795,10 +795,98 @@
     aimLatch: false, aimAt: 0, cAt: 0, tick: null, keys: {},
     rigNodes: [], ghostOwner: '', ghostAt: 0, panelScale: 1, selfGrav: false, platAt: 0,
     footTx: null, footDefault: '', footShown: '',
-    espAt: 0, espCol: 0, tinted: new Map(), tags: new Map()
+    espAt: 0, espCol: 0, tinted: new Map(), tags: new Map(), wasActive: false
   };
   const T = () => THEMES[S.theme];
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+
+  // A modded copy is not a store install, so the Meta entitlement and quit
+  // checks must answer "entitled" and must never quit the game. These hooks
+  // use the classes verified from WARDRAFT 1.0.0 global-metadata.dat.
+  const ENT = { hooks: [], names: [], tries: 0, seen: new Set(), done: false };
+  const ENT_HOOKS = [
+    ['EntitlementGate', 'ShouldQuit', 2, 0],
+    ['EntitlementGate', 'SaysNotEntitled', 1, 0],
+    ['EntitlementGate', 'Classify', 3, 0],
+    ['MetaPlatform', 'get_ExplicitlyNotEntitled', 0, 0],
+    ['MetaPlatform', 'get_Available', 0, 1],
+    ['EntitlementPolicy', 'get_OnlineAllowed', 0, 1],
+    ['EntitlementPolicy', 'Classify', 4, 0],
+    ['EntitlementPolicy', 'OnAnswer', 4, 1],
+    ['EntitlementPolicy', 'get_State', 0, 1],
+    ['OnlineGate', 'get_Allowed', 0, 1],
+    ['OnlineGate', 'get_Waiting', 0, 0],
+    ['OnlineGate', 'Has', 1, 0],
+    ['BackendConfig', 'get_QuitOnEntitlementFail', 0, 0],
+    ['BackendBoot', 'get_QuitRequested', 0, 0],
+    ['BackendBoot', 'get_Entitled', 0, 0],
+    ['BackendBoot', 'get_UpdateRequired', 0, 0],
+    ['BackendBoot', 'get_Banned', 0, 0]
+  ];
+  function entRefresh() {
+    try {
+      const dom = DOM || F.domGet();
+      if (!dom || dom.isNull()) return;
+      const n = Memory.alloc(8); n.writeU32(0);
+      const arr = F.domAsm(dom, n); const len = n.readU32();
+      const known = new Set(IMGS.map((x) => x.toString()));
+      for (let i = 0; i < len && i < 512; i++) {
+        const a = arr.add(i * Process.pointerSize).readPointer();
+        if (a.isNull()) continue;
+        const im = F.asmImg(a);
+        if (im && !im.isNull() && !known.has(im.toString())) { known.add(im.toString()); IMGS.push(im); }
+      }
+    } catch (e) {}
+  }
+  function entCls(name) {
+    const key = 'Wardraft.Backend|' + name;
+    let k = CC.get(key);
+    if (k && !k.isNull()) return k;
+    CC.delete(key);
+    k = cls('Wardraft.Backend', name);
+    return k && !k.isNull() ? k : null;
+  }
+  function entArm() {
+    if (ENT.done) return true;
+    entRefresh();
+    for (const spec of ENT_HOOKS) {
+      const label = spec[0] + '.' + spec[1];
+      if (ENT.names.indexOf(label) >= 0) continue;
+      const k = entCls(spec[0]);
+      if (!k) continue;
+      let mm = null;
+      try { mm = F.mFrom ? F.mFrom(k, cstr(spec[1]), spec[2]) : null; } catch (e) { mm = null; }
+      if (!mm || mm.isNull()) continue;
+      let code = null; try { code = mm.readPointer(); } catch (e) { code = null; }
+      if (!code || code.isNull()) continue;
+      const key = code.toString();
+      if (!ENT.seen.has(key)) {
+        let range = null; try { range = Process.findRangeByAddress(code); } catch (e) { range = null; }
+        if (!range || !range.protection.includes('x')) continue;
+        try {
+          const val = spec[3];
+          const l = Interceptor.attach(code, { onLeave(v) { try { v.replace(ptr(val)); } catch (e) {} } });
+          ENT.hooks.push(l);
+          ENT.seen.add(key);
+        } catch (e) { continue; }
+      }
+      ENT.names.push(label);
+    }
+    if (ENT.names.length === ENT_HOOKS.length) {
+      ENT.done = true;
+      send('[wd:ent] entitlement and quit checks bypassed (' + ENT.hooks.length + ' hooks)');
+      return true;
+    }
+    return false;
+  }
+  function entStep() {
+    if (S.dead) return;
+    if (entArm()) return;
+    ENT.tries++;
+    if (ENT.tries < 80) setTimeout(entStep, 400);
+  }
+  entArm();
+  setTimeout(entStep, 400);
 
   function say(msg) {
     S.status = String(msg).slice(0, 56);
@@ -2361,6 +2449,9 @@
 
   // --------------------------------------------------------------------- mods
   function speed() {
+    // Nothing to change at normal speed. This is the common idle case and
+    // keeps the tick from calling the game every frame.
+    if (S.speed === 1 && S.lastSpeed === 1) { S.speedKey = ''; return; }
     const b = body(); if (!b || !b.rb) return;
     const key = b.rb.toString();
     if (S.speedKey !== key) { S.speedKey = key; S.lastSpeed = 1; }
@@ -2373,6 +2464,7 @@
     G.callSafe(m.vel, b.rb, [G.vec(v.x * ratio, v.y, v.z * ratio)]);
   }
   function scaleBody() {
+    if (S.scale === 1 && S.lastScale === 1) { S.scaleKey = ''; return; }
     const b = body(); if (!b || !b.p) return;
     const t = tfAny(b.p); if (!t) return;
     const key = b.p.toString();
@@ -2501,16 +2593,25 @@
   }
   function dropPlatforms() { while (PLAT.length) kill1(PLAT.pop()); }
 
+  function modsOn() {
+    // Persistent mods count as active even when every toggle is off, so
+    // speed, scale and gravity still settle after the menu closes or panic.
+    if (S.selfGrav || S.speed !== 1 || S.scale !== 1 || S.lastSpeed !== 1 || S.lastScale !== 1) return true;
+    for (const k in S.toggles) if (S.toggles[k]) return true;
+    return false;
+  }
   function mods(now) {
-    const b = body();
-    if (b && b.rb) {
-      if (S.toggles.noGrav) { G.callSafe(m.grav, b.rb, [G.b8(false)]); S.selfGrav = true; }
-      else if (S.selfGrav) { G.callSafe(m.grav, b.rb, [G.b8(true)]); S.selfGrav = false; }
-      if (S.toggles.noclip) G.callSafe(m.kin, b.rb, [G.b8(true)]);
-      if (S.toggles.fly) {
-        const c = camT();
-        const f = c ? fwdOf(c) : { x: 0, y: 0, z: 1 };
-        G.callSafe(m.vel, b.rb, [G.vec(f.x * 3, f.y * 3 + 1.2, f.z * 3)]);
+    if (S.toggles.noGrav || S.toggles.noclip || S.toggles.fly || S.selfGrav) {
+      const b = body();
+      if (b && b.rb) {
+        if (S.toggles.noGrav) { G.callSafe(m.grav, b.rb, [G.b8(false)]); S.selfGrav = true; }
+        else if (S.selfGrav) { G.callSafe(m.grav, b.rb, [G.b8(true)]); S.selfGrav = false; }
+        if (S.toggles.noclip) G.callSafe(m.kin, b.rb, [G.b8(true)]);
+        if (S.toggles.fly) {
+          const c = camT();
+          const f = c ? fwdOf(c) : { x: 0, y: 0, z: 1 };
+          G.callSafe(m.vel, b.rb, [G.vec(f.x * 3, f.y * 3 + 1.2, f.z * 3)]);
+        }
       }
     }
     if (S.toggles.plat && now - (S.platAt || 0) > 120) { S.platAt = now; platform(); }
@@ -2739,9 +2840,12 @@
     }
   }
   function aimFire(now) {
+    if (!S.toggles.aimKick && !S.toggles.aimFling && !S.toggles.aimKill && !S.toggles.aimTele) {
+      S.aimLatch = false;
+      return;
+    }
     const on = held('rt');
     if (!on) { S.aimLatch = false; return; }
-    if (!S.toggles.aimKick && !S.toggles.aimFling && !S.toggles.aimKill && !S.toggles.aimTele) return;
     if (S.open || S.aimLatch) return;
     S.aimLatch = true;
     if (now - S.aimAt < AIM_CD) return;
@@ -3651,11 +3755,6 @@
   function tick() {
     if (S.dead) return;
     const now = Date.now();
-    S.localPtr = localPlayer();
-    mods(now);
-    contact(now);
-    aimFire(now);
-    tickVisuals(now);
 
     const menu = held('menu');
     if (menu && !S.keys.menu) {
@@ -3666,6 +3765,23 @@
       else { S.hold = false; S.dragKey = null; clearTracked(); setActive(S.panel, false); }
     }
     S.keys.menu = menu;
+
+    // With the menu closed and every toggle off, do not scan the scene every
+    // frame. That work at game start could stall tracking and the first frames.
+    const active = S.open || modsOn();
+    if (active) {
+      S.localPtr = localPlayer();
+      mods(now);
+      contact(now);
+      aimFire(now);
+      tickVisuals(now);
+    } else if (S.wasActive) {
+      tickVisuals(now);
+      S.pCache = [];
+      S.pAt = 0;
+      S.target = null;
+    }
+    S.wasActive = active;
 
     if (S.open) {
       const p = pick();
@@ -3714,6 +3830,8 @@
   function dispose() {
     S.dead = true;
     try { clearInterval(S.tick); } catch (e) {}
+    try { for (const l of ENT.hooks) l.detach(); } catch (e) {}
+    ENT.hooks = [];
     try { panic(); } catch (e) {}
     try { clearTracked(); } catch (e) {}
     try { if (S.panel) kill1(S.panel); } catch (e) {}

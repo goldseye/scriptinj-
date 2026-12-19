@@ -243,6 +243,7 @@ fun App(ctx: Context) {
     var scanError by remember { mutableStateOf("") }
     var scanJob by remember { mutableStateOf<Job?>(null) }
     var presetsRev by remember { mutableStateOf(0) }
+    var modsReset by remember { mutableStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var resultOk by remember { mutableStateOf(true) }
     var patchJob by remember { mutableStateOf<Job?>(null) }
@@ -437,12 +438,9 @@ fun App(ctx: Context) {
         }
     }
 
+    // Leaving the Work screen only hides it. The build job keeps running and
+    // can be opened again from the card on Home.
     fun stopWork() {
-        if (scr == Pg.WORK) {
-            patchJob?.cancel()
-            patchJob = null
-            busy = false
-        }
         if (scr == Pg.INJECT) injectSeed = null
         if (scr == Pg.PICK) {
             pickFilter = ""
@@ -454,8 +452,6 @@ fun App(ctx: Context) {
         if (scr == Pg.LIVE) leaveLive()
         stopWork()
         scr = Pg.HOME
-        prog = null
-        note = ""
     }
 
     BackHandler(enabled = sheetOpen) {
@@ -536,6 +532,13 @@ fun App(ctx: Context) {
                                         hideRoot = hideRoot,
                                         defaultName = defaultName,
                                         lastRun = lastRun,
+                                        building = busy && patchJob != null,
+                                        buildingTitle = if (mode == 1) "Building your modded game" else "Starting your game with mods",
+                                        buildingNote = if (mode == 1) {
+                                            prog?.let { p -> p.note.ifBlank { p.stage.label } } ?: note.ifBlank { "Working..." }
+                                        } else note.ifBlank { "Starting the game now..." },
+                                        buildingFrac = prog?.fraction ?: 0f,
+                                        onOpenBuild = { scr = Pg.WORK },
                                         onTile = { which ->
                                             when (which) {
                                                 1 -> { mode = 1; pickScripts = listOf(defaultName); pickInstall = installAfter; pickFilter = ""; pickHint = ""; scr = Pg.PICK }
@@ -564,9 +567,13 @@ fun App(ctx: Context) {
                                                     if (res.isNotEmpty()) say(res, false)
                                                 }
                                                 12 -> help = true
+                                                13 -> {
+                                                    val res = openQuestFiles(ctx)
+                                                    if (res.isNotEmpty()) say(res, false)
+                                                }
                                                 else -> {
-                                                    // Mod a running game preselects the default mod.
-                                                    injectSeed = defaultName
+                                                    // Mod a running game picks the mod built for the game it finds.
+                                                    injectSeed = null
                                                     scr = Pg.INJECT
                                                 }
                                             }
@@ -591,8 +598,12 @@ fun App(ctx: Context) {
                                         dllOnly = mode == 1 && pickScripts.isEmpty(),
                                         onBack = { pickFilter = ""; pickHint = ""; scr = Pg.HOME },
                                         onRefresh = { apps = null; load() },
-                                        onPick = { t ->
-                                            patchJob?.cancel()
+                                        onPick = onPick@{ t ->
+                                            if (patchJob?.isActive == true) {
+                                                say("A build is still running. Wait for it to finish, then start another.", false)
+                                                scr = Pg.WORK
+                                                return@onPick
+                                            }
                                             note = ""
                                             prog = null
                                             resultOk = true
@@ -665,6 +676,7 @@ fun App(ctx: Context) {
                                                             Log.d(note)
                                                         }
                                                     } else {
+                                                        note = "Starting ${t.label} under the guard..."
                                                         val res = try {
                                                             spawnAndHide(ctx, t, script, stealth, armDelay)
                                                         } catch (e: CancellationException) {
@@ -700,6 +712,7 @@ fun App(ctx: Context) {
                                         sheetOpen = sheetOpen,
                                         active = scr == Pg.SCRIPTS,
                                         rev = presetsRev,
+                                        navReset = modsReset,
                                         onBack = { scr = Pg.HOME },
                                         onPaste = ::paste,
                                         onCopy = ::copy,
@@ -707,7 +720,7 @@ fun App(ctx: Context) {
                                         onDefault = { name ->
                                             defaultName = name
                                             Prefs.setDefaultScript(ctx, name)
-                                            say("$name is the default")
+                                            say(modName(name) + " is now the starting mod")
                                         },
                                         onRenamed = { old, name ->
                                             if (defaultName == old) {
@@ -752,7 +765,7 @@ fun App(ctx: Context) {
                                         onPick = { name ->
                                             defaultName = name
                                             Prefs.setDefaultScript(ctx, name)
-                                            say("$name is the default")
+                                            say(modName(name) + " is now the starting mod")
                                         }
                                     )
 
@@ -773,14 +786,7 @@ fun App(ctx: Context) {
                                         note = note,
                                         prog = prog,
                                         logs = logs,
-                                        onBack = {
-                                            patchJob?.cancel()
-                                            patchJob = null
-                                            busy = false
-                                            scr = Pg.HOME
-                                            prog = null
-                                            note = ""
-                                        },
+                                        onBack = { scr = Pg.HOME },
                                         onCopy = { copy(logs.joinToString("\n")) }
                                     )
 
@@ -851,6 +857,7 @@ fun App(ctx: Context) {
                             help = false
                             if (scr == Pg.LIVE) leaveLive()
                             stopWork()
+                            modsReset++
                             scr = Pg.SCRIPTS
                         },
                         onRoot = {
@@ -1480,7 +1487,20 @@ private fun BottomNav(active: Int, onHome: () -> Unit, onMods: () -> Unit, onRoo
 }
 
 @Composable
-private fun Home(connected: Boolean, root: Root.St, hideRoot: Boolean, defaultName: String, lastRun: LastRun.Item?, onTile: (Int) -> Unit, onHelp: () -> Unit) {
+private fun Home(
+    connected: Boolean,
+    root: Root.St,
+    hideRoot: Boolean,
+    defaultName: String,
+    lastRun: LastRun.Item?,
+    onTile: (Int) -> Unit,
+    onHelp: () -> Unit,
+    building: Boolean = false,
+    buildingTitle: String = "",
+    buildingNote: String = "",
+    buildingFrac: Float = 0f,
+    onOpenBuild: () -> Unit = {}
+) {
     val pal = LocalPal.current
     var appear by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
@@ -1495,6 +1515,43 @@ private fun Home(connected: Boolean, root: Root.St, hideRoot: Boolean, defaultNa
             fontSize = 12.sp,
             lineHeight = 17.sp
         )
+        if (building) {
+            Spacer(Modifier.height(12.dp))
+            val frac = buildingFrac.coerceIn(0f, 1f)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .tap(SoundKind.OPEN, onOpenBuild)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(pal.panel)
+                    .border(1.dp, pal.gold, RoundedCornerShape(12.dp))
+                    .padding(12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(buildingTitle, color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    if (frac > 0f) Text("${(frac * 100).toInt()}%", color = pal.gold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.height(3.dp))
+                Text(buildingNote, color = pal.muted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(8.dp))
+                if (frac > 0f) {
+                    LinearProgressIndicator(
+                        progress = { frac },
+                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+                        color = pal.gold,
+                        trackColor = pal.line
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+                        color = pal.gold,
+                        trackColor = pal.line
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Text("Tap to open it again. It keeps running if you leave this screen.", color = pal.muted, fontSize = 10.sp)
+            }
+        }
         if (lastRun != null) {
             Spacer(Modifier.height(12.dp))
             val ok = lastRun.ok
@@ -1551,7 +1608,7 @@ private fun Home(connected: Boolean, root: Root.St, hideRoot: Boolean, defaultNa
         Spacer(Modifier.height(9.dp))
         Tile(
             7, Ic.TARGET, "Add mods to a running game",
-            "Start the game first. Goldeneyes finds it, adds your mods, and stops them when you quit. Needs root.",
+            "Start the game first. Goldeneyes finds it, picks the mod made for that game, adds it, and stops it when you quit. Needs root.",
             true, appear, 40, onTile
         )
         Spacer(Modifier.height(9.dp))
@@ -1572,14 +1629,26 @@ private fun Home(connected: Boolean, root: Root.St, hideRoot: Boolean, defaultNa
         Spacer(Modifier.height(8.dp))
         Tile(
             11, Ic.GEAR, "Open Android settings",
-            "Turn on Wireless debugging or change headset settings here. No other launcher is needed.",
+            "Open the Quest Settings panel. Turn on Wireless debugging, check Software update, or change headset settings here.",
             true, appear, 140, onTile
+        )
+        Spacer(Modifier.height(9.dp))
+        Tile(
+            13, Ic.BOX, "Open files",
+            "Open the Quest Files app at Downloads. Use it to find saved copies and mod files.",
+            true, appear, 150, onTile
         )
         Spacer(Modifier.height(9.dp))
         Tile(
             12, Ic.INFO, "How this app works",
             "A short guide in plain words. Read this first if you are new.",
             true, appear, 160, onTile
+        )
+        Spacer(Modifier.height(9.dp))
+        Tile(
+            8, Ic.BOX, "DLL mods",
+            "Load native arm64 .dll or .so mods when a modded game starts, like MelonLoader. Import a DLL, pick it, then pick a game.",
+            true, appear, 180, onTile
         )
 
         Spacer(Modifier.height(16.dp))
@@ -1595,8 +1664,6 @@ private fun Home(connected: Boolean, root: Root.St, hideRoot: Boolean, defaultNa
                 Spacer(Modifier.height(9.dp))
             }
             Tile(9, Ic.TARGET, "Goldeneyes game menu", "A mod menu for Unity games with buttons and keys for flight, long arms, teleport and more.", true, appear, 0, onTile)
-            Spacer(Modifier.height(9.dp))
-            Tile(8, Ic.BOX, "DLL loader", "Load DLL mod files when a modded copy starts. For advanced users.", true, appear, 0, onTile)
             Spacer(Modifier.height(9.dp))
             Tile(6, Ic.INFO, "Activity log", "See what happened the last time you tapped something.", true, appear, 0, onTile)
         }
@@ -1929,6 +1996,7 @@ private fun Scripts(
     sheetOpen: Boolean,
     active: Boolean,
     rev: Int,
+    navReset: Int = 0,
     onBack: () -> Unit,
     onPaste: ((String) -> Unit) -> Unit,
     onCopy: (String) -> Unit,
@@ -2044,12 +2112,65 @@ private fun Scripts(
         val name = opened ?: return
         if (text != saved) {
             if (!writeCurrent()) return
-            onSay("saved $name", true)
+            onSay("Saved ${modName(name)}", true)
         }
         opened = null
         renaming = false
         deleteArmed = false
         refresh()
+    }
+
+    fun openEditor(name: String) {
+        val loaded = runCatching { File(presetDir(ctx), name).readText() }.getOrNull()
+        if (loaded == null) {
+            onSay("Could not read ${modName(name)}", false)
+        } else {
+            opened = name
+            text = loaded
+            saved = loaded
+            renaming = false
+            deleteArmed = false
+        }
+    }
+
+    fun newMod() {
+        var name = "new.js"
+        var n = 2
+        while (File(presetDir(ctx), name).exists()) {
+            name = "new-$n.js"
+            n++
+        }
+        val body = "// $name\n"
+        val created = runCatching { File(presetDir(ctx), name).writeText(body) }.isSuccess
+        if (created) {
+            refresh()
+            opened = name
+            text = body
+            saved = body
+            renaming = false
+            deleteArmed = false
+            onSay("New mod created. Edit the code, then tap Save.", true)
+        } else {
+            onSay("Could not create a mod file.", false)
+        }
+    }
+
+    // Tapping the Mods tab while the code editor is open returns to the list.
+    LaunchedEffect(navReset) {
+        if (navReset > 0 && opened != null) closeEditor()
+    }
+    // Save unsaved code when another bottom tab closes the Mods screen.
+    val latestOpened = rememberUpdatedState(opened)
+    val latestText = rememberUpdatedState(text)
+    val latestSaved = rememberUpdatedState(saved)
+    DisposableEffect(Unit) {
+        onDispose {
+            val name = latestOpened.value
+            val body = latestText.value
+            if (name != null && body != latestSaved.value) {
+                runCatching { File(presetDir(ctx), name).writeText(body) }
+            }
+        }
     }
 
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -2071,9 +2192,9 @@ private fun Scripts(
                     }
                 }
                 when {
-                    good > 0 && bad == 0 -> onSay(if (good == 1) "imported $firstName" else "imported $good scripts", true)
-                    good > 0 -> onSay("imported $good, skipped $bad: ${firstWhy ?: "not a script"}", false)
-                    else -> onSay(firstWhy ?: "could not import the script", false)
+                    good > 0 && bad == 0 -> onSay(if (good == 1) "Added ${modName(firstName ?: "new mod")}" else "Added $good mod files", true)
+                    good > 0 -> onSay("Added $good, skipped $bad: ${firstWhy ?: "not a mod file"}", false)
+                    else -> onSay(firstWhy ?: "Could not add the mod file.", false)
                 }
             }
         }
@@ -2090,34 +2211,15 @@ private fun Scripts(
     Column(Modifier.fillMaxSize()) {
         if (opened == null) {
             Head("My mods", onBack) {
-                Row {
-                    Pill("Add files", false) { importer.launch(arrayOf("*/*")) }
-                    Spacer(Modifier.width(7.dp))
-                    Pill("New mod", false) {
-                        var name = "new.js"
-                        var n = 2
-                        while (File(presetDir(ctx), name).exists()) {
-                            name = "new-$n.js"
-                            n++
-                        }
-                        val body = "// $name\n"
-                        val created = runCatching { File(presetDir(ctx), name).writeText(body) }.isSuccess
-                        if (created) {
-                            opened = name
-                            text = body
-                            saved = body
-                            renaming = false
-                            deleteArmed = false
-                            refresh()
-                            onSay("created $name", true)
-                        } else {
-                            onSay("could not create a script", false)
-                        }
-                    }
-                }
+                Pill("Add mod files", false) { importer.launch(arrayOf("*/*")) }
             }
             Spacer(Modifier.height(8.dp))
-            Text("Each file is a mod. Tap one to open it. You can also add mod files from this headset.", color = pal.muted, fontSize = 11.sp, lineHeight = 16.sp)
+            Text(
+                "These are your mods. Tap a button to use one. You do not need to edit code. To change code, tap Advanced on a mod.",
+                color = pal.muted,
+                fontSize = 11.sp,
+                lineHeight = 16.sp
+            )
             Spacer(Modifier.height(10.dp))
             val trimmed = query.trim()
             val shown = files.filter { trimmed.isEmpty() || it.name.contains(trimmed, ignoreCase = true) || modName(it.name).contains(trimmed, ignoreCase = true) }
@@ -2126,53 +2228,53 @@ private fun Scripts(
                 Spacer(Modifier.height(8.dp))
             }
             if (files.isEmpty()) {
-                Empty("No mods yet. Tap New mod or Add files.")
+                Empty("No mods yet. Tap Add mod files to add one from this headset.")
             } else if (shown.isEmpty()) {
                 Empty("No mod matches \"$trimmed\"")
             } else {
                 Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
                     shown.forEach { f ->
                         val isDef = f.name == defaultName
-                        val len = f.length()
-                        val size = if (len >= 1024L) "${len / 1024L} KB" else "$len bytes"
-                        Row(
+                        Column(
                             Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (isDef) pal.panel else Color.Transparent)
+                                .background(pal.panel)
                                 .border(1.dp, if (isDef) pal.gold else pal.line, RoundedCornerShape(12.dp))
                                 .padding(11.dp)
-                                .tap(SoundKind.OPEN) {
-                                    val loaded = runCatching { f.readText() }.getOrNull()
-                                    if (loaded == null) {
-                                        onSay("could not read ${f.name}", false)
-                                    } else {
-                                        opened = f.name
-                                        text = loaded
-                                        saved = loaded
-                                        renaming = false
-                                        deleteArmed = false
-                                    }
-                                },
-                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Ic(Ic.CODE, if (isDef) pal.gold else pal.muted, 16.dp)
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(modName(f.name), color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    f.name + "  ·  " + size + if (isDef) "  ·  starting mod" else "",
-                                    color = if (isDef) pal.gold else pal.muted,
-                                    fontSize = 10.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Ic(if (isDef) Ic.SHIELD else Ic.CODE, if (isDef) pal.gold else pal.muted, 16.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(modName(f.name), color = pal.ink, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        if (isDef) "Picked for you by default" else "Ready to use",
+                                        color = if (isDef) pal.gold else pal.muted,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            FlowRow(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Pill("Use to mod a game", false) { onUse(f.name, "patch") }
+                                Pill("Use on a running game", false) { onUse(f.name, "inject") }
+                                Pill(if (isDef) "Starting mod" else "Make starting mod", isDef) {
+                                    if (!isDef) onDefault(f.name)
+                                }
+                                Pill("Advanced: edit code", false) { openEditor(f.name) }
                             }
                         }
                         Spacer(Modifier.height(8.dp))
                     }
                 }
             }
+            Spacer(Modifier.height(8.dp))
+            Pill("Advanced: new mod with code", false) { newMod() }
         } else {
             val dirtyEdit = text != saved
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -2183,14 +2285,22 @@ private fun Scripts(
                         .background(pal.panel)
                         .border(1.dp, pal.line, RoundedCornerShape(9.dp))
                         .padding(horizontal = 10.dp, vertical = 6.dp)
-                ) { Text("‹ back", color = pal.muted, fontSize = 11.sp) }
+                ) { Text("‹ My mods", color = pal.muted, fontSize = 11.sp) }
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        opened ?: "",
+                        modName(opened ?: ""),
                         color = pal.ink,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "Advanced code editor  ·  ${opened ?: ""}",
+                        color = pal.muted,
+                        fontSize = 10.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -2214,7 +2324,7 @@ private fun Scripts(
                 Spacer(Modifier.width(8.dp))
                 Pill(if (dirtyEdit) "Save" else "Saved", dirtyEdit) {
                     val name = opened
-                    if (name != null && writeCurrent()) onSay("saved $name", true)
+                    if (name != null && writeCurrent()) onSay("Saved ${modName(name)}", true)
                 }
             }
             if (renaming) {
@@ -2231,9 +2341,9 @@ private fun Scripts(
                         colors = fieldColors(pal)
                     )
                     Spacer(Modifier.width(7.dp))
-                    Pill("ok", true) { renameCurrent() }
+                    Pill("OK", true) { renameCurrent() }
                     Spacer(Modifier.width(7.dp))
-                    Pill("cancel", false) { renaming = false }
+                    Pill("Cancel", false) { renaming = false }
                 }
             }
             Spacer(Modifier.height(10.dp))
@@ -2261,17 +2371,17 @@ private fun Scripts(
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                Pill("paste", false) { onPaste { text = it } }
+                Pill("Paste", false) { onPaste { text = it } }
                 val isDefault = opened == defaultName
-                Pill(if (isDefault) "Starting mod" else "Use as starting mod", isDefault) {
+                Pill(if (isDefault) "Starting mod" else "Make starting mod", isDefault) {
                     val name = opened
                     if (name != null) onDefault(name)
                 }
-                Pill("rename", renaming) {
+                Pill("Rename", renaming) {
                     renameText = opened ?: ""
                     renaming = !renaming
                 }
-                Pill("duplicate", false) {
+                Pill("Duplicate", false) {
                     val name = opened
                     if (name != null && writeCurrent()) {
                         val stem = name.removeSuffix(".js")
@@ -2289,16 +2399,16 @@ private fun Scripts(
                         }
                     }
                 }
-                Pill("copy code", false) { onCopy(text) }
-                Pill("share", false) {
+                Pill("Copy code", false) { onCopy(text) }
+                Pill("Share", false) {
                     val name = opened
                     if (name != null && writeCurrent()) shareScript(name, text)
                 }
-                Pill(if (deleteArmed) "tap again to delete" else "delete", deleteArmed, sound = SoundKind.BAD, danger = true) {
+                Pill(if (deleteArmed) "Tap again to delete" else "Delete", deleteArmed, sound = SoundKind.BAD, danger = true) {
                     val name = opened
                     if (name != null) {
                         if (name == defaultName) {
-                            onSay("$name is the default, pick another first", false)
+                            onSay("This is the starting mod. Make another mod the starting mod first.", false)
                         } else if (!deleteArmed) {
                             deleteArmed = true
                         } else if (File(presetDir(ctx), name).delete()) {
@@ -2457,9 +2567,11 @@ private fun Work(
     onCopy: () -> Unit
 ) {
     val pal = LocalPal.current
+    val ctx = LocalContext.current
     val scroll = rememberScrollState()
     LaunchedEffect(logs, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
     var elapsed by remember { mutableStateOf(0) }
+    var fileError by remember { mutableStateOf("") }
     LaunchedEffect(busy) {
         if (!busy) return@LaunchedEffect
         elapsed = 0
@@ -2478,6 +2590,10 @@ private fun Work(
                         fontSize = 10.sp
                     )
                     Spacer(Modifier.width(8.dp))
+                }
+                if (mode == 1 && !busy) {
+                    Pill("Open files", false) { fileError = openQuestFiles(ctx) }
+                    Spacer(Modifier.width(7.dp))
                 }
                 Pill("Copy log", false, onClick = onCopy)
             }
@@ -2515,6 +2631,10 @@ private fun Work(
         }
         if (note.isNotBlank()) {
             Note(note, bad = !busy && !good)
+            Spacer(Modifier.height(12.dp))
+        }
+        if (fileError.isNotBlank()) {
+            Note(fileError, bad = true)
             Spacer(Modifier.height(12.dp))
         }
         Box(
@@ -2636,9 +2756,9 @@ private fun Help(onClose: () -> Unit) {
             "running game" to ("open Mod a running game from the Home page. Goldeneyes looks for games that are open and picks the first one, and your starting mod is picked for you. If the game is not open, start it and tap Scan again. Tap one big button to add the mods. It needs root; allow the prompt once.\n\n" +
                 "Keep mods on adds the mods again if the game restarts. Stop mods removes them right now. When you close the game or open another app, Goldeneyes stops all mods for that game by itself, so the next game starts clean.\n\n" +
                 "Build modded copy under More options is the no-root path. It needs the installed game. If the Files app says the app conflicts with an existing package, the old copy is still on another account of the headset: remove it for all accounts in settings, or link wireless debugging and install from here."),
-            "mods" to ("mods are script files that live in one folder. open My mods from the bottom bar or More tools. add one or several files at once, or write and paste code. search the list, then tap a script to edit it. the header shows the file name, line and character count, and saved or unsaved changes. save writes the file; the back pill saves unsaved edits before it leaves.\n\n" +
-                "paste, make default, rename, duplicate, copy code and share sit under the editor, and delete asks for a second tap. make default sets the script the patch and spawn screens start with. use for patch, spawn or inject jumps straight to that flow with the script picked. restore shipped scripts in settings puts the stock copies back; your own scripts stay."),
-            "dll loader" to ("loads native dll mods when a patched game starts, like MelonLoader does on PC. a dll mod is a native arm64 library named .dll or .so. import dll files on the dll loader screen: each one goes into the patched copy as a native library and the guard loads it after the game engine is up.\n\n" +
+            "mods" to ("open My mods from the bottom bar. The list shows each mod by name, with simple buttons. Use to mod a game and Use on a running game jump straight to that flow with the mod picked. Make starting mod picks the mod Goldeneyes uses for you by default. Add mod files adds mod files from this headset.\n\n" +
+                "The code editor is under the Advanced buttons. Tap Advanced: edit code on a mod to change its code, rename it, duplicate it, share it, copy its code or delete it. Tap Advanced: new mod with code to start a blank mod. Save writes the file. Delete asks for a second tap. Restore shipped scripts in settings puts the stock copies back; your own mods stay."),
+            "dll mods" to ("loads native dll mods when a patched game starts, like MelonLoader's mod loader does on PC, without using MelonLoader. a dll mod is a native arm64 library named .dll or .so. open dll mods on the home screen, import dll files, pick the ones to load, then pick a game: each one goes into the patched copy as a native library and the guard loads it after the game engine is up.\n\n" +
                 "this screen loads dll mods only and never attaches a script. pick the dll mods in the patch picker. managed .net .dll files need MelonLoader's .net runtime and are refused with a clear message. dll mods only load in a patched copy; live attach and spawn do not load them. each load is logged in logcat as [ge] dll loaded or [ge] dll failed. the guard and tomahawk.js hide this app and bypass Tomahawk anti-cheat checks."),
             "game menu" to ("the Goldeneyes game menu (formerly called the ADB menu) is a script menu for Unity IL2CPP games. it is not an ADB-only tool: it injects goldeneyes.js (gtagmenu.js on Gorilla Tag) into the game. the root shell or wireless ADB link carries the injector and sets display props; the gameplay mods run as the injected script, so head tracking and hands stay normal. turn menu power on to start the shell and find the game. no headlock is used anywhere: stale headlock props are cleared on connect and when Gorilla Tag comes to the front.\n\n" +
                 "on Gorilla Tag it injects gtagmenu.js (wrist fly with body velocity, long arms) and X or Start opens its panel; in every other Unity game it injects goldeneyes.js. the overlay is optional. the page drives every feature and keybind, and the Settings tab has the diagnostics, headlock fix and full reset. the shell comes from root, a wireless link, or the localhost:5555 port Ocular Migraine opens."),
