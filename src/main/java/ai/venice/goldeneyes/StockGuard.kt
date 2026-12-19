@@ -25,7 +25,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * Guards stock Unity games without patching them.
+ * Guards stock games of any engine without patching them.
  *
  * A game checks for root as it launches. Frida spawn (`frida-inject -f`) starts
  * the game frozen, loads the guard, and only then resumes it. The guard is
@@ -291,9 +291,11 @@ class StockGuardService : Service() {
                 }
             }
         }
-        // One main process per game: use the lowest pid if a child process is listed too.
+        // One main process per app: skip helper subprocesses such as pkg:service.
         val unique = rawGames.groupBy { it.pkg }.values.mapNotNull { list ->
-            list.minByOrNull { it.pid.toIntOrNull() ?: Int.MAX_VALUE }
+            val main = list.filter { it.name == it.pkg }
+            val pool = if (main.isNotEmpty()) main else list.filter { it.oom <= FOREGROUND_OOM }
+            pool.minByOrNull { it.pid.toIntOrNull() ?: Int.MAX_VALUE }
         }
         return Snap(unique, fis)
     }
@@ -354,7 +356,7 @@ class StockGuardService : Service() {
                 val tick = SystemClock.elapsedRealtime()
                 if (gamesAt == 0L || tick - gamesAt > (if (knownPids.isEmpty()) 30000 else 120000)) {
                     val loaded = withContext(Dispatchers.IO) {
-                        runCatching { listApps(app) }.getOrDefault(emptyList())
+                        runCatching { listGuardApps(app) }.getOrDefault(emptyList())
                     }
                     gamesAt = tick
                     if (loaded.isNotEmpty()) {
@@ -363,7 +365,7 @@ class StockGuardService : Service() {
                     }
                 }
                 if (games.isEmpty()) {
-                    lastNote = "no Unity games found on this headset"
+                    lastNote = "no games found on this headset"
                     publish(StockGuard.Info(on = true, active = true, note = lastNote))
                     delay(2000)
                     continue
@@ -378,11 +380,11 @@ class StockGuardService : Service() {
                 }
                 val now = SystemClock.elapsedRealtime()
                 val stockGames = snap.games.filter { p ->
-                    !patchedCache.getOrPut(p.pkg) {
+                    p.oom <= FOREGROUND_OOM && !patchedCache.getOrPut(p.pkg) {
                         runCatching { patchedInstalled(app, p.pkg) }.getOrDefault(false)
                     }
                 }
-                val patchedRunning = snap.games.filter { patchedCache[it.pkg] == true }
+                val patchedRunning = snap.games.filter { it.oom <= FOREGROUND_OOM && patchedCache[it.pkg] == true }
                 val guardFi = snap.fis.firstOrNull { it.cmd.contains(StockGuard.SCRIPT) }
                 val otherFi = snap.fis.firstOrNull { !it.cmd.contains(StockGuard.SCRIPT) }
                 val curPids = stockGames.map { it.pid }.toSet()
@@ -672,6 +674,8 @@ class StockGuardService : Service() {
     companion object {
         private const val CHANNEL = "ge_stock_guard"
         private const val NOTIF = 4
+        // Foreground, visible and perceptible processes. Background services stay untouched.
+        private const val FOREGROUND_OOM = 200
         fun start(c: Context) {
             c.applicationContext.startForegroundService(Intent(c.applicationContext, StockGuardService::class.java))
         }

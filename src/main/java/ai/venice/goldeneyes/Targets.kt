@@ -11,6 +11,7 @@ import java.io.File
 import java.util.zip.ZipFile
 
 private const val MAX_APPS = 120
+private const val MAX_GUARD_APPS = 240
 private val unityCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Boolean>>()
 private const val SP_SCRIPT = "/data/local/tmp/.sp.js"
 private const val SP_LOG = "/data/local/tmp/.sp.log"
@@ -21,30 +22,37 @@ private val UNITY_ENTRIES = listOf(
     "lib/arm64-v8a/libunity.so"
 )
 
-/** Unity games with a launcher entry on this device. */
-fun listApps(ctx: Context): List<Target> {
+private fun launchApps(ctx: Context, max: Int, unityOnly: Boolean): List<Target> {
     val pm = ctx.packageManager
     val res = pm.queryIntentActivities(
         Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0
     )
     val out = mutableListOf<Target>()
     for (ri in res) {
-        if (out.size >= MAX_APPS) break
+        if (out.size >= max) break
         val ai: ApplicationInfo = ri.activityInfo.applicationInfo
         if (ai.packageName == ctx.packageName) continue
         if (ai.flags and ApplicationInfo.FLAG_SYSTEM != 0) continue
         val apk = ai.sourceDir ?: continue
         val f = File(apk)
         if (!f.canRead()) continue
-        val stamp = f.length() * 31L + f.lastModified()
-        val unity = unityCache[apk]?.takeIf { it.first == stamp }?.second ?: runCatching {
-            ZipFile(apk).use { z -> UNITY_ENTRIES.any { z.getEntry(it) != null } }
-        }.getOrDefault(false).also { unityCache[apk] = stamp to it }
-        if (!unity) continue
+        if (unityOnly) {
+            val stamp = f.length() * 31L + f.lastModified()
+            val unity = unityCache[apk]?.takeIf { it.first == stamp }?.second ?: runCatching {
+                ZipFile(apk).use { z -> UNITY_ENTRIES.any { z.getEntry(it) != null } }
+            }.getOrDefault(false).also { unityCache[apk] = stamp to it }
+            if (!unity) continue
+        }
         out += Target(ai.packageName, pm.getApplicationLabel(ai).toString(), apk)
     }
     return out.sortedBy { it.label.lowercase() }
 }
+
+/** Unity games with a launcher entry on this device. */
+fun listApps(ctx: Context): List<Target> = launchApps(ctx, MAX_APPS, true)
+
+/** All launchable user apps, for the engine-independent stock guard. */
+fun listGuardApps(ctx: Context): List<Target> = launchApps(ctx, MAX_GUARD_APPS, false)
 
 /**
  * Launches the game under Frida spawn and loads the guard before the game's

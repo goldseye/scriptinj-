@@ -434,7 +434,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                         Text("stock game guard", color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            "guards stock Unity games without a patched copy. a game launched from the headset is detected, restarted under Frida spawn, and the guarded copy loads before its first root check. if root comes up while a game is running, it attaches only the guard to that game and loads no mod script. use the button below for a start with no unguarded first launch.",
+                            "guards stock games on any engine without a patched copy. a game launched from the headset is detected, restarted under Frida spawn, and the guarded copy loads before its first root check. if root comes up while a game is running, it attaches only the guard to that game and loads no mod script. use the button below for a start with no unguarded first launch.",
                             color = pal.muted,
                             fontSize = 10.sp
                         )
@@ -465,7 +465,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                                 guardApps = null
                                 scope.launch {
                                     guardApps = withContext(Dispatchers.IO) {
-                                        runCatching { listApps(ctx) }.getOrDefault(emptyList())
+                                        runCatching { listGuardApps(ctx) }.getOrDefault(emptyList())
                                     }
                                 }
                             }
@@ -476,7 +476,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                         val list = guardApps
                         when {
                             list == null -> Text("scanning games...", color = pal.muted, fontSize = 10.sp)
-                            list.isEmpty() -> Text("no Unity games found", color = pal.muted, fontSize = 10.sp)
+                            list.isEmpty() -> Text("no games found", color = pal.muted, fontSize = 10.sp)
                             else -> FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
