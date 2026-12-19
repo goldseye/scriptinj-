@@ -1,5 +1,5 @@
 // ============================================================================
-//  GOLDENEYES MENU v3.2  —  goldeneyes.js
+//  GOLDENEYES MENU v3.3  —  goldeneyes.js
 //  Universal in-game menu for Unity IL2CPP games (Meta Quest).
 //
 //  This is the in-game half of the Goldeneyes game menu. It never uses the
@@ -13,6 +13,9 @@
 //  Features: velocity flight (right hand / left hand / head direction),
 //  orbit, teleport up / forward / through walls, noclip, long arms with a
 //  length choice, pull players, backflip, frontflip, chaos spin, panic.
+//  SPY tab: gameplay hook dump (clipboard + file), copyable reports, and a
+//  money spy that hooks and calls currency methods, spies game action calls,
+//  locks fields, writes saved currency keys and calls the game save hooks.
 //
 //  Controls: the menu open key (default A, set in the app) opens a world
 //  panel. Look at a button and pull RT (or A when the open key is not A).
@@ -29,11 +32,11 @@
   'use strict';
   if (globalThis.__GOLDENEYES_MENU) { try { globalThis.__GOLDENEYES_MENU.dispose(); } catch (e) {} }
 
-  const VERSION = 'v3.2';
+  const VERSION = 'v3.3';
   const PW = 0.46, PH = 0.37, VIS = 6, STEP = 0.036;
   const ROW_W = PW - 0.06, ROW_H = 0.030, ROW0_Y = 0.077;
-  const TAB_W = (PW - 0.06 - 4 * 0.004) / 5;
-  const TAB_NAMES = ['MOVE', 'ARMS', 'PULL', 'STUNTS', 'INFO'];
+  const TAB_W = (PW - 0.06 - 5 * 0.004) / 6;
+  const TAB_NAMES = ['MOVE', 'ARMS', 'PULL', 'STUNTS', 'SPY', 'INFO'];
   const CLICK_MS = 140;
   const PTR64 = Process.pointerSize === 8;
   const BOX = PTR64 ? 0x10 : 0x8;
@@ -71,7 +74,7 @@
     dead: false, open: false, tab: 0, scroll: 0, maxScroll: 0, hover: -1, hold: false, clickAt: 0, scrollAt: 0, dragId: '',
     rows: [], tracked: [], panel: null, bg: null, footTx: null, footShown: '', footDefault: '',
     keys: {}, openKey: 5,
-    tog: { vel_fly: false, orbit: false, noclip: false, long_arms: false, pull: false, chaos_spin: false },
+    tog: { vel_fly: false, orbit: false, noclip: false, long_arms: false, pull: false, chaos_spin: false, money_lock: false },
     val: { c_dir: 0, c_speed: 8, c_orbit: 2.5, c_tp: 5, c_arm: 2, c_pull: 8, c_spin: 360 },
     key: { vel_fly: 1, orbit: 0, tp_up: 2, tp_fwd: 3, tp_wall: 4, noclip: 0, long_arms: 0, pull: 0, pull_all: 8, backflip: 7, frontflip: 6, chaos_spin: 0, reset_move: 0, reset_arms: 0, reset_rot: 0 },
     cfgPaths: null, cfgPath: '', cfgRaw: '', cfgAt: 0, cfgLoads: 0, cfgCmdN: 0, cfgErrAt: 0,
@@ -83,7 +86,9 @@
     tgts: [], tgtAt: 0, cand: null, imgCheckAt: 0, rbCache: {}, pullAt: 0, pullBurstUntil: 0, pullN: 0,
     flip: null, flipSaveRot: null, spin: null,
     status: '', statusAt: 0, errAt: 0, input: 'none', tickId: 0, lastTick: 0,
-    camT: null, camAt: 0
+    camT: null, camAt: 0,
+    lastDump: '', lastDumpAt: 0,
+    spy: { scanDone: false, scanAt: 0, classes: 0, grant: [], fields: [], saves: [], net: [], netLog: [], netCalls: 0, prefs: [], prefsAt: 0, prefsDirty: false, holders: [], hooks: [], calls: 0, last: '', lastAt: 0, events: [], lockAt: 0, saveAt: 0, lastReport: '', lastGrant: null, lastSave: null }
   };
   function say(m) {
     S.status = String(m).slice(0, 60);
@@ -150,7 +155,16 @@
       mParam: nf('il2cpp_method_get_param', 'pointer', ['pointer', 'uint32']),
       mFlags: nf('il2cpp_method_get_flags', 'uint32', ['pointer', 'pointer']),
       tType: nf('il2cpp_type_get_type', 'int32', ['pointer']),
-      tClass: nf('il2cpp_class_from_il2cpp_type', 'pointer', ['pointer'])
+      tClass: nf('il2cpp_class_from_il2cpp_type', 'pointer', ['pointer']),
+      flds: nf('il2cpp_class_get_fields', 'pointer', ['pointer', 'pointer']),
+      fName: nf('il2cpp_field_get_name', 'pointer', ['pointer']),
+      fType: nf('il2cpp_field_get_type', 'pointer', ['pointer']),
+      tName: nf('il2cpp_type_get_name', 'pointer', ['pointer']),
+      fGet: nf('il2cpp_field_get_value', 'void', ['pointer', 'pointer', 'pointer']),
+      fSet: nf('il2cpp_field_set_value', 'void', ['pointer', 'pointer', 'pointer']),
+      fSGet: nf('il2cpp_field_static_get_value', 'void', ['pointer', 'pointer']),
+      fSSet: nf('il2cpp_field_static_set_value', 'void', ['pointer', 'pointer']),
+      fFlags: nf('il2cpp_field_get_flags', 'uint32', ['pointer'])
     };
     if (!F.clsName || !F.invoke || !F.strNew || !F.clsType || !F.typeObj || !F.threadAttach || !F.objNew) return null;
     return F;
@@ -251,6 +265,8 @@
     function slot() { return SCR.add(256 + (ring++ % 48) * 16); }
     G.b8 = (v) => { const p = slot(); p.writeS64(0); p.writeU8(v ? 1 : 0); return p; };
     G.f32 = (v) => { const p = slot(); p.writeS64(0); p.writeFloat(v); return p; };
+    G.i64 = (v) => { const p = slot(); p.writeS64(v); return p; };
+    G.f64 = (v) => { const p = slot(); p.writeDouble(v); return p; };
     G.i32 = (v) => { const p = slot(); p.writeS64(0); p.writeS32(v); return p; };
     G.vec = (x, y, z) => { const p = slot(); p.writeFloat(x); p.add(4).writeFloat(y); p.add(8).writeFloat(z); return p; };
     G.meth = (k, n, argc) => {
@@ -1491,6 +1507,1010 @@
       }
       return out;
     }
+
+    // ------------------------------------------------------------ spy tools
+    const FBUF = Memory.alloc(16);
+    const SPY_OBJ = new Map();
+    const SPY_HOLD = new Map();
+    const FIELD_BAD = { price: 1, cost: 1, max: 1, maximum: 1, min: 1, minimum: 1, cap: 1, limit: 1, rate: 1, mult: 1, multiplier: 1, bonus: 1, icon: 1, text: 1, label: 1, ui: 1, id: 1, tier: 1, percent: 1, pct: 1, reward: 1, per: 1, time: 1, expires: 1, earned: 1, spent: 1, lifetime: 1, claimed: 1, purchased: 1, bought: 1, fee: 1, fees: 1, tax: 1, income: 1, gain: 1, sale: 1, discount: 1, goal: 1, target: 1, required: 1, needed: 1, best: 1, record: 1 };
+    const SPY_MAX_CLASSES = 1500;
+    const SPY_MAX_CHARS = 2000000;
+    const SPY_TARGET = 1000000000;
+    const DUMP_NOISE_NS = /^(UnityEngine|Unity|System|mscorlib|Mono|Microsoft|Windows|Photon|Fusion|Oculus|OVR|Meta|XR|TMPro|TextMeshPro|DOTween|Newtonsoft|Il2Cpp|Interop|Firebase|Google|PlayFab|Pico|OpenXR|Mirror|FishNet|Steamworks|Cinemachine|Spatial|Nakama|BepInEx|MelonLoader|JetBrains|Sirenix|DG|Cysharp|UniTask|Audio|Render|UI|MessagePack|YamlDotNet|BouncyCastle|ICSharpCode|Sentry|LiteDB|SQLite|CsvHelper|GLTF|MagicLeap|Huawei|Vive|Valve|Purchasing|Localization|Addressables|Burst|Collections|Mathematics|Rendering|ShaderGraph|VisualScripting|Timeline|Tilemap|Video|Analytics|InputSystem|Accessibility)/i;
+    const DUMP_GP_CLASS = /coin|money|cash|currency|wallet|balance|bolt|shop|store|price|cost|buy|purchase|reward|earn|grant|owner|moderator|modmenu|room|party|player|ape|monster|avatar|network|rpc|remote|save|profile|progress|level|rank|score|item|inventory|skin|spawn|door|ban|kick|anticheat|integrity|devtool|unlock|upgrade|trade|gift|bonus|gem|gold|token|credit|economy|quest|data|stats/i;
+    const DUMP_CORE = /coin|money|currency|wallet|shop|store|grant|owner|modmenu|room|party|network|rpc|save|profile|devtool|anticheat|ban|door/i;
+    const STRONG_MONEY = { coin: 1, coins: 1, money: 1, cash: 1, credit: 1, credits: 1, gold: 1, gem: 1, gems: 1, bolt: 1, bolts: 1, buck: 1, bucks: 1, wallet: 1, currency: 1, currencies: 1, dollar: 1, dollars: 1 };
+    const TYPE_KIND = {
+      int32: 'Int32', int: 'Int32', uint32: 'UInt32', uint: 'UInt32',
+      int16: 'Int16', short: 'Int16', uint16: 'UInt16', ushort: 'UInt16',
+      int64: 'Int64', long: 'Int64', uint64: 'UInt64', ulong: 'UInt64',
+      byte: 'Byte', sbyte: 'SByte', single: 'Single', float: 'Single', double: 'Double'
+    };
+    function flatWords(name) {
+      return String(name || '').replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+        .split(/[^A-Za-z0-9]+/).filter(Boolean).map(function (w) { return w.toLowerCase(); });
+    }
+    function fieldTypeName(f) {
+      try {
+        if (!F.fType || !F.tName) return '';
+        const t = F.fType(f);
+        if (!t || t.isNull()) return '';
+        const sp = F.tName(t);
+        if (!sp || sp.isNull()) return '';
+        return sp.readUtf8String() || '';
+      } catch (e) { return ''; }
+    }
+    function typeKind(tn) {
+      const s = String(tn || '').replace(/^System\./, '');
+      return TYPE_KIND[s.toLowerCase()] || '';
+    }
+    function fieldStatic(f) {
+      try { if (F.fFlags) return ((F.fFlags(f) >>> 0) & 0x10) !== 0; } catch (e) {}
+      try { return (F.fOff ? F.fOff(f) : 0) <= 0; } catch (e) { return false; }
+    }
+    function methodStatic(mm) {
+      try {
+        if (F.mFlags) {
+          const p = Memory.alloc(4); p.writeU32(0);
+          return ((F.mFlags(mm, p) >>> 0) & 0x10) !== 0;
+        }
+      } catch (e) {}
+      return false;
+    }
+    function dumpClassOk(name, ns) {
+      if (!name || name.length > 96) return false;
+      if (/[<>`@$]/.test(name)) return false;
+      if (/^(U3D|.*Delegate$|.*EventArgs$|.*Exception$|.*Attribute$|.*Comparer$|.*Builder$|.*Factory$|.*Pool$)/.test(name)) return false;
+      if (ns && DUMP_NOISE_NS.test(ns)) return false;
+      return true;
+    }
+    function collectGameClasses() {
+      const out = [];
+      const seen = new Set();
+      let total = 0;
+      try { refreshImages(); } catch (e) {}
+      if (!F.imgCount || !F.imgClass || !F.kName) return out;
+      for (let ii = 0; ii < IMGS.length; ii++) {
+        let n = 0;
+        try { n = F.imgCount(IMGS[ii]) >>> 0; } catch (e) { n = 0; }
+        const lim = Math.min(n, 30000);
+        for (let i = 0; i < lim && total < 120000; i++) {
+          total++;
+          let k = null;
+          try { k = F.imgClass(IMGS[ii], i); } catch (e) { continue; }
+          if (!k || k.isNull()) continue;
+          let nm = '';
+          try { const np = F.kName(k); if (np && !np.isNull()) nm = np.readUtf8String() || ''; } catch (e) { continue; }
+          let ns = '';
+          try { const sp = F.kNs ? F.kNs(k) : null; if (sp && !sp.isNull()) ns = sp.readUtf8String() || ''; } catch (e) { ns = ''; }
+          if (!dumpClassOk(nm, ns)) continue;
+          const key = k.toString();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          let sc = 0;
+          if (!ns || /gilla/i.test(ns)) sc += 2;
+          if (DUMP_GP_CLASS.test(nm)) sc += 3;
+          if (DUMP_CORE.test(nm)) sc += 4;
+          if (ns && DUMP_GP_CLASS.test(ns)) sc += 2;
+          out.push({ k: k, name: nm, ns: ns, score: sc });
+        }
+      }
+      out.sort(function (a, b) { return b.score - a.score || a.name.localeCompare(b.name); });
+      return out;
+    }
+    const M_TYPE_CODE = { 2: 'B', 3: 'C', 4: 'I', 5: 'I', 6: 'I', 7: 'I', 8: 'I', 9: 'I', 10: 'J', 11: 'J', 12: 'F', 13: 'D', 14: 'S' };
+    function mTypeCode(mm, i) {
+      try {
+        const t = F.mParam ? F.mParam(mm, i) : null;
+        if (!t || t.isNull()) return 'O';
+        const c = F.tType ? F.tType(t) : 0;
+        return M_TYPE_CODE[c] || 'O';
+      } catch (e) { return 'O'; }
+    }
+    function methodSig(mm, nm, argc) {
+      let sig = '';
+      if (argc > 0) {
+        let codes = '';
+        const lim = Math.min(argc, 4);
+        for (let a = 0; a < lim; a++) codes += mTypeCode(mm, a);
+        if (argc > 4) codes += '+';
+        sig = ':' + codes;
+      }
+      return (methodStatic(mm) ? '*' : '') + nm + '/' + argc + sig;
+    }
+    function classMembers(k, maxM, maxF) {
+      const out = { m: [], f: [], mMore: 0, fMore: 0 };
+      const mm = maxM || 48, mf = maxF || 48;
+      if (F.meths && F.mName && F.mPar) {
+        const it = Memory.alloc(Process.pointerSize);
+        it.writePointer(ptr(0));
+        for (let i = 0; i < 600; i++) {
+          let m = null;
+          try { m = F.meths(k, it); } catch (e) { break; }
+          if (!m || m.isNull()) break;
+          let nm = '';
+          try { const np = F.mName(m); if (np && !np.isNull()) nm = np.readUtf8String() || ''; } catch (e) { continue; }
+          if (!nm || nm === '.ctor' || nm === '.cctor' || /^<|[@`]/.test(nm)) continue;
+          if (out.m.length < mm) {
+            let argc = 0;
+            try { argc = F.mPar(m) >>> 0; } catch (e) {}
+            out.m.push(methodSig(m, nm, argc));
+          } else out.mMore++;
+        }
+      }
+      if (F.flds && F.fName) {
+        const it = Memory.alloc(Process.pointerSize);
+        it.writePointer(ptr(0));
+        for (let i = 0; i < 400; i++) {
+          let f = null;
+          try { f = F.flds(k, it); } catch (e) { break; }
+          if (!f || f.isNull()) break;
+          let nm = '';
+          try { const np = F.fName(f); if (np && !np.isNull()) nm = np.readUtf8String() || ''; } catch (e) { continue; }
+          if (!nm) continue;
+          if (out.f.length < mf) out.f.push(nm + ':' + (fieldTypeName(f) || '?'));
+          else out.fMore++;
+        }
+      }
+      return out;
+    }
+    function gamePkg() {
+      try { if (typeof GE_PKG === 'string' && GE_PKG) return GE_PKG; } catch (e) {}
+      try {
+        if (typeof Java !== 'undefined' && Java.available) {
+          let p = '';
+          const readPkg = function () {
+            try {
+              const a = Java.use('android.app.ActivityThread').currentApplication();
+              if (a && a !== null) p = String(a.getPackageName());
+            } catch (e) {}
+          };
+          if (typeof geWithInternal === 'function') geWithInternal(function () { Java.perform(readPkg); });
+          else Java.perform(readPkg);
+          return p;
+        }
+      } catch (e) {}
+      return '';
+    }
+    function deliverText(text, name) {
+      const out = { copied: false, path: '', dl: '' };
+      try {
+        if (typeof Java === 'undefined' || !Java.available) return out;
+        const run = function () {
+          let app = null;
+          try { app = Java.use('android.app.ActivityThread').currentApplication(); } catch (e) { app = null; }
+          if (!app || app === null) return;
+          const JStr = Java.use('java.lang.String');
+          const bytes = JStr.$new(String(text)).getBytes('UTF-8');
+          try {
+            const dir = app.getExternalFilesDir(null);
+            const base = (dir && dir !== null) ? String(dir.getAbsolutePath()) : String(app.getApplicationContext().getFilesDir().getAbsolutePath());
+            const file = Java.use('java.io.File').$new(base + '/' + name);
+            const fos = Java.use('java.io.FileOutputStream').$new(file);
+            try { fos.write(bytes); } finally { try { fos.close(); } catch (e2) {} }
+            out.path = String(file.getAbsolutePath());
+          } catch (e) {}
+          try {
+            const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14) + String(Math.floor(Math.random() * 900) + 100);
+            const dlName = name.replace(/\.txt$/, '') + '-' + stamp + '.txt';
+            const cv = Java.use('android.content.ContentValues').$new();
+            cv.put('_display_name', dlName);
+            cv.put('mime_type', 'text/plain');
+            cv.put('relative_path', 'Download');
+            const md = Java.use('android.provider.MediaStore$Downloads');
+            const resolver = app.getContentResolver();
+            const uri = resolver.insert(md.EXTERNAL_CONTENT_URI.value, cv);
+            if (uri && uri !== null) {
+              const os = resolver.openOutputStream(uri);
+              if (os && os !== null) {
+                try { os.write(bytes); } finally { try { os.close(); } catch (e2) {} }
+                out.dl = 'Download/' + dlName;
+              }
+            }
+          } catch (e) {}
+          let clip = String(text);
+          const CLIP_MAX = 160000;
+          if (clip.length > CLIP_MAX) {
+            const raw = CLIP_MAX - 1200;
+            let cutAt = clip.lastIndexOf('\n', raw);
+            if (cutAt < 1000) cutAt = raw;
+            const tailAt = clip.indexOf('\n', clip.length - 1100);
+            let tail = tailAt >= 0 ? clip.slice(tailAt + 1) : clip.slice(clip.length - 1000);
+            if (!tail) tail = clip.slice(clip.length - 1000);
+            const where = out.dl ? out.dl : out.path ? out.path : 'the game files folder';
+            clip = clip.slice(0, cutAt) +
+              '\n# clipboard cut at ' + cutAt + ' chars; full dump: ' + where + '\n# end of dump:\n' + tail;
+          }
+          const putClip = function () {
+            const ctx = app.getApplicationContext();
+            const cm = ctx.getSystemService('clipboard');
+            if (!cm || cm === null) return false;
+            const CD = Java.use('android.content.ClipData');
+            cm.setPrimaryClip(CD.newPlainText('goldeneyes', JStr.$new(clip)));
+            return true;
+          };
+          try { out.copied = putClip(); } catch (e) {
+            try {
+              Java.scheduleOnMainThread(function () {
+                try { out.copied = putClip(); } catch (e2) {}
+              });
+            } catch (e2) {}
+          }
+        };
+        try {
+          if (typeof geWithInternal === 'function') geWithInternal(function () { Java.perform(run); });
+          else Java.perform(run);
+        } catch (e) {}
+      } catch (e) {}
+      return out;
+    }
+    function sendChunks(tag, text, maxChunks) {
+      try {
+        const lines = String(text).split('\n');
+        let buf = '', sent = 0;
+        const lim = maxChunks || 40;
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i];
+          if (buf && buf.length + line.length + 1 > 3400) {
+            send(tag + ' ' + buf);
+            sent++;
+            if (sent >= lim) return;
+            buf = '';
+          }
+          buf += (buf ? '\n' : '') + line;
+        }
+        if (buf && sent < lim) send(tag + ' ' + buf);
+      } catch (e) {}
+    }
+    function buildHooksDump() {
+      const list = collectGameClasses();
+      const lines = [];
+      lines.push('GE HOOK DUMP v1');
+      lines.push('pkg=' + (gamePkg() || '?') + ' images=' + IMGS.length + ' game_classes=' + list.length);
+      lines.push('# [hook] class ns=... fields=Name:Type,... methods=[*]Name/argc[:types] (B bool,I int,J long,F float,D double,C char,S string,O other; * static; + more params)');
+      let shown = 0, chars = lines.join('\n').length, cut = false;
+      for (let i = 0; i < list.length && shown < SPY_MAX_CLASSES; i++) {
+        const c = list[i];
+        const mem = classMembers(c.k, 260, 160);
+        if (!mem.m.length && !mem.f.length) continue;
+        const fs = mem.f.length ? mem.f.join(',') + (mem.fMore ? ',+' + mem.fMore : '') : '-';
+        const ms = mem.m.length ? mem.m.join(',') + (mem.mMore ? ',+' + mem.mMore : '') : '-';
+        const line = '[hook] ' + c.name + ' ns=' + (c.ns || '-') + ' fields=' + fs + ' methods=' + ms;
+        if (chars + line.length + 1 > SPY_MAX_CHARS) { cut = true; break; }
+        lines.push(line); chars += line.length + 1; shown++;
+      }
+      if (cut || list.length > shown) lines.push('# truncated: shown ' + shown + ' of ' + list.length + ' classes');
+      return { text: lines.join('\n'), scanned: list.length, shown: shown, images: IMGS.length };
+    }
+    function dumpGameHooksNow() {
+      let r = null;
+      try { r = buildHooksDump(); } catch (e) { say('dump failed'); try { send('[goldeneyes] dump failed ' + e); } catch (e2) {} return null; }
+      S.lastDump = r.text; S.lastDumpAt = Date.now();
+      const del = deliverText(r.text, 'hooks-dump.txt');
+      if (!del.copied && !del.path) sendChunks('[hooks:dump]', r.text, 40);
+      try {
+        send('[goldeneyes:hooks] classes=' + r.shown + '/' + r.scanned + ' images=' + r.images +
+          ' copied=' + (del.copied ? 1 : 0) + ' file=' + (del.path || '-') + ' download=' + (del.dl || '-'));
+      } catch (e) {}
+      const tail = del.copied && (del.path || del.dl) ? ' copied+file' : del.copied ? ' copied' : (del.path || del.dl) ? ' saved' : ' logged';
+      say('hooks ' + r.shown + tail);
+      return r;
+    }
+    function copyLastDump() {
+      if (!S.lastDump) { say('dump hooks first'); return; }
+      const del = deliverText(S.lastDump, 'hooks-dump.txt');
+      say(del.copied ? 'dump copied' : del.dl ? 'dump saved Download' : del.path ? 'dump saved' : 'copy failed');
+    }
+    function moneyName(name) {
+      const words = flatWords(name);
+      if (!words.length) return false;
+      const flat = words.join('');
+      if (flat.length > 56) return false;
+      const bad = /^(get|is|has|can|find|count|format|parse|show|hide|display|refresh|request|response|send|log|remove|spend|deduct|subtract|withdraw|consume|purchase|buy|pay|reset|clear|wipe|save|load|read|write|sync|ui|text|label|icon|anim|sound|audio|vfx|fx|color|colour|alpha|fill|bar|panel|button|bonus|mult|multiplier|rate|price|cost|cap|limit|max|min|maximum|minimum)$/;
+      for (let i = 0; i < words.length; i++) if (bad.test(words[i])) return false;
+      const verbs = { add: 1, give: 1, grant: 1, award: 1, reward: 1, earn: 1, increase: 1, deposit: 1, credit: 1, change: 1, modify: 1, set: 1, update: 1, bonus: 1, free: 1 };
+      const nouns = { coin: 1, coins: 1, money: 1, cash: 1, credit: 1, credits: 1, gold: 1, gem: 1, gems: 1, bolt: 1, bolts: 1, buck: 1, bucks: 1, wallet: 1, currency: 1, currencies: 1, balance: 1, balances: 1, dollar: 1, dollars: 1 };
+      let verb = false;
+      for (let i = 0; i < words.length && i < 5; i++) {
+        if (verbs[words[i]]) { verb = true; continue; }
+        if (verb && nouns[words[i]]) return true;
+      }
+      return false;
+    }
+    function saveName(name) {
+      const flat = String(name || '').replace(/_/g, '').toLowerCase();
+      if (!flat || flat.length > 48) return false;
+      if (!/^(save|persist|commit|flush|sync|store|write|checkpoint|autosave)/.test(flat)) return false;
+      return !/reset|delete|remove|clear|wipe|logout|quit|exit|load|close|shutdown|restore|cancel|discard|default|setting|config|window|layout|prefab|asset|bundle/.test(flat);
+    }
+    function saveClassOk(cls) {
+      if (/ui|menu|screen|widget|panel|prefab|layout|button|config|setting|input|language|audio|video|graphic|render|shader|texture|anim|slot|icon/i.test(cls)) return false;
+      return /save|persist|data|profile|player|progress|account|wallet|currency|economy|cloud|store|game|world|stats/i.test(cls);
+    }
+    const CALL_HEAD = /^(rpc|cmd|server|client|remote|net|send|request|invoke|call|grant|award|give|reward|add|deposit|credit|earn|purchase|buy|spend|unlock|trade|gift|claim|collect|apply|sync|save|persist|commit|do|exec)$/;
+    const CALL_RPC = /^(rpc|cmd|server|client|remote|net|send|request|invoke|call|sync|save|persist|commit)$/;
+    const CALL_BAD = /^(get|set|is|has|can|find|count|format|parse|show|hide|display|refresh|log|remove|reset|clear|wipe|load|read|write|ui|text|label|icon|anim|sound|audio|vfx|fx|color|colour|alpha|fill|bar|panel|button|bonus|mult|multiplier|rate|price|cost|cap|limit|max|min|maximum|minimum|position|rotation|velocity|speed|health|damage|jump|move|input|state|timer|time|index|id|name|type|slot|level|xp|prefab|layout|asset|bundle)$/;
+    const CALL_TOPIC = /coin|money|cash|currency|wallet|balance|bolt|shop|store|inventory|reward|economy|trade|gift|bank|account|save|persist|network|rpc|remote|room|party|server|client|sync|grant|unlock|purchase|spend|deposit|credit|earn|buy/;
+    const CALL_CLS = /coin|money|cash|currency|wallet|balance|bolt|shop|store|inventory|reward|economy|trade|gift|bank|account|profile|save|network|rpc|remote|room|party|player|game|data|stats|dev|tool/i;
+    function gameCallName(name, cls) {
+      const ws = flatWords(name);
+      if (ws.length < 2) return false;
+      if (!CALL_HEAD.test(ws[0])) return false;
+      for (let i = 0; i < ws.length; i++) if (CALL_BAD.test(ws[i])) return false;
+      if (!CALL_CLS.test(String(cls || ''))) return false;
+      if (CALL_TOPIC.test(ws.join(''))) return true;
+      return CALL_RPC.test(ws[0]);
+    }
+    function moneyWord(name, cls) {
+      const ws = flatWords(name);
+      for (let i = 0; i < ws.length; i++) if (FIELD_BAD[ws[i]]) return false;
+      for (let i = 0; i < ws.length; i++) if (STRONG_MONEY[ws[i]]) return true;
+      if (!/wallet|currency|economy|shop|store|save|profile|player|account|bank|money|coin|cash|credit|gold|gem|bolt|buck|stats/i.test(String(cls || ''))) return false;
+      for (let i = 0; i < ws.length; i++) {
+        if (ws[i] === 'balance' || ws[i] === 'balances' || ws[i] === 'token' || ws[i] === 'tokens') return true;
+      }
+      return false;
+    }
+    function colName(v) { try { return String(v.getClass().getName()); } catch (e) { return ''; } }
+    function prefsScan() {
+      const out = [];
+      try {
+        if (typeof Java === 'undefined' || !Java.available) return out;
+        const run = function () {
+          let app = null;
+          try { app = Java.use('android.app.ActivityThread').currentApplication(); } catch (e) { app = null; }
+          if (!app || app === null) return;
+          let pkg = '';
+          try { pkg = String(app.getPackageName()); } catch (e) { pkg = ''; }
+          if (!pkg) return;
+          const names = [pkg + '.v2.playerprefs', pkg + '.playerprefs'];
+          const seen = {};
+          for (let ni = 0; ni < names.length; ni++) {
+            try {
+              const fp = String(app.getApplicationInfo().dataDir) + '/shared_prefs/' + names[ni] + '.xml';
+              if (!Java.use('java.io.File').$new(fp).exists()) continue;
+            } catch (e) { continue; }
+            let map = null;
+            try { map = app.getSharedPreferences(names[ni], 0).getAll(); } catch (e) { map = null; }
+            if (!map || map === null) continue;
+            try {
+              const it = map.entrySet().iterator();
+              let guard = 0;
+              while (it.hasNext() && guard++ < 4000) {
+                const ent = it.next();
+                const key = String(ent.getKey());
+                if (!key || seen[key]) continue;
+                const v = ent.getValue();
+                const cn = v ? colName(v) : '';
+                let kind = '';
+                if (cn === 'java.lang.Integer') kind = 'Int';
+                else if (cn === 'java.lang.Float') kind = 'Float';
+                else if (cn === 'java.lang.Long') kind = 'Long';
+                else if (cn === 'java.lang.Double') kind = 'Double';
+                else if (cn === 'java.lang.String' && /^-?[0-9]+(\.[0-9]+)?$/.test(String(v))) kind = 'String';
+                if (!kind || !moneyWord(key, 'PlayerPrefs')) continue;
+                seen[key] = 1;
+                out.push({ key: key, kind: kind, file: names[ni], orig: String(v) });
+              }
+            } catch (e) {}
+          }
+        };
+        try {
+          if (typeof geWithInternal === 'function') geWithInternal(function () { Java.perform(run); });
+          else Java.perform(run);
+        } catch (e) {}
+      } catch (e) {}
+      return out;
+    }
+    function ensurePrefs(force) {
+      const now = Date.now();
+      if (!force && S.spy.prefsAt && now - S.spy.prefsAt < 4000) return S.spy.prefs || [];
+      S.spy.prefs = prefsScan();
+      S.spy.prefsAt = now;
+      return S.spy.prefs;
+    }
+    function prefTarget(p, restore) {
+      if (!restore) return p.kind === 'String' ? '999999999' : 999999999;
+      if (p.orig === undefined || p.orig === null) return null;
+      if (p.kind === 'String') return String(p.orig);
+      const n = Number(p.orig);
+      if (!isFinite(n)) return null;
+      if (p.kind === 'Int' || p.kind === 'Long') return Math.trunc(n);
+      return n;
+    }
+    function prefsWrite(restore) {
+      if (restore && !S.spy.prefsDirty) return 0;
+      const list = ensurePrefs(false);
+      if (!list.length) return 0;
+      let n = 0;
+      const left = [];
+      const pk = cls('UnityEngine', 'PlayerPrefs');
+      for (let i = 0; i < list.length; i++) {
+        const p = list[i];
+        const val = prefTarget(p, !!restore);
+        if (val === null) continue;
+        let ok = false;
+        if (pk && p.kind === 'Int') {
+          const mm = G.meth(pk, 'SetInt', 2);
+          if (mm) { G.callSafe(mm, null, [jstr(p.key), G.i32(val)]); ok = !LAST_THREW; }
+        } else if (pk && p.kind === 'Float') {
+          const mm = G.meth(pk, 'SetFloat', 2);
+          if (mm) { G.callSafe(mm, null, [jstr(p.key), G.f32(val)]); ok = !LAST_THREW; }
+        } else if (pk && p.kind === 'String') {
+          const mm = G.meth(pk, 'SetString', 2);
+          if (mm) { G.callSafe(mm, null, [jstr(p.key), jstr(String(val))]); ok = !LAST_THREW; }
+        }
+        if (ok) n++; else left.push({ p: p, v: val });
+      }
+      if (n > 0 && pk) {
+        const sm = G.meth(pk, 'Save', 0);
+        if (sm) G.callSafe(sm, null, []);
+      }
+      if (left.length) {
+        let jn = 0;
+        try {
+          if (typeof Java !== 'undefined' && Java.available) {
+            const run = function () {
+              let app = null;
+              try { app = Java.use('android.app.ActivityThread').currentApplication(); } catch (e) { app = null; }
+              if (!app || app === null) return;
+              const edits = {};
+              for (let i = 0; i < left.length; i++) {
+                const p = left[i].p, v = left[i].v;
+                const fk = p.file || '';
+                if (!fk) continue;
+                let ed = edits[fk];
+                if (!ed) {
+                  try { ed = app.getSharedPreferences(p.file, 0).edit(); edits[fk] = ed; } catch (e) { ed = null; }
+                }
+                if (!ed || ed === null) continue;
+                try {
+                  if (p.kind === 'Int') ed.putInt(p.key, v);
+                  else if (p.kind === 'Long') ed.putLong(p.key, v);
+                  else if (p.kind === 'Float') ed.putFloat(p.key, v);
+                  else if (p.kind === 'Double') ed.putDouble(p.key, v);
+                  else if (p.kind === 'String') ed.putString(p.key, String(v));
+                  else continue;
+                  jn++;
+                } catch (e) {}
+              }
+              for (const fk in edits) { try { edits[fk].commit(); } catch (e) {} }
+            };
+            try {
+              if (typeof geWithInternal === 'function') geWithInternal(function () { Java.perform(run); });
+              else Java.perform(run);
+            } catch (e) {}
+          }
+        } catch (e) {}
+        n += jn;
+      }
+      if (restore) { if (list.length && n >= list.length) S.spy.prefsDirty = false; }
+      else if (n > 0) S.spy.prefsDirty = true;
+      return n;
+    }
+    function putNum(kind, val) {
+      FBUF.writeS64(0); FBUF.add(8).writeS64(0);
+      const v = Number(val) || 0;
+      if (kind === 'Int32') FBUF.writeS32(v | 0);
+      else if (kind === 'UInt32') FBUF.writeU32(v >>> 0);
+      else if (kind === 'Int16') FBUF.writeS16(v);
+      else if (kind === 'UInt16') FBUF.writeU16(v);
+      else if (kind === 'Byte') FBUF.writeU8(v & 255);
+      else if (kind === 'SByte') FBUF.writeS8(v);
+      else if (kind === 'Int64') FBUF.writeS64(v);
+      else if (kind === 'UInt64') FBUF.writeU64(v);
+      else if (kind === 'Single') FBUF.writeFloat(v);
+      else if (kind === 'Double') FBUF.writeDouble(v);
+      else return false;
+      return true;
+    }
+    function getNum(kind) {
+      if (kind === 'Int32') return FBUF.readS32();
+      if (kind === 'UInt32') return FBUF.readU32();
+      if (kind === 'Int16') return FBUF.readS16();
+      if (kind === 'UInt16') return FBUF.readU16();
+      if (kind === 'Byte') return FBUF.readU8();
+      if (kind === 'SByte') return FBUF.readS8();
+      if (kind === 'Int64' || kind === 'UInt64') { try { return FBUF.readS64().toNumber(); } catch (e) { return 0; } }
+      if (kind === 'Single') return FBUF.readFloat();
+      if (kind === 'Double') return FBUF.readDouble();
+      return 0;
+    }
+    function targetFor(kind) {
+      if (kind === 'Int16') return 32000;
+      if (kind === 'UInt16') return 65000;
+      if (kind === 'Byte') return 255;
+      if (kind === 'SByte') return 120;
+      return SPY_TARGET;
+    }
+    function fieldRead(fd) {
+      if (!putNum(fd.kind, 0)) return null;
+      try {
+        if (fd.static) { if (!F.fSGet) return null; F.fSGet(fd.f, FBUF); }
+        else { if (!F.fGet || !fd.obj) return null; F.fGet(fd.obj, fd.f, FBUF); }
+        return getNum(fd.kind);
+      } catch (e) { return null; }
+    }
+    function fieldWrite(fd, val) {
+      if (!putNum(fd.kind, val)) return false;
+      try {
+        if (fd.static) { if (!F.fSSet) return false; F.fSSet(fd.f, FBUF); return true; }
+        if (!F.fSet || !fd.obj) return false;
+        F.fSet(fd.obj, fd.f, FBUF);
+        return true;
+      } catch (e) { return false; }
+    }
+    function directInstanceFor(k) {
+      try { const a = instancesOf(k); if (a.length) return a[0]; } catch (e) {}
+      const fnames = ['Instance', 'instance', '_instance', 'Current', 'current', 'Local', 'local', 'Main', 'main', 'Singleton', '_singleton'];
+      if (F.fFrom && F.fSGet) {
+        for (let i = 0; i < fnames.length; i++) {
+          try {
+            const f = F.fFrom(k, cstr(fnames[i]));
+            if (!f || f.isNull()) continue;
+            FBUF.writeS64(0); FBUF.add(8).writeS64(0);
+            F.fSGet(f, FBUF);
+            const p = FBUF.readPointer();
+            if (p && !p.isNull()) return p;
+          } catch (e) {}
+        }
+      }
+      const gnames = ['get_Instance', 'get_instance', 'get_Current', 'get_current', 'get_Local', 'get_local', 'get_Main', 'get_main'];
+      for (let i = 0; i < gnames.length; i++) {
+        const mm = G.meth(k, gnames[i], 0);
+        if (!mm) continue;
+        const r = G.callSafe(mm, null, []);
+        if (r && !r.isNull() && !LAST_THREW) return r;
+      }
+      return null;
+    }
+    function fieldTypeClass(f) {
+      try {
+        if (!F.fType || !F.tClass) return null;
+        const t = F.fType(f);
+        if (!t || t.isNull()) return null;
+        const c = F.tClass(t);
+        return c && !c.isNull() ? c : null;
+      } catch (e) { return null; }
+    }
+    function holderInstance(hk) {
+      const key = hk.toString();
+      const now = Date.now();
+      const hit = SPY_HOLD.get(key);
+      if (hit && now - hit.at < 4000) return hit.o;
+      const o = directInstanceFor(hk);
+      SPY_HOLD.set(key, { o: o, at: now });
+      return o;
+    }
+    function findHolderRef(k) {
+      const list = S.spy.holders || [];
+      if (!F.flds || !F.fName || !F.fType || !F.tClass) return null;
+      for (let hi = 0; hi < list.length && hi < 32; hi++) {
+        const hk = list[hi].k;
+        if (!hk || hk.equals(k)) continue;
+        const ho = holderInstance(hk);
+        const it = Memory.alloc(Process.pointerSize);
+        it.writePointer(ptr(0));
+        for (let i = 0; i < 120; i++) {
+          let f = null;
+          try { f = F.flds(hk, it); } catch (e) { break; }
+          if (!f || f.isNull()) break;
+          const tc = fieldTypeClass(f);
+          if (!tc || !tc.equals(k)) continue;
+          const st = fieldStatic(f);
+          if (!st && !ho) continue;
+          try {
+            FBUF.writeS64(0); FBUF.add(8).writeS64(0);
+            if (st) { if (!F.fSGet) continue; F.fSGet(f, FBUF); }
+            else { if (!F.fGet) continue; F.fGet(ho, f, FBUF); }
+            const p = FBUF.readPointer();
+            if (p && !p.isNull()) return p;
+          } catch (e) {}
+        }
+      }
+      return null;
+    }
+    function instanceFor(k) {
+      const direct = directInstanceFor(k);
+      if (direct) return direct;
+      try { return findHolderRef(k); } catch (e) { return null; }
+    }
+    function objFor(k, force) {
+      const key = k ? k.toString() : '';
+      if (!key) return null;
+      const now = Date.now();
+      const hit = SPY_OBJ.get(key);
+      if (!force && hit && now - hit.at < 3000) return hit.o;
+      const o = instanceFor(k);
+      SPY_OBJ.set(key, { o: o, at: now });
+      return o;
+    }
+    function numArgOf(pt, val) {
+      if (pt === 8 || pt === 9) return G.i32(val);
+      if (pt === 10 || pt === 11) return (G.i64 ? G.i64(val) : G.i32(val));
+      if (pt === 12) return G.f32(val);
+      if (pt === 13) return (G.f64 ? G.f64(val) : null);
+      return null;
+    }
+    function paramKind(pt) {
+      if (pt === 8 || pt === 9) return 'Int32';
+      if (pt === 10 || pt === 11) return 'Int64';
+      if (pt === 12) return 'Single';
+      if (pt === 13) return 'Double';
+      return '';
+    }
+    function ensureSpyScan(force) {
+      const now = Date.now();
+      if (!force && S.spy.scanDone && (S.spy.grant.length || S.spy.fields.length || S.spy.saves.length || (S.spy.net && S.spy.net.length) || (S.spy.prefs && S.spy.prefs.length))) return S.spy;
+      if (!force && S.spy.scanAt && now - S.spy.scanAt < 4000) return S.spy;
+      if (force) detachSpyHooks();
+      S.spy.scanAt = now;
+      const list = collectGameClasses();
+      const grants = [], fields = [], saves = [], net = [], moneyCls = {};
+      const holders = [];
+      for (let hi = 0; hi < list.length && hi < SPY_MAX_CLASSES && holders.length < 32; hi++) {
+        const hc = list[hi];
+        if (/manager|player|profile|wallet|save|data|game|inventory|stats|economy|shop|store|local|main|controller|system|account|bank/i.test(hc.name) &&
+            !/ui|menu|screen|widget|panel|prefab|layout|button|config|setting/i.test(hc.name)) {
+          holders.push({ k: hc.k, name: hc.name });
+        }
+      }
+      let scanned = 0;
+      for (let ci = 0; ci < list.length && ci < SPY_MAX_CLASSES && scanned < 900; ci++) {
+        const c = list[ci];
+        scanned++;
+        const k = c.k;
+        const clsBad = /ui|widget|tooltip|icon|anim|sound|audio|prefab|layout|button|panel|screen/i.test(c.name);
+        if (F.meths && F.mName && F.mPar) {
+          const it = Memory.alloc(Process.pointerSize);
+          it.writePointer(ptr(0));
+          for (let i = 0; i < 800; i++) {
+            let mm = null;
+            try { mm = F.meths(k, it); } catch (e) { break; }
+            if (!mm || mm.isNull()) break;
+            let nm = '';
+            try { const np = F.mName(mm); if (np && !np.isNull()) nm = np.readUtf8String() || ''; } catch (e) { continue; }
+            if (!nm || /^<|[@`]/.test(nm) || nm === '.ctor' || nm === '.cctor') continue;
+            let argc = 0;
+            try { argc = F.mPar(mm) >>> 0; } catch (e) { argc = 0; }
+            let handled = false;
+            if (!clsBad && argc === 1 && moneyName(nm)) {
+              handled = true;
+              if (grants.length < 80) {
+                const pt = paramType(mm, 0);
+                const pk = paramKind(pt);
+                if (pk) {
+                  grants.push({ k: k, cls: c.name, mm: mm, name: nm, ptype: pt, pkind: pk, static: methodStatic(mm), hooked: false, hook: null });
+                  moneyCls[c.name] = 1;
+                }
+              }
+            } else if (argc === 0 && saveName(nm) && saves.length < 120) {
+              saves.push({ k: k, cls: c.name, mm: mm, name: nm, static: methodStatic(mm) });
+              handled = true;
+            }
+            if (!handled && !clsBad && argc >= 1 && argc <= 2 && net.length < 36 && gameCallName(nm, c.name)) {
+              const pts = [];
+              let ok = true;
+              for (let a = 0; a < argc; a++) {
+                const pt = paramType(mm, a);
+                if (pt !== 8 && pt !== 9 && pt !== 10 && pt !== 11) { ok = false; break; }
+                pts.push(pt);
+              }
+              if (ok) net.push({ k: k, cls: c.name, mm: mm, name: nm, argc: argc, ptypes: pts, static: methodStatic(mm), hooked: false, hook: null });
+            }
+          }
+        }
+        if (F.flds && F.fName && fields.length < 120) {
+          const it = Memory.alloc(Process.pointerSize);
+          it.writePointer(ptr(0));
+          for (let i = 0; i < 500 && fields.length < 120; i++) {
+            let f = null;
+            try { f = F.flds(k, it); } catch (e) { break; }
+            if (!f || f.isNull()) break;
+            let nm = '';
+            try { const np = F.fName(f); if (np && !np.isNull()) nm = np.readUtf8String() || ''; } catch (e) { continue; }
+            if (!nm || !moneyWord(nm, c.name)) continue;
+            const kind = typeKind(fieldTypeName(f));
+            if (!kind) continue;
+            fields.push({ k: k, cls: c.name, f: f, name: nm, kind: kind, static: fieldStatic(f), obj: null, orig: undefined, value: undefined, ok: false });
+            moneyCls[c.name] = 1;
+          }
+        }
+      }
+      const finals = [];
+      for (let i = 0; i < saves.length && finals.length < 60; i++) {
+        const s = saves[i];
+        if (moneyCls[s.cls] || saveClassOk(s.cls)) finals.push(s);
+      }
+      S.spy.classes = scanned;
+      S.spy.grant = grants;
+      S.spy.fields = fields;
+      S.spy.saves = finals;
+      S.spy.net = net;
+      S.spy.netLog = [];
+      S.spy.netCalls = 0;
+      S.spy.holders = holders;
+      S.spy.prefs = ensurePrefs(true);
+      S.spy.scanDone = true;
+      S.spy.calls = 0;
+      S.spy.last = '';
+      return S.spy;
+    }
+    function applyMoneyFields() {
+      let n = 0;
+      for (let i = 0; i < S.spy.fields.length; i++) {
+        const fd = S.spy.fields[i];
+        if (!fd.static) {
+          fd.obj = objFor(fd.k);
+          if (!fd.obj) { fd.ok = false; continue; }
+        } else fd.obj = null;
+        if (fd.orig === undefined) {
+          const cur = fieldRead(fd);
+          if (cur !== null) fd.orig = cur;
+        }
+        const tv = targetFor(fd.kind);
+        if (fieldWrite(fd, tv)) { fd.ok = true; fd.value = tv; n++; } else fd.ok = false;
+      }
+      return n;
+    }
+    function moneySave(quiet) {
+      ensureSpyScan();
+      let ok = 0;
+      for (let i = 0; i < S.spy.saves.length; i++) {
+        const s = S.spy.saves[i];
+        let obj = null;
+        if (!s.static) { obj = objFor(s.k); if (!obj) continue; }
+        G.callSafe(s.mm, obj, []);
+        if (!LAST_THREW) ok++;
+      }
+      let prefs = false;
+      try {
+        const pk = cls('UnityEngine', 'PlayerPrefs');
+        const pm = pk ? G.meth(pk, 'Save', 0) : null;
+        if (pm) { G.callSafe(pm, null, []); if (!LAST_THREW) prefs = true; }
+      } catch (e) {}
+      let pp = 0;
+      try { pp = prefsWrite(false); } catch (e) { pp = 0; }
+      S.spy.lastSave = { ok: ok, prefs: prefs, prefsSet: pp, at: Date.now() };
+      S.spy.saveAt = S.spy.lastSave.at;
+      if (!quiet) say(ok || pp ? ('save h' + ok + ' p' + pp) : prefs ? 'prefs saved' : 'no save hook');
+      return ok;
+    }
+    function moneyGrant(quiet) {
+      ensureSpyScan();
+      let mok = 0;
+      for (let i = 0; i < S.spy.grant.length; i++) {
+        const g = S.spy.grant[i];
+        let obj = null;
+        if (!g.static) { obj = objFor(g.k); if (!obj) continue; }
+        const arg = numArgOf(g.ptype, targetFor(g.pkind));
+        if (!arg) continue;
+        G.callSafe(g.mm, obj, [arg]);
+        if (!LAST_THREW) mok++;
+      }
+      const fset = applyMoneyFields();
+      const sv = moneySave(true);
+      const pp = S.spy.lastSave ? (S.spy.lastSave.prefsSet || 0) : 0;
+      S.spy.lastGrant = { m: mok, f: fset, s: sv, p: pp, at: Date.now() };
+      if (!quiet) say('money m' + mok + ' f' + fset + ' s' + sv + ' p' + pp);
+      return S.spy.lastGrant;
+    }
+    function detachSpyHooks() {
+      if (!S.spy) return;
+      const hs = S.spy.hooks || [];
+      for (let i = 0; i < hs.length; i++) { try { hs[i].detach(); } catch (e) {} }
+      S.spy.hooks = [];
+      const gs = S.spy.grant || [];
+      for (let i = 0; i < gs.length; i++) { gs[i].hooked = false; gs[i].hook = null; }
+      const ns = S.spy.net || [];
+      for (let i = 0; i < ns.length; i++) { ns[i].hooked = false; ns[i].hook = null; }
+    }
+    function int64ArgStr(arg) {
+      let s = '';
+      try { s = arg.toString(10); } catch (e) { return '?'; }
+      try {
+        if (typeof BigInt === 'function' && /^\d+$/.test(s)) {
+          let v = BigInt(s);
+          if (v >= BigInt('0x8000000000000000')) v -= BigInt('0x10000000000000000');
+          return v.toString();
+        }
+      } catch (e) {}
+      return s;
+    }
+    function fpArgStr(ctx, pt, fi) {
+      try {
+        if (!ctx) return '?';
+        const direct = ctx[pt === 12 ? ('s' + fi) : ('d' + fi)];
+        if (typeof direct === 'number') return String(direct);
+        const q = ctx['q' + fi];
+        if (q) {
+          const dv = new DataView(q);
+          return String(pt === 12 ? dv.getFloat32(0, true) : dv.getFloat64(0, true));
+        }
+      } catch (e) {}
+      return '?';
+    }
+    function spyHookMoney() {
+      ensureSpyScan();
+      if (typeof Interceptor === 'undefined') return -1;
+      let total = 0;
+      for (let i = 0; i < S.spy.grant.length; i++) {
+        const g = S.spy.grant[i];
+        if (g.hooked) { total++; continue; }
+        let mp = null;
+        try { mp = g.mm.readPointer(); } catch (e) { mp = null; }
+        if (!mp || mp.isNull()) continue;
+        let executable = true;
+        try {
+          if (typeof Process.findRangeByAddress === 'function') {
+            const rg = Process.findRangeByAddress(mp);
+            if (!rg || !/x/.test(rg.protection || '')) executable = false;
+          }
+        } catch (e) {}
+        if (!executable) continue;
+        try {
+          const idx = g.static ? 0 : 1;
+          const pt = g.ptype;
+          const label = g.cls + '.' + g.name;
+          const h = Interceptor.attach(mp, {
+            onEnter: function (args) {
+              try {
+                S.spy.calls++;
+                let val = '';
+                try {
+                  if (pt === 8 || pt === 9) val = String(args[idx].toInt32());
+                  else if (pt === 10 || pt === 11) val = int64ArgStr(args[idx]);
+                  else if (pt === 12 || pt === 13) val = fpArgStr(this.context, pt, 0);
+                } catch (e) { val = '?'; }
+                S.spy.last = label + '(' + val + ')';
+                S.spy.lastAt = Date.now();
+                const ev = S.spy.events || (S.spy.events = []);
+                ev.push(S.spy.last);
+                if (ev.length > 16) ev.shift();
+                if (S.spy.calls <= 12 || S.spy.calls % 50 === 0) {
+                  try { send('[goldeneyes:spy] ' + S.spy.last); } catch (e) {}
+                }
+              } catch (e) {}
+            }
+          });
+          S.spy.hooks.push(h);
+          g.hook = h; g.hooked = true; total++;
+        } catch (e) { g.hook = null; }
+      }
+      return total;
+    }
+    function readHookNum(pt, arg) {
+      try {
+        if (pt === 8 || pt === 9) return String(arg.toInt32());
+        if (pt === 10 || pt === 11) return int64ArgStr(arg);
+      } catch (e) {}
+      return '?';
+    }
+    function spyHookNet() {
+      ensureSpyScan();
+      if (typeof Interceptor === 'undefined') return -1;
+      const list = S.spy.net || [];
+      let total = 0;
+      for (let i = 0; i < list.length; i++) {
+        const n = list[i];
+        if (n.hooked) { total++; continue; }
+        let mp = null;
+        try { mp = n.mm.readPointer(); } catch (e) { mp = null; }
+        if (!mp || mp.isNull()) continue;
+        let executable = true;
+        try {
+          if (typeof Process.findRangeByAddress === 'function') {
+            const rg = Process.findRangeByAddress(mp);
+            if (!rg || !/x/.test(rg.protection || '')) executable = false;
+          }
+        } catch (e) {}
+        if (!executable) continue;
+        try {
+          const base = n.static ? 0 : 1;
+          const ptypes = n.ptypes;
+          const label = n.cls + '.' + n.name;
+          const h = Interceptor.attach(mp, {
+            onEnter: function (args) {
+              try {
+                const vals = [];
+                for (let a = 0; a < ptypes.length && a < 2; a++) vals.push(readHookNum(ptypes[a], args[base + a]));
+                S.spy.netCalls = (S.spy.netCalls || 0) + 1;
+                const ev = S.spy.netLog || (S.spy.netLog = []);
+                ev.push(label + '(' + vals.join(',') + ')');
+                if (ev.length > 24) ev.shift();
+                if (S.spy.netCalls <= 12 || S.spy.netCalls % 50 === 0) {
+                  try { send('[goldeneyes:calls] ' + ev[ev.length - 1]); } catch (e) {}
+                }
+              } catch (e) {}
+            }
+          });
+          S.spy.hooks.push(h);
+          n.hook = h; n.hooked = true; total++;
+        } catch (e) { n.hook = null; }
+      }
+      return total;
+    }
+    function spyReportText() {
+      ensureSpyScan();
+      const lines = [];
+      lines.push('GE MONEY SPY v1');
+      lines.push('pkg=' + (gamePkg() || '?') + ' scanned=' + (S.spy.classes || 0) + ' grant=' + S.spy.grant.length + ' fields=' + S.spy.fields.length + ' save=' + S.spy.saves.length + ' game=' + (S.spy.net ? S.spy.net.length : 0) + ' prefs=' + (S.spy.prefs ? S.spy.prefs.length : 0));
+      lines.push('# local best-effort scan; server-side currencies may reject or not save');
+      lines.push('# game-call spy hooks only 1-2 integer-arg action methods; other calls are not logged');
+      lines.push('# [money-method] Class.Method/1 type=... static=... hooked=...');
+      for (let i = 0; i < S.spy.grant.length; i++) {
+        const g = S.spy.grant[i];
+        lines.push('[money-method] ' + g.cls + '.' + g.name + '/1 type=' + g.pkind + ' static=' + (g.static ? 'yes' : 'no') + ' hooked=' + (g.hooked ? 'yes' : 'no'));
+      }
+      lines.push('# [money-field] Class.field:Type static=... value=... orig=...');
+      for (let i = 0; i < S.spy.fields.length; i++) {
+        const fd = S.spy.fields[i];
+        let cur = '';
+        if (fd.static || fd.obj) cur = String(fieldRead(fd));
+        lines.push('[money-field] ' + fd.cls + '.' + fd.name + ':' + fd.kind + ' static=' + (fd.static ? 'yes' : 'no') + ' value=' + (cur === '' ? '?' : cur) + ' orig=' + (fd.orig === undefined ? '?' : String(fd.orig)) + ' set=' + (fd.ok ? 'yes' : 'no'));
+      }
+      for (let i = 0; i < S.spy.saves.length; i++) {
+        const s = S.spy.saves[i];
+        lines.push('[save-method] ' + s.cls + '.' + s.name + '/0 static=' + (s.static ? 'yes' : 'no'));
+      }
+      const pl = S.spy.prefs || [];
+      lines.push('# [money-pref] Key:Kind (saved game currency keys)');
+      for (let i = 0; i < pl.length; i++) lines.push('[money-pref] ' + pl[i].key + ':' + pl[i].kind + ' orig=' + (pl[i].orig === undefined ? '?' : pl[i].orig));
+      const nv = S.spy.net || [];
+      lines.push('# [game-method] Class.Method/argc type=... static=... hooked=...');
+      for (let i = 0; i < nv.length; i++) {
+        const nn = nv[i];
+        lines.push('[game-method] ' + nn.cls + '.' + nn.name + '/' + nn.argc + ' type=' + nn.ptypes.map(paramKind).join(',') + ' static=' + (nn.static ? 'yes' : 'no') + ' hooked=' + (nn.hooked ? 'yes' : 'no'));
+      }
+      const nl = S.spy.netLog || [];
+      let nh = 0;
+      for (let i = 0; i < nv.length; i++) if (nv[i].hooked) nh++;
+      lines.push('[game-calls] hooked=' + nh + ' calls=' + (S.spy.netCalls || 0));
+      for (let i = 0; i < nl.length; i++) lines.push('[game-call] ' + nl[i]);
+      const ev = S.spy.events || [];
+      if (ev.length) lines.push('[call-log] ' + ev.join(' | '));
+      lines.push('[spy] calls=' + (S.spy.calls || 0) + ' last=' + (S.spy.last || '-') + ' locked=' + (S.tog.money_lock ? 'yes' : 'no'));
+      return lines.join('\n');
+    }
+    function copySpyReport() {
+      let text = '';
+      try { text = spyReportText(); } catch (e) { say('spy report failed'); return; }
+      S.spy.lastReport = text;
+      const del = deliverText(text, 'money-spy.txt');
+      if (!del.copied && !del.path && !del.dl) sendChunks('[spy:report]', text, 40);
+      say('spy m' + S.spy.grant.length + ' f' + S.spy.fields.length + ' s' + S.spy.saves.length + ' g' + (S.spy.net ? S.spy.net.length : 0) + ' c' + (S.spy.netCalls || 0) + ' p' + (S.spy.prefs ? S.spy.prefs.length : 0) + (del.copied ? ' copied' : (del.dl || del.path) ? ' saved' : ' logged'));
+    }
+    function restoreMoney(quiet) {
+      detachSpyHooks();
+      let n = 0;
+      for (let i = 0; i < S.spy.fields.length; i++) {
+        const fd = S.spy.fields[i];
+        if (fd.orig === undefined) continue;
+        if (!fd.static) { fd.obj = objFor(fd.k, true); if (!fd.obj) continue; }
+        if (fieldWrite(fd, fd.orig)) n++;
+        fd.value = fd.orig; fd.ok = false;
+      }
+      let pn = 0;
+      try { pn = prefsWrite(true); } catch (e) { pn = 0; }
+      const pl = S.spy.prefs || [];
+      const pMiss = !!S.spy.prefsDirty && pl.length > 0 && pn < pl.length;
+      S.tog.money_lock = false;
+      SPY_OBJ.clear();
+      SPY_HOLD.clear();
+      if (!quiet) { say('restored f' + n + ' p' + pn + (pMiss ? ' prefs partial' : '')); if (S.open) refresh(); }
+      return n;
+    }
+    function tickMoneySpy(now) {
+      if (!S.tog.money_lock) return;
+      if (now - (S.spy.lockAt || 0) < 700) return;
+      S.spy.lockAt = now;
+      ensureSpyScan();
+      applyMoneyFields();
+      if (now - (S.spy.saveAt || 0) > 8000 && (S.spy.fields.length || S.spy.saves.length || (S.spy.prefs && S.spy.prefs.length))) {
+        try { moneySave(true); } catch (e) {}
+      }
+    }
     const NOISE_NS = /^(UnityEngine|Unity|System|mscorlib|Mono|Microsoft|Windows|Photon|Fusion|Oculus|OVR|Meta|XR|TMPro|TextMeshPro|DOTween|Newtonsoft|Il2Cpp|Interop|Firebase|Google|PlayFab|Pico|OpenXR|Mirror|FishNet|Steamworks|Cinemachine|Spatial|Nakama|BepInEx|MelonLoader|JetBrains|Sirenix|DG|Cysharp|UniTask|Audio|Render|UI)/i;
     const BAD_NAME = /rigidbody|ragdoll|rigbuilder|rigging|rigsettings|config|setting|button|menu|canvas|input|handler|spawn|damage|health|animator|animation|locomotion|movement|audio|sound|hud|networkrunner|networkobject|networkbehaviour|networktransform|networkinput|playerref|playerloop|charactercontroller|monobehaviour|manager|director|catalog|factory|cache|save|steam|playfab|auth|gameobject|collider|renderer|material|shader|texture|mesh|bone|skeleton|footstep|voice|chat|microphone|inventory|shop|quest|cosmetic|leaderboard|server|session|login|account|title|screen|panel|frame|fade|loading|effect|particle|flare|spawner|board|door|glass|corpse|sonar|wound|pickup|item|weapon|gun|tool|grab|rigid|structure|layout|style|property|event|data|info|zone|area|trigger|label|text|icon|slot|preview|template|dummy/i;
     const CAND_RE = /player|character|avatar|creature|monster|entity|pawn|gorilla|ape|zombie|npc|animal|rig/i;
@@ -1879,7 +2899,7 @@
       return rec;
     }
     function tabBtn(label, x, y, active, act) {
-      return btn(label, x, y, TAB_W, 0.026, act, { on: active, center: true, fs: 24, cs: 0.0015, z: 0.004 });
+      return btn(label, x, y, TAB_W, 0.026, act, { on: active, center: true, fs: 22, cs: 0.0014, z: 0.004 });
     }
 
     // ---------------------------------------------------------- menu state
@@ -1977,6 +2997,25 @@
           sliderRow('SPIN SPEED', 'c_spin'),
           actRow('RESET ROTATION', resetRot),
           actRow('NOTE', function () { say('flips and spin are smooth and fast'); })
+        ];
+      }
+      if (tab === 4) {
+        return [
+          tglRow('LOCK MONEY', 'money_lock'),
+          actRow('GRANT MONEY + SAVE', function () { moneyGrant(); }),
+          actRow('SAVE GAME', function () { moneySave(); }),
+          actRow('SPY MONEY CALLS', function () {
+            const n = spyHookMoney();
+            say(n < 0 ? 'spy unavailable' : 'spy hooked ' + n);
+          }),
+          actRow('SPY GAME CALLS', function () {
+            const n = spyHookNet();
+            say(n < 0 ? 'spy unavailable' : 'game calls hooked ' + n);
+          }),
+          actRow('SPY REPORT', copySpyReport),
+          actRow('DUMP GAME HOOKS', function () { dumpGameHooksNow(); }),
+          actRow('COPY LAST DUMP', copyLastDump),
+          actRow('RESTORE FIELDS+PREFS', function () { restoreMoney(); })
         ];
       }
       return [
@@ -2087,6 +3126,18 @@
 
     // -------------------------------------------------------------- actions
     function toggle(id) {
+      if (id === 'money_lock') {
+        S.tog.money_lock = !S.tog.money_lock;
+        if (S.tog.money_lock) {
+          const r = moneyGrant(true);
+          const useful = (r.f + (r.p || 0)) > 0 || (r.m > 0 && r.s > 0);
+          if (!useful) S.tog.money_lock = false;
+          say(useful ? ('lock on m' + r.m + ' f' + r.f + ' p' + (r.p || 0)) : (r.m ? 'granted; no lock hooks' : 'lock off: no hooks'));
+          S.spy.lockAt = 0;
+        } else say('money lock off');
+        if (S.open) refresh();
+        return;
+      }
       if (S.isGtag && (id === 'orbit' || id === 'chaos_spin')) {
         S.tog[id] = false;
         say('Gorilla Tag: ' + id.replace(/_/g, ' ') + ' off, use gtagmenu.js');
@@ -2124,6 +3175,8 @@
       try { stopSpin(true); } catch (e) {}
       try { restoreWall(); } catch (e) {}
       try { restoreNoclip(); } catch (e) {}
+      S.tog.money_lock = false;
+      try { restoreMoney(true); } catch (e) {}
       try { zeroVel(true); } catch (e) {}
       if (S.isGtag) { try { gtZeroVel(); } catch (e) {} }
       S.gtFlyOn = false; S.gtFlyHeld = false;
@@ -2256,6 +3309,7 @@
       tickNoclip(now);
       tickWall(now);
       tickPull(now);
+      tickMoneySpy(now);
     }
     function tick() {
       if (S.dead) return;

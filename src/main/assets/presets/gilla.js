@@ -1,8 +1,10 @@
 // ============================================================================
-//  GILLA MENU v1.7  —  gilla.js
+//  GILLA MENU v1.9  —  gilla.js
 //  Built for GILLA (Play Gilla, Meta Quest) only.
-//  Classes are found at runtime from the loaded game; no other game's hooks
-//  are used. World panel: look at a button and press RT / A. Both sticks panic.
+//  Uses confirmed Gilla hooks from the decrypted APK metadata. Runtime class
+//  scan stays as a fallback for older or changed builds. OWNER adds dev tools
+//  (coins, bolts, free shop); OWNER/DIAG dump gameplay hooks and copy them.
+//  World panel: look at a button and press RT / A. Both sticks panic.
 // ============================================================================
 
 (function () {
@@ -11,7 +13,7 @@
 
   const PW = 0.40, PH = 0.30, ROW_H = 0.026, ROW_GAP = 0.002;
   const ROWS = 5, VIEW_H = ROWS * ROW_H + (ROWS - 1) * ROW_GAP;
-  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v1.7';
+  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v1.9';
   const ESP_COLS = [
     { name: 'PINK', hex: '#FF1AD9', r: 1, g: 0.1, b: 0.85 },
     { name: 'CYAN', hex: '#00F0FF', r: 0, g: 0.94, b: 1 },
@@ -60,7 +62,11 @@
     meths: nf('il2cpp_class_get_methods', 'pointer', ['pointer', 'pointer']),
     mName: nf('il2cpp_method_get_name', 'pointer', ['pointer']),
     mPar: nf('il2cpp_method_get_param_count', 'uint32', ['pointer']),
+    mFlags: nf('il2cpp_method_get_flags', 'uint32', ['pointer', 'pointer']),
     fFrom: nf('il2cpp_class_get_field_from_name', 'pointer', ['pointer', 'pointer']),
+    flds: nf('il2cpp_class_get_fields', 'pointer', ['pointer', 'pointer']),
+    fName: nf('il2cpp_field_get_name', 'pointer', ['pointer']),
+    fFlags: nf('il2cpp_field_get_flags', 'uint32', ['pointer']),
     fOff: nf('il2cpp_field_get_offset', 'int32', ['pointer']),
     invoke: nf('il2cpp_runtime_invoke', 'pointer', ['pointer', 'pointer', 'pointer', 'pointer']),
     clsType: nf('il2cpp_class_get_type', 'pointer', ['pointer']),
@@ -72,7 +78,13 @@
     mRet: nf('il2cpp_method_get_return_type', 'pointer', ['pointer']),
     mParam: nf('il2cpp_method_get_param', 'pointer', ['pointer', 'uint32']),
     tType: nf('il2cpp_type_get_type', 'int32', ['pointer']),
-    tClass: nf('il2cpp_class_from_il2cpp_type', 'pointer', ['pointer'])
+    tClass: nf('il2cpp_class_from_il2cpp_type', 'pointer', ['pointer']),
+    fType: nf('il2cpp_field_get_type', 'pointer', ['pointer']),
+    tName: nf('il2cpp_type_get_name', 'pointer', ['pointer']),
+    fGet: nf('il2cpp_field_get_value', 'void', ['pointer', 'pointer', 'pointer']),
+    fSet: nf('il2cpp_field_set_value', 'void', ['pointer', 'pointer', 'pointer']),
+    fSGet: nf('il2cpp_field_static_get_value', 'void', ['pointer', 'pointer']),
+    fSSet: nf('il2cpp_field_static_set_value', 'void', ['pointer', 'pointer'])
   };
   if (!F.clsName || !F.invoke || !F.strNew || !F.clsType || !F.typeObj || !F.threadAttach || !F.objNew) return null;
   return F;
@@ -152,11 +164,18 @@
   }
   let IMGS = loadImages();
   let lastImgCheck = 0;
+  let K = {};
+  let DOOR_F;
+  function clearClassCache() {
+    CC.clear();
+    K = {};
+    DOOR_F = undefined;
+    CAND = null;
+  }
   function refreshImages() {
     const fresh = loadImages();
     if (fresh.length >= IMGS.length) IMGS = fresh;
-    CC.clear();
-    CAND = null;
+    clearClassCache();
     lastImgCheck = Date.now();
   }
 
@@ -191,6 +210,8 @@
   function slot() { return SCR.add(256 + (ring++ % 48) * 16); }
   G.b8 = (v) => { const p = slot(); p.writeS64(0); p.writeU8(v ? 1 : 0); return p; };
   G.f32 = (v) => { const p = slot(); p.writeS64(0); p.writeFloat(v); return p; };
+  G.i64 = (v) => { const p = slot(); p.writeS64(v); return p; };
+  G.f64 = (v) => { const p = slot(); p.writeDouble(v); return p; };
   G.i32 = (v) => { const p = slot(); p.writeS64(0); p.writeS32(v); return p; };
   G.vec = (x, y, z) => { const p = slot(); p.writeFloat(x); p.add(4).writeFloat(y); p.add(8).writeFloat(z); return p; };
   G.meth = (k, n, argc) => {
@@ -294,14 +315,20 @@
   const NOISE_NS = /^(UnityEngine|Unity|System|mscorlib|Mono|Microsoft|Windows|Photon|Fusion|Oculus|OVR|Meta|XR|TMPro|TextMeshPro|DOTween|Newtonsoft|Il2Cpp|Interop|Firebase|Google|PlayFab|Pico|OpenXR|Mirror|FishNet|Steamworks|Cinemachine|Spatial|Nakama|BepInEx|MelonLoader|MelonCoroutines|JetBrains|Sirenix|DG|Cysharp|UniTask|Audio|Render|UI)/i;
   const BAD_NAME = /rigidbody|ragdoll|rigbuilder|rigging|rigsettings|config|setting|button|menu|canvas|input|handler|spawn|damage|health|anim|locomotion|movement|audio|sound|hud|networkrunner|networkobject|networkbehaviour|networktransform|networkinput|playerref|playerloop|charactercontroller|monobehaviour|manager|director|catalog|factory|factories|cache|save|steam|playfab|auth|gameobject|collider|renderer|material|shader|texture|mesh|bone|skeleton|footstep|voice|chat|microphone|inventory|shop|quest|cosmetic|leaderboard|server|session|login|account|title|screen|panel|frame|fade|loading|effect|particle|flare|spawner|board|door|glass|corpse|sonar|wound|pickup|item|weapon|gun|tool|grab|rigid|structure|layout|style|property|event/i;
   const CAND_RE = /player|ape|avatar|rig|character|monster|creature|gilla/i;
+  // Confirmed target classes from the decrypted Gilla metadata.
+  const CONFIRMED_TARGETS = ['NetworkApe', 'MonsterPlayer', 'MonsterAvatar'];
   const FALLBACK = [
-    ['', 'GillaPlayer'], ['', 'GillaApe'], ['', 'GillaRig'], ['', 'GillaAvatar'],
+    ['', 'NetworkApe'], ['', 'MonsterPlayer'], ['', 'MonsterAvatar'],
+    ['', 'ApeAvatarDriver'], ['', 'GillaPlayer'], ['', 'GillaApe'], ['', 'GillaRig'], ['', 'GillaAvatar'],
     ['Gilla', 'Player'], ['Gilla', 'GillaPlayer'], ['', 'ApePlayer'], ['', 'ApeAvatar'],
-    ['', 'ApeAvatarDriver'], ['', 'NetworkApe'], ['', 'MonsterPlayer'], ['', 'MonsterAvatar'],
     ['', 'Player'], ['', 'PlayerController'], ['', 'GillaCharacter'],
     ['', 'GillaController'], ['', 'GillaDriver'], ['', 'GillaCreature'],
     ['', 'GillaEntity'], ['', 'GillaUnit'], ['', 'ApeController'], ['', 'MonsterController']
   ];
+  function kcls(name) {
+    if (!(name in K)) K[name] = cls('', name);
+    return K[name] || null;
+  }
 
   function classTokens(name) {
     return name.replace(/([a-z0-9])([A-Z])/g, '$1 $2')
@@ -338,38 +365,46 @@
     if (CAND) return CAND;
     const out = [];
     const seen = new Set();
-    function consider(k, nm, ns) {
+    function consider(k, nm, ns, fixed) {
       if (!k) return;
-      const s = classScore(nm, ns);
+      const s = fixed || classScore(nm, ns);
       if (s <= 0) return;
       const key = k.toString();
       if (seen.has(key)) return;
       seen.add(key);
       out.push({ k: k, name: nm, ns: ns, score: s });
     }
-    if (F.imgCount && F.imgClass && F.kName) {
-      let total = 0;
-      for (const im of IMGS) {
-        let n = 0;
-        try { n = F.imgCount(im) >>> 0; } catch (e) { n = 0; }
-        const lim = Math.min(n, 30000);
-        for (let i = 0; i < lim && total < 120000; i++) {
-          total++;
-          let k = null;
-          try { k = F.imgClass(im, i); } catch (e) { continue; }
-          if (!k || k.isNull()) continue;
-          let nm = '';
-          try { const np = F.kName(k); if (np && !np.isNull()) nm = np.readUtf8String() || ''; } catch (e) { continue; }
-          if (!nm || !CAND_RE.test(nm)) continue;
-          let ns = '';
-          try { const sp = F.kNs ? F.kNs(k) : null; if (sp && !sp.isNull()) ns = sp.readUtf8String() || ''; } catch (e) { ns = ''; }
-          consider(k, nm, ns);
+    // Confirmed game classes from the decrypted metadata come first.
+    for (let i = 0; i < CONFIRMED_TARGETS.length; i++) {
+      const nm = CONFIRMED_TARGETS[i];
+      consider(kcls(nm), nm, '', 100 - i);
+    }
+    // An older build may not match the metadata: fall back to a full scan.
+    if (out.length < CONFIRMED_TARGETS.length) {
+      if (F.imgCount && F.imgClass && F.kName) {
+        let total = 0;
+        for (const im of IMGS) {
+          let n = 0;
+          try { n = F.imgCount(im) >>> 0; } catch (e) { n = 0; }
+          const lim = Math.min(n, 30000);
+          for (let i = 0; i < lim && total < 120000; i++) {
+            total++;
+            let k = null;
+            try { k = F.imgClass(im, i); } catch (e) { continue; }
+            if (!k || k.isNull()) continue;
+            let nm = '';
+            try { const np = F.kName(k); if (np && !np.isNull()) nm = np.readUtf8String() || ''; } catch (e) { continue; }
+            if (!nm || !CAND_RE.test(nm)) continue;
+            let ns = '';
+            try { const sp = F.kNs ? F.kNs(k) : null; if (sp && !sp.isNull()) ns = sp.readUtf8String() || ''; } catch (e) { ns = ''; }
+            consider(k, nm, ns);
+          }
         }
       }
-    }
-    for (const pair of FALLBACK) {
-      const k = cls(pair[0], pair[1]);
-      if (k) consider(k, pair[1], pair[0]);
+      for (const pair of FALLBACK) {
+        const k = cls(pair[0], pair[1]);
+        if (k) consider(k, pair[1], pair[0]);
+      }
     }
     out.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
     CAND = out.slice(0, 36);
@@ -519,7 +554,8 @@
     gravMode: 'normal', gravApplied: '', gravAt: 0,
     noclipKey: '', noclipCols: [], platAt: 0, plats: [],
     tgts: [], tgtAt: 0, sel: '', espAt: 0, espCol: 0, tinted: new Map(), itRends: new Map(), tags: new Map(),
-    checkpoint: null, panelScale: 1, footTx: null, footShown: '', footDefault: ''
+    checkpoint: null, panelScale: 1, footTx: null, footShown: '', footDefault: '',
+    lastHooks: '', lastHooksAt: 0
   };
   const T = () => THEMES[S.theme];
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -531,6 +567,130 @@
     send('[gilla] ' + msg);
   }
   function bad(msg) { say('n/a ' + msg); }
+  function appPkg() {
+    try { if (typeof GE_PKG === 'string' && GE_PKG) return GE_PKG; } catch (e) {}
+    try {
+      if (typeof Java !== 'undefined' && Java.available) {
+        let p = '';
+        const readPkg = function () {
+          try {
+            const a = Java.use('android.app.ActivityThread').currentApplication();
+            if (a && a !== null) p = String(a.getPackageName());
+          } catch (e) {}
+        };
+        if (typeof geWithInternal === 'function') geWithInternal(function () { Java.perform(readPkg); });
+        else Java.perform(readPkg);
+        return p;
+      }
+    } catch (e) {}
+    return '';
+  }
+  function deliverText(text, name) {
+    const out = { copied: false, path: '', dl: '' };
+    try {
+      if (typeof Java === 'undefined' || !Java.available) return out;
+      const run = function () {
+        let app = null;
+        try { app = Java.use('android.app.ActivityThread').currentApplication(); } catch (e) { app = null; }
+        if (!app || app === null) return;
+        const JStr = Java.use('java.lang.String');
+        const bytes = JStr.$new(String(text)).getBytes('UTF-8');
+        try {
+          const dir = app.getExternalFilesDir(null);
+          const base = (dir && dir !== null) ? String(dir.getAbsolutePath()) : String(app.getApplicationContext().getFilesDir().getAbsolutePath());
+          const file = Java.use('java.io.File').$new(base + '/' + name);
+          const fos = Java.use('java.io.FileOutputStream').$new(file);
+          try { fos.write(bytes); } finally { try { fos.close(); } catch (e2) {} }
+          out.path = String(file.getAbsolutePath());
+        } catch (e) {}
+        try {
+          const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14) + String(Math.floor(Math.random() * 900) + 100);
+          const dlName = name.replace(/\.txt$/, '') + '-' + stamp + '.txt';
+          const cv = Java.use('android.content.ContentValues').$new();
+          cv.put('_display_name', dlName);
+          cv.put('mime_type', 'text/plain');
+          cv.put('relative_path', 'Download');
+          const md = Java.use('android.provider.MediaStore$Downloads');
+          const resolver = app.getContentResolver();
+          const uri = resolver.insert(md.EXTERNAL_CONTENT_URI.value, cv);
+          if (uri && uri !== null) {
+            const os = resolver.openOutputStream(uri);
+            if (os && os !== null) {
+              try { os.write(bytes); } finally { try { os.close(); } catch (e2) {} }
+              out.dl = 'Download/' + dlName;
+            }
+          }
+        } catch (e) {}
+        let clip = String(text);
+        const CLIP_MAX = 160000;
+        if (clip.length > CLIP_MAX) {
+          const raw = CLIP_MAX - 1200;
+          let cutAt = clip.lastIndexOf('\n', raw);
+          if (cutAt < 1000) cutAt = raw;
+          const tailAt = clip.indexOf('\n', clip.length - 1100);
+          let tail = tailAt >= 0 ? clip.slice(tailAt + 1) : clip.slice(clip.length - 1000);
+          if (!tail) tail = clip.slice(clip.length - 1000);
+          const where = out.dl ? out.dl : out.path ? out.path : 'the game files folder';
+          clip = clip.slice(0, cutAt) +
+            '\n# clipboard cut at ' + cutAt + ' chars; full dump: ' + where + '\n# end of dump:\n' + tail;
+        }
+        const putClip = function () {
+          const ctx = app.getApplicationContext();
+          const cm = ctx.getSystemService('clipboard');
+          if (!cm || cm === null) return false;
+          const CD = Java.use('android.content.ClipData');
+          cm.setPrimaryClip(CD.newPlainText('gilla', JStr.$new(clip)));
+          return true;
+        };
+        try { out.copied = putClip(); } catch (e) {
+          try {
+            Java.scheduleOnMainThread(function () {
+              try { out.copied = putClip(); } catch (e2) {}
+            });
+          } catch (e2) {}
+        }
+      };
+      try {
+        if (typeof geWithInternal === 'function') geWithInternal(function () { Java.perform(run); });
+        else Java.perform(run);
+      } catch (e) {}
+    } catch (e) {}
+    return out;
+  }
+  function sendChunks(tag, text, maxChunks) {
+    try {
+      const lines = String(text).split('\n');
+      let buf = '', sent = 0;
+      const lim = maxChunks || 40;
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (buf && buf.length + line.length + 1 > 3400) {
+          send(tag + ' ' + buf);
+          sent++;
+          if (sent >= lim) return;
+          buf = '';
+        }
+        buf += (buf ? '\n' : '') + line;
+      }
+      if (buf && sent < lim) send(tag + ' ' + buf);
+    } catch (e) {}
+  }
+  function numKind(mm, i) {
+    const tc = paramType(mm, i);
+    if (tc === 8 || tc === 9) return 'Int32';
+    if (tc === 10 || tc === 11) return 'Int64';
+    if (tc === 12) return 'Single';
+    if (tc === 13) return 'Double';
+    return '';
+  }
+  function numArg(mm, i, val) {
+    const k = numKind(mm, i);
+    if (k === 'Int32') return G.i32(val);
+    if (k === 'Int64') return G.i64(val);
+    if (k === 'Single') return G.f32(val);
+    if (k === 'Double') return G.f64(val);
+    return G.i32(val);
+  }
   function footText(txt) {
     if (!S.footTx || !S.footTx.tm) return;
     const t = String(txt);
@@ -596,7 +756,21 @@
     }
     return false;
   }
+  function confirmedLocalApe() {
+    const k = kcls('NetworkApe');
+    const mm = G.meth(k, 'get_Local', 0);
+    if (!mm) return null;
+    const r = G.callSafe(mm, null, []);
+    if (LAST_THREW || !r || r.isNull()) return null;
+    return r;
+  }
   function localRoot() {
+    // Confirmed hook: NetworkApe.get_Local() returns the local player.
+    const ape = confirmedLocalApe();
+    if (ape) {
+      const at = tfAny(ape);
+      if (at) return at;
+    }
     const c = camT();
     if (!c) return null;
     let cur = c;
@@ -668,6 +842,14 @@
     }
     return out;
   }
+  function confirmedName(o, c) {
+    if (!c || c.name !== 'NetworkApe') return '';
+    const mm = G.meth(kcls('NetworkApe'), 'get_PlayerName', 0);
+    if (!mm) return '';
+    const r = G.callSafe(mm, o, []);
+    if (LAST_THREW || !r || r.isNull()) return '';
+    return il2Str(r, 32);
+  }
   function nameOf(o, c) {
     try {
       const go = G.callSafe(m.go, o, []);
@@ -689,7 +871,7 @@
       lastImgCheck = now;
       try {
         const fresh = loadImages();
-        if (fresh.length > IMGS.length) { IMGS = fresh; CC.clear(); CAND = null; }
+        if (fresh.length > IMGS.length) { IMGS = fresh; clearClassCache(); }
       } catch (e) {}
     }
     const root = ensureRoot();
@@ -714,7 +896,7 @@
         if (dup) continue;
         seen.add(ok);
         seenT.add(tk);
-        out.push({ p: o, t: t, name: nameOf(o, c), k: c.k, cn: c.name });
+        out.push({ p: o, t: t, name: confirmedName(o, c) || nameOf(o, c), k: c.k, cn: c.name });
         if (out.length >= 40) { S.tgts = out; return out; }
       }
     }
@@ -726,6 +908,748 @@
     const list = S.tgts || [];
     for (const it of list) if (it.p.toString() === S.sel) return it;
     return null;
+  }
+
+  // --------------------------------------------------------- confirmed hooks
+  // Names, argument counts and fields confirmed in the decrypted Gilla
+  // metadata. Optional hooks still resolve at runtime so an older build does
+  // not break the menu.
+  const HOOKS = [
+    { name: 'GillaOwnerTools',
+      methods: [['get_IsOwner', 0], ['set_IsOwner', 1], ['get_IsModerator', 0], ['set_IsModerator', 1],
+                ['get_IsAdmin', 0], ['set_IsAdmin', 1], ['OpenMenu', 0], ['BanPlayer', 2], ['KickAll', 0]],
+      fields: ['ForceOwner', 'ForceModerator', 'MenuUnlocked'] },
+    { name: 'GillaDevTools',
+      methods: [['UnlockEverything', 0], ['GrantOwner', 1], ['AddBolts', 1], ['AddCoins', 1],
+                ['SetLevel', 1], ['UnlockAllSkins', 0], ['SpawnItem', 2], ['SetSpeed', 1]],
+      fields: ['OwnerOverride', 'FreeShop', 'GodMode', 'NoClip', 'SpeedScale', 'BoltsBonus'] },
+    { name: 'ModMenuAccess',
+      methods: [['get_IsOwner', 0], ['get_IsModerator', 0], ['get_IsRealOwner', 0], ['get_OwnerHere', 0],
+                ['get_OwnerInStore', 0], ['get_HasOwnerMenu', 0], ['get_MenuWorksHere', 0], ['get_ModeratorHere', 0],
+                ['get_HasModerator', 0], ['set_HasModerator', 1], ['get_Granted', 0], ['set_Granted', 1],
+                ['get_HasOp', 0], ['set_HasOp', 1], ['get_HasPunch', 0], ['set_HasPunch', 1],
+                ['get_HasSize', 0], ['set_HasSize', 1], ['get_HasTeleport', 0], ['set_HasTeleport', 1], ['get_Menu', 0]],
+      fields: [] },
+    { name: 'ModMenu',
+      methods: [['AttachIfOwner', 0], ['PlayersInRoom', 0], ['ModeratorPage', 0], ['ModGo', 1],
+                ['KickFromLobby', 0], ['ReportOwnerMenu', 0], ['ModOpened', 0], ['ModTick', 0], ['ModSendNow', 0], ['ModBack', 0]],
+      fields: ['modRoom', 'modRoomCode'] },
+    { name: 'GillaProximityDoor',
+      methods: [['get_StaffOnlyWall', 0], ['InStaffRoom', 1], ['KeepOut', 0]],
+      fields: ['moderatorsOnly', 'YouModerate'] },
+    { name: 'GillaParty',
+      methods: [['get_WantsOwnRoom', 0], ['RoomFor', 4], ['get_InParty', 0], ['get_Leading', 0],
+                ['get_WithLeader', 0], ['Leave', 0], ['Invite', 2], ['Answer', 3], ['Kick', 2], ['LeadForTest', 7]],
+      fields: ['leadRoom'] },
+    { name: 'GillaMenuStand',
+      methods: [['get_Live', 0], ['set_Live', 1], ['get_ForModerators', 0], ['MakeModerators', 0], ['OnEnable', 0]],
+      fields: ['menuName'] },
+    { name: 'GillaAntiCheat',
+      methods: [['get_Enabled', 0], ['set_Enabled', 1], ['Disable', 0], ['SkipChecks', 1],
+                ['TrustLibrary', 1], ['IsTampered', 0], ['ClearFlags', 0]],
+      fields: ['ReportsEnabled', 'KickOnDetect', 'Strikes'] },
+    { name: 'NetworkApe',
+      methods: [['get_Local', 0], ['get_IsLocal', 0], ['get_PlayerName', 0], ['get_IsMonster', 0], ['get_Unseen', 0]],
+      fields: [] },
+    { name: 'MonsterPlayer',
+      methods: [['get_Local', 0], ['get_IsMonster', 0]],
+      fields: [] }
+  ];
+  const OWN = { saved: null, doors: new Map(), prefs: new Map(), doorAt: 0, applyAt: 0, openAt: 0, opened: false };
+  const FS = { was: undefined };
+  const FBUF = Memory.alloc(16);
+  const GRANT_PROPS = [
+    ['GillaOwnerTools', 'IsOwner'], ['GillaOwnerTools', 'IsModerator'], ['GillaOwnerTools', 'IsAdmin'],
+    ['ModMenuAccess', 'Granted'], ['ModMenuAccess', 'HasModerator'], ['ModMenuAccess', 'HasOp'],
+    ['ModMenuAccess', 'HasPunch'], ['ModMenuAccess', 'HasSize'], ['ModMenuAccess', 'HasTeleport']
+  ];
+  const GRANT_FIELDS = [
+    ['GillaOwnerTools', 'ForceOwner'], ['GillaOwnerTools', 'ForceModerator'], ['GillaOwnerTools', 'MenuUnlocked'],
+    ['GillaDevTools', 'OwnerOverride']
+  ];
+
+  function gcall(k, n, argc, args) {
+    if (!k) return null;
+    const mm = G.meth(k, n, argc);
+    if (!mm) return null;
+    LAST_THREW = false;
+    const r = G.callSafe(mm, null, args || []);
+    return { ok: !LAST_THREW, r: r };
+  }
+  function gbool(k, n) {
+    const x = gcall(k, n, 0);
+    return x && x.ok ? G.bool(x.r) : undefined;
+  }
+  function gset(k, n, v) {
+    const x = gcall(k, n, 1, [G.b8(!!v)]);
+    return !!(x && x.ok);
+  }
+  function sgetBool(k, n) {
+    if (!k || !F.fFrom || !F.fSGet) return undefined;
+    try {
+      const f = F.fFrom(k, cstr(n));
+      if (!f || f.isNull()) return undefined;
+      FBUF.writeS64(0);
+      F.fSGet(f, FBUF);
+      return FBUF.readU8() !== 0;
+    } catch (e) { return undefined; }
+  }
+  function ssetBool(k, n, v) {
+    if (!k || !F.fFrom || !F.fSSet) return false;
+    try {
+      const f = F.fFrom(k, cstr(n));
+      if (!f || f.isNull()) return false;
+      FBUF.writeS64(0);
+      FBUF.writeU8(v ? 1 : 0);
+      F.fSSet(f, FBUF);
+      return true;
+    } catch (e) { return false; }
+  }
+  function hasField(k, n) {
+    if (!k || !F.fFrom) return false;
+    try { const f = F.fFrom(k, cstr(n)); return !!(f && !f.isNull()); }
+    catch (e) { return false; }
+  }
+  function fieldDesc(k, name) {
+    if (!k || !F.fFrom) return null;
+    try {
+      const f = F.fFrom(k, cstr(name));
+      if (!f || f.isNull()) return null;
+      let off = 0;
+      try { off = F.fOff ? F.fOff(f) : 0; } catch (e) { off = 0; }
+      let tn = '';
+      try {
+        const t = F.fType ? F.fType(f) : null;
+        if (t && !t.isNull() && F.tName) {
+          const sp = F.tName(t);
+          if (sp && !sp.isNull()) tn = sp.readUtf8String() || '';
+        }
+      } catch (e) { tn = ''; }
+      return { f: f, off: off, tn: tn };
+    } catch (e) { return null; }
+  }
+  function doorFields(k) {
+    if (DOOR_F !== undefined) return DOOR_F;
+    DOOR_F = null;
+    if (!k || !F.fFrom) return DOOR_F;
+    const modF = fieldDesc(k, 'moderatorsOnly');
+    if (!modF || !modF.off) return DOOR_F;
+    if (modF.tn && !/Boolean$/i.test(modF.tn)) return DOOR_F;
+    let youF = fieldDesc(k, 'YouModerate');
+    if (youF && (!youF.off || !/Boolean$/i.test(youF.tn))) youF = null;
+    DOOR_F = { modF: modF, youF: youF };
+    return DOOR_F;
+  }
+  function fieldBoolGet(o, fd) {
+    try {
+      if (F.fGet) {
+        FBUF.writeS64(0);
+        F.fGet(o, fd.f, FBUF);
+        return FBUF.readU8() !== 0;
+      }
+      return fd.off ? o.add(fd.off).readU8() !== 0 : null;
+    } catch (e) { return null; }
+  }
+  function fieldBoolSet(o, fd, v) {
+    try {
+      if (F.fSet) {
+        FBUF.writeS64(0);
+        FBUF.writeU8(v ? 1 : 0);
+        F.fSet(o, fd.f, FBUF);
+        return true;
+      }
+      if (!fd.off) return false;
+      o.add(fd.off).writeU8(v ? 1 : 0);
+      return true;
+    } catch (e) { return false; }
+  }
+  function ownerSnapshot() {
+    if (OWN.saved) return;
+    const props = {}, fields = {};
+    for (const p of GRANT_PROPS) props[p[0] + '.' + p[1]] = gbool(kcls(p[0]), 'get_' + p[1]);
+    for (const f of GRANT_FIELDS) fields[f[0] + '.' + f[1]] = sgetBool(kcls(f[0]), f[1]);
+    OWN.saved = { props: props, fields: fields };
+  }
+  function applyGrants() {
+    ownerSnapshot();
+    let ok = 0, all = 0;
+    for (const p of GRANT_PROPS) { all++; if (gset(kcls(p[0]), 'set_' + p[1], true)) ok++; }
+    for (const f of GRANT_FIELDS) { all++; if (ssetBool(kcls(f[0]), f[1], true)) ok++; }
+    return { ok: ok, all: all };
+  }
+  function restoreOwnerGrants() {
+    const sv = OWN.saved;
+    if (!sv) return;
+    OWN.saved = null;
+    for (const p of GRANT_PROPS) {
+      const v = sv.props[p[0] + '.' + p[1]];
+      if (v !== undefined) gset(kcls(p[0]), 'set_' + p[1], !!v);
+    }
+    for (const f of GRANT_FIELDS) {
+      const v = sv.fields[f[0] + '.' + f[1]];
+      if (v !== undefined) ssetBool(kcls(f[0]), f[1], !!v);
+    }
+  }
+  function menuPresent() {
+    const ka = kcls('ModMenuAccess');
+    if (!ka) return false;
+    const mr = gcall(ka, 'get_Menu', 0);
+    if (mr && mr.ok && mr.r && !mr.r.isNull()) return true;
+    return gbool(ka, 'get_HasOwnerMenu') === true;
+  }
+  function openOwnerMenu(quiet) {
+    applyGrants();
+    const ko = kcls('GillaOwnerTools'), km = kcls('ModMenu'), ka = kcls('ModMenuAccess');
+    const was = OWN.opened;
+    const canOpen = !!(ko && G.meth(ko, 'OpenMenu', 0));
+    const checkable = !!(ka && (G.meth(ka, 'get_Menu', 0) || G.meth(ka, 'get_HasOwnerMenu', 0)));
+    const att = gcall(km, 'AttachIfOwner', 0);
+    const open = gcall(ko, 'OpenMenu', 0);
+    const attached = !!(att && att.ok);
+    const called = !!(open && open.ok);
+    const present = checkable ? menuPresent() : true;
+    if ((called || (attached && !canOpen)) && present) OWN.opened = true;
+    if (!quiet) say(OWN.opened ? 'owner menu opened' : called ? 'owner menu pending' : attached ? 'owner menu attached' : 'owner menu missing');
+    else if (OWN.opened && !was) say('owner menu ready');
+    return OWN.opened;
+  }
+  function patchDoors(force) {
+    const out = { seen: 0, patched: OWN.doors.size, state: 'off' };
+    if (!S.toggles.ownroom) return out;
+    const now = Date.now();
+    if (!force && now - (OWN.doorAt || 0) < 700) { out.state = 'cached'; return out; }
+    OWN.doorAt = now;
+    const k = kcls('GillaProximityDoor');
+    if (!k) { out.state = 'no class'; out.patched = 0; return out; }
+    const flds = doorFields(k);
+    if (!flds) { out.state = 'no field'; out.patched = 0; return out; }
+    const list = instancesOf(k);
+    out.seen = list.length;
+    for (const o of list) {
+      const key = o.toString();
+      let ent = OWN.doors.get(key);
+      if (!ent) {
+        const mw = fieldBoolGet(o, flds.modF);
+        if (mw === null) continue;
+        let yw = null;
+        if (flds.youF) yw = fieldBoolGet(o, flds.youF);
+        ent = { o: o, modF: flds.modF, modWas: mw, youF: flds.youF, youWas: yw };
+        OWN.doors.set(key, ent);
+      }
+      fieldBoolSet(o, ent.modF, false);
+      if (ent.youF) fieldBoolSet(o, ent.youF, true);
+    }
+    out.patched = OWN.doors.size;
+    out.state = 'ok';
+    return out;
+  }
+  function restoreDoors() {
+    for (const ent of Array.from(OWN.doors.values())) {
+      try {
+        fieldBoolSet(ent.o, ent.modF, ent.modWas);
+        if (ent.youF && ent.youWas !== null) fieldBoolSet(ent.o, ent.youF, ent.youWas);
+      } catch (e) {}
+    }
+    OWN.doors.clear();
+    OWN.doorAt = 0;
+  }
+  function ownerMenuToggle(on) {
+    S.toggles.ownmenu = !!on;
+    if (S.toggles.ownmenu) {
+      const r = applyGrants();
+      OWN.opened = false;
+      OWN.openAt = 0;
+      const ok = openOwnerMenu(true);
+      say(ok ? 'owner menu on' : (r.ok ? 'owner menu pending' : 'owner hooks missing'));
+    } else {
+      OWN.opened = false;
+      if (!S.toggles.ownroom) restoreOwnerGrants();
+      say('owner menu off');
+    }
+  }
+  function ownerRoomToggle(on) {
+    S.toggles.ownroom = !!on;
+    if (S.toggles.ownroom) {
+      applyGrants();
+      const r = patchDoors(true);
+      say(r.state === 'no class' ? 'owner room hook missing' : r.state === 'no field' ? 'owner room field missing' : r.seen ? ('owner room doors ' + r.patched + '/' + r.seen) : 'owner room waiting');
+    } else {
+      restoreDoors();
+      if (!S.toggles.ownmenu) restoreOwnerGrants();
+      say('owner room off');
+    }
+  }
+  function gillaPrefKeyOk(key, label) {
+    const ws = String(key || '').replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+      .split(/[^A-Za-z0-9]+/).filter(Boolean).map(function (w) { return w.toLowerCase(); });
+    const want = label === 'bolts' ? /^bolts?$/ : /^coins?$/;
+    let has = false;
+    for (let i = 0; i < ws.length; i++) {
+      if (want.test(ws[i])) has = true;
+      if (/^(max|min|maximum|minimum|price|cost|bonus|mult|multiplier|rate|spent|earned|lifetime|daily|last|owed|free|limit|cap|tier|level|xp|text|shown|icon|per|pct|percent|claimed|purchased|bought|fee|tax|goal|target|required|needed|best|record)$/.test(ws[i])) return false;
+    }
+    return has;
+  }
+  function gillaPrefList(label) {
+    const out = [];
+    try {
+      if (typeof Java === 'undefined' || !Java.available) return out;
+      const run = function () {
+        let app = null;
+        try { app = Java.use('android.app.ActivityThread').currentApplication(); } catch (e) { app = null; }
+        if (!app || app === null) return;
+        let pkg = '';
+        try { pkg = String(app.getPackageName()); } catch (e) { pkg = ''; }
+        if (!pkg) return;
+        const names = [pkg + '.v2.playerprefs', pkg + '.playerprefs'];
+        const seen = {};
+        for (let ni = 0; ni < names.length; ni++) {
+          try {
+            const fp = String(app.getApplicationInfo().dataDir) + '/shared_prefs/' + names[ni] + '.xml';
+            if (!Java.use('java.io.File').$new(fp).exists()) continue;
+          } catch (e) { continue; }
+          let map = null;
+          try { map = app.getSharedPreferences(names[ni], 0).getAll(); } catch (e) { map = null; }
+          if (!map || map === null) continue;
+          try {
+            const it = map.entrySet().iterator();
+            let guard = 0;
+            while (it.hasNext() && guard++ < 4000) {
+              const ent = it.next();
+              const key = String(ent.getKey());
+              if (!key || seen[key] || !gillaPrefKeyOk(key, label)) continue;
+              const v = ent.getValue();
+              let orig = '';
+              try { orig = String(v); } catch (e) { orig = ''; }
+              let cn = '';
+              try { cn = String(v.getClass().getName()); } catch (e) { cn = ''; }
+              let kind = '';
+              if (cn === 'java.lang.Integer') kind = 'Int';
+              else if (cn === 'java.lang.Float') kind = 'Float';
+              else if (cn === 'java.lang.Long') kind = 'Long';
+              else if (cn === 'java.lang.Double') kind = 'Double';
+              else if (cn === 'java.lang.String' && /^-?[0-9]+(\.[0-9]+)?$/.test(String(v))) kind = 'String';
+              if (!kind) continue;
+              seen[key] = 1;
+              out.push({ key: key, kind: kind, file: names[ni], orig: orig });
+            }
+          } catch (e) {}
+        }
+      };
+      try {
+        if (typeof geWithInternal === 'function') geWithInternal(function () { Java.perform(run); });
+        else Java.perform(run);
+      } catch (e) {}
+    } catch (e) {}
+    return out;
+  }
+  function persistDevPrefs(label) {
+    const list = gillaPrefList(label);
+    if (!list.length) return 0;
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      const mk = (p.file || '') + ':' + p.key;
+      if (!OWN.prefs.has(mk)) OWN.prefs.set(mk, { key: p.key, kind: p.kind, file: p.file, orig: p.orig });
+    }
+    let n = 0;
+    const left = [];
+    const pk = cls('UnityEngine', 'PlayerPrefs');
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      let ok = false;
+      if (pk && p.kind === 'Int') {
+        const mm = G.meth(pk, 'SetInt', 2);
+        if (mm) { G.callSafe(mm, null, [jstr(p.key), G.i32(999999999)]); ok = !LAST_THREW; }
+      } else if (pk && p.kind === 'Float') {
+        const mm = G.meth(pk, 'SetFloat', 2);
+        if (mm) { G.callSafe(mm, null, [jstr(p.key), G.f32(999999999)]); ok = !LAST_THREW; }
+      } else if (pk && p.kind === 'String') {
+        const mm = G.meth(pk, 'SetString', 2);
+        if (mm) { G.callSafe(mm, null, [jstr(p.key), jstr('999999999')]); ok = !LAST_THREW; }
+      }
+      if (ok) n++; else left.push(p);
+    }
+    if (n > 0 && pk) {
+      const sm = G.meth(pk, 'Save', 0);
+      if (sm) G.callSafe(sm, null, []);
+    }
+    if (left.length) {
+      let jn = 0;
+      try {
+        if (typeof Java !== 'undefined' && Java.available) {
+          const run = function () {
+            let app = null;
+            try { app = Java.use('android.app.ActivityThread').currentApplication(); } catch (e) { app = null; }
+            if (!app || app === null) return;
+            const edits = {};
+            for (let i = 0; i < left.length; i++) {
+              const p = left[i];
+              const fk = p.file || '';
+              if (!fk) continue;
+              let ed = edits[fk];
+              if (!ed) {
+                try { ed = app.getSharedPreferences(p.file, 0).edit(); edits[fk] = ed; } catch (e) { ed = null; }
+              }
+              if (!ed || ed === null) continue;
+              try {
+                if (p.kind === 'Int') ed.putInt(p.key, 999999999);
+                else if (p.kind === 'Long') ed.putLong(p.key, 999999999);
+                else if (p.kind === 'Float') ed.putFloat(p.key, 999999999.0);
+                else if (p.kind === 'Double') ed.putDouble(p.key, 999999999.0);
+                else if (p.kind === 'String') ed.putString(p.key, '999999999');
+                else continue;
+                jn++;
+              } catch (e) {}
+            }
+            for (const fk in edits) { try { edits[fk].commit(); } catch (e) {} }
+          };
+          try {
+            if (typeof geWithInternal === 'function') geWithInternal(function () { Java.perform(run); });
+            else Java.perform(run);
+          } catch (e) {}
+        }
+      } catch (e) {}
+      n += jn;
+    }
+    return n;
+  }
+  function restoreDevPrefs() {
+    const list = Array.from(OWN.prefs.values());
+    OWN.prefs.clear();
+    if (!list.length) return 0;
+    let n = 0;
+    const left = [];
+    const pk = cls('UnityEngine', 'PlayerPrefs');
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      let ok = false;
+      try {
+        if (pk && p.kind === 'Int') {
+          const mm = G.meth(pk, 'SetInt', 2);
+          if (mm) { G.callSafe(mm, null, [jstr(p.key), G.i32(Math.trunc(Number(p.orig) || 0))]); ok = !LAST_THREW; }
+        } else if (pk && p.kind === 'Float') {
+          const mm = G.meth(pk, 'SetFloat', 2);
+          if (mm) { G.callSafe(mm, null, [jstr(p.key), G.f32(Number(p.orig) || 0)]); ok = !LAST_THREW; }
+        } else if (pk && p.kind === 'String') {
+          const mm = G.meth(pk, 'SetString', 2);
+          if (mm) { G.callSafe(mm, null, [jstr(p.key), jstr(String(p.orig))]); ok = !LAST_THREW; }
+        }
+      } catch (e) { ok = false; }
+      if (ok) n++; else left.push(p);
+    }
+    if (n > 0 && pk) {
+      const sm = G.meth(pk, 'Save', 0);
+      if (sm) G.callSafe(sm, null, []);
+    }
+    if (left.length) {
+      let jn = 0;
+      try {
+        if (typeof Java !== 'undefined' && Java.available) {
+          const run = function () {
+            let app = null;
+            try { app = Java.use('android.app.ActivityThread').currentApplication(); } catch (e) { app = null; }
+            if (!app || app === null) return;
+            const edits = {};
+            for (let i = 0; i < left.length; i++) {
+              const p = left[i];
+              const fk = p.file || '';
+              if (!fk) continue;
+              let ed = edits[fk];
+              if (!ed) {
+                try { ed = app.getSharedPreferences(p.file, 0).edit(); edits[fk] = ed; } catch (e) { ed = null; }
+              }
+              if (!ed || ed === null) continue;
+              try {
+                if (p.kind === 'Int') ed.putInt(p.key, Math.trunc(Number(p.orig) || 0));
+                else if (p.kind === 'Long') ed.putLong(p.key, Math.trunc(Number(p.orig) || 0));
+                else if (p.kind === 'Float') ed.putFloat(p.key, Number(p.orig) || 0);
+                else if (p.kind === 'Double') ed.putDouble(p.key, Number(p.orig) || 0);
+                else if (p.kind === 'String') ed.putString(p.key, String(p.orig));
+                else continue;
+                jn++;
+              } catch (e) {}
+            }
+            for (const fk in edits) { try { edits[fk].commit(); } catch (e) {} }
+          };
+          try {
+            if (typeof geWithInternal === 'function') geWithInternal(function () { Java.perform(run); });
+            else Java.perform(run);
+          } catch (e) {}
+        }
+      } catch (e) {}
+      n += jn;
+    }
+    return n;
+  }
+  function grantDev(method, label) {
+    const kd = kcls('GillaDevTools');
+    const mm = kd ? G.meth(kd, method, 1) : null;
+    if (!mm) { say(label + ' hook missing'); return false; }
+    const amt = 1000000000;
+    G.callSafe(mm, null, [numArg(mm, 0, amt)]);
+    if (LAST_THREW) {
+      const ins = instancesOf(kd);
+      if (ins.length) G.callSafe(mm, ins[0], [numArg(mm, 0, amt)]);
+    }
+    if (LAST_THREW) { say(label + ' failed'); return false; }
+    let saved = 0;
+    try { saved = persistDevPrefs(label); } catch (e) { saved = 0; }
+    say(label + ' +' + amt + (saved ? ' p' + saved : ''));
+    return true;
+  }
+  function freeShopToggle(on) {
+    S.toggles.freeshop = !!on;
+    const kd = kcls('GillaDevTools');
+    if (S.toggles.freeshop) {
+      if (FS.was === undefined) FS.was = sgetBool(kd, 'FreeShop');
+      const ok = ssetBool(kd, 'FreeShop', true);
+      if (!ok) S.toggles.freeshop = false;
+      say(ok ? 'free shop on' : 'free shop hook missing');
+    } else {
+      if (FS.was !== undefined) ssetBool(kd, 'FreeShop', !!FS.was);
+      FS.was = undefined;
+      say('free shop off');
+    }
+  }
+  function resetOwner() {
+    S.toggles.ownmenu = false;
+    S.toggles.ownroom = false;
+    S.toggles.freeshop = false;
+    if (FS.was !== undefined) ssetBool(kcls('GillaDevTools'), 'FreeShop', !!FS.was);
+    FS.was = undefined;
+    restoreDoors();
+    restoreOwnerGrants();
+    let pn = 0;
+    try { pn = restoreDevPrefs(); } catch (e) { pn = 0; }
+    OWN.opened = false; OWN.applyAt = 0; OWN.openAt = 0;
+    return pn;
+  }
+  function tickOwner(now) {
+    const menuOn = !!S.toggles.ownmenu, roomOn = !!S.toggles.ownroom, shopOn = !!S.toggles.freeshop;
+    if (!menuOn && !roomOn && !shopOn) return;
+    if (now - (OWN.applyAt || 0) > 1200) {
+      OWN.applyAt = now;
+      if (menuOn || roomOn) applyGrants();
+      if (shopOn) ssetBool(kcls('GillaDevTools'), 'FreeShop', true);
+    }
+    if (roomOn) {
+      const before = OWN.doors.size;
+      patchDoors(false);
+      if (before === 0 && OWN.doors.size > 0) say('owner room ready');
+    }
+    if (menuOn && !OWN.opened && now - (OWN.openAt || 0) > 2000) { OWN.openAt = now; openOwnerMenu(true); }
+  }
+  function hookState() {
+    const ko = kcls('GillaOwnerTools'), kd = kcls('GillaDevTools'), ka = kcls('ModMenuAccess'), kp = kcls('GillaParty');
+    const b = (v) => (v === undefined ? '?' : (v ? '1' : '0'));
+    const parts = [];
+    parts.push('owner=' + b(gbool(ko, 'get_IsOwner')) + ' mod=' + b(gbool(ko, 'get_IsModerator')) + ' admin=' + b(gbool(ko, 'get_IsAdmin')));
+    parts.push('forceOwner=' + b(sgetBool(ko, 'ForceOwner')) + ' forceMod=' + b(sgetBool(ko, 'ForceModerator')) + ' menuUnlocked=' + b(sgetBool(ko, 'MenuUnlocked')) + ' override=' + b(sgetBool(kd, 'OwnerOverride')));
+    parts.push('realOwner=' + b(gbool(ka, 'get_IsRealOwner')) + ' ownerHere=' + b(gbool(ka, 'get_OwnerHere')) + ' inStore=' + b(gbool(ka, 'get_OwnerInStore')) + ' hasOwnerMenu=' + b(gbool(ka, 'get_HasOwnerMenu')) + ' menuWorks=' + b(gbool(ka, 'get_MenuWorksHere')));
+    parts.push('moderatorHere=' + b(gbool(ka, 'get_ModeratorHere')) + ' hasModerator=' + b(gbool(ka, 'get_HasModerator')) + ' granted=' + b(gbool(ka, 'get_Granted')) + ' op=' + b(gbool(ka, 'get_HasOp')) + ' punch=' + b(gbool(ka, 'get_HasPunch')) + ' size=' + b(gbool(ka, 'get_HasSize')) + ' tele=' + b(gbool(ka, 'get_HasTeleport')));
+    parts.push('party=' + b(gbool(kp, 'get_InParty')) + ' leading=' + b(gbool(kp, 'get_Leading')) + ' withLeader=' + b(gbool(kp, 'get_WithLeader')) + ' wantsOwnRoom=' + b(gbool(kp, 'get_WantsOwnRoom')));
+    const mr = gcall(ka, 'get_Menu', 0);
+    const menu = !!(mr && mr.ok && mr.r && !mr.r.isNull());
+    const kdoor = kcls('GillaProximityDoor');
+    const df = kdoor ? doorFields(kdoor) : null;
+    let doors = 0;
+    try { if (kdoor) doors = instancesOf(kdoor).length; } catch (e) { doors = 0; }
+    parts.push('doorCls=' + (kdoor ? 1 : 0) + ' doorField=' + (df ? 1 : 0) + ' doors=' + doors + ' patchedDoors=' + OWN.doors.size + ' menu=' + (menu ? 1 : 0));
+    return parts.join(' ');
+  }
+  const DUMP_MAX_CLASSES = 1500, DUMP_MAX_CHARS = 2000000;
+  const DUMP_NOISE_NS = /^(UnityEngine|Unity|System|mscorlib|Mono|Microsoft|Windows|Photon|Fusion|Oculus|OVR|Meta|XR|TMPro|TextMeshPro|DOTween|Newtonsoft|Il2Cpp|Interop|Firebase|Google|PlayFab|Pico|OpenXR|Mirror|FishNet|Steamworks|Cinemachine|Spatial|Nakama|BepInEx|MelonLoader|JetBrains|Sirenix|DG|Cysharp|UniTask|Audio|Render|UI|MessagePack|YamlDotNet|BouncyCastle|ICSharpCode|Sentry|LiteDB|SQLite|CsvHelper|GLTF|MagicLeap|Huawei|Vive|Valve|Purchasing|Localization|Addressables|Burst|Collections|Mathematics|Rendering|ShaderGraph|VisualScripting|Timeline|Tilemap|Video|Analytics|InputSystem|Accessibility)/i;
+  const DUMP_GP_CLASS = /coin|money|cash|currency|wallet|balance|bolt|shop|store|price|cost|buy|purchase|reward|earn|grant|owner|moderator|modmenu|room|party|player|ape|monster|avatar|network|rpc|remote|save|profile|progress|level|rank|score|item|inventory|skin|spawn|door|ban|kick|anticheat|integrity|devtool|unlock|upgrade|trade|gift|bonus|gem|gold|token|credit|economy|quest|data|stats/i;
+  const DUMP_CORE = /coin|money|currency|wallet|shop|store|grant|owner|modmenu|room|party|network|rpc|save|profile|devtool|anticheat|ban|door/i;
+  function gillaDumpFieldType(f) {
+    try {
+      if (!F.fType || !F.tName) return '?';
+      const t = F.fType(f);
+      if (!t || t.isNull()) return '?';
+      const sp = F.tName(t);
+      if (!sp || sp.isNull()) return '?';
+      return sp.readUtf8String() || '?';
+    } catch (e) { return '?'; }
+  }
+  function gillaDumpClassOk(name, ns) {
+    if (!name || name.length > 96) return false;
+    if (/[<>`@$]/.test(name)) return false;
+    if (/^(U3D|.*Delegate$|.*EventArgs$|.*Exception$|.*Attribute$|.*Comparer$|.*Builder$|.*Factory$|.*Pool$)/.test(name)) return false;
+    if (ns && DUMP_NOISE_NS.test(ns)) return false;
+    return true;
+  }
+  function gillaCollectClasses() {
+    const out = [], seen = new Set();
+    let total = 0;
+    try { refreshImages(); } catch (e) {}
+    if (!F.imgCount || !F.imgClass || !F.kName) return out;
+    const hookNames = {};
+    for (const h of HOOKS) hookNames[h.name] = 1;
+    for (let ii = 0; ii < IMGS.length; ii++) {
+      let n = 0;
+      try { n = F.imgCount(IMGS[ii]) >>> 0; } catch (e) { n = 0; }
+      const lim = Math.min(n, 30000);
+      for (let i = 0; i < lim && total < 120000; i++) {
+        total++;
+        let k = null;
+        try { k = F.imgClass(IMGS[ii], i); } catch (e) { continue; }
+        if (!k || k.isNull()) continue;
+        let nm = '';
+        try { const np = F.kName(k); if (np && !np.isNull()) nm = np.readUtf8String() || ''; } catch (e) { continue; }
+        let ns = '';
+        try { const sp = F.kNs ? F.kNs(k) : null; if (sp && !sp.isNull()) ns = sp.readUtf8String() || ''; } catch (e) { ns = ''; }
+        if (!gillaDumpClassOk(nm, ns)) continue;
+        const key = k.toString();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        let sc = 0;
+        if (hookNames[nm]) sc += 12;
+        if (/^gilla/i.test(nm) || /^gilla/i.test(ns)) sc += 6;
+        if (!ns) sc += 2;
+        if (DUMP_GP_CLASS.test(nm)) sc += 3;
+        if (DUMP_CORE.test(nm)) sc += 4;
+        out.push({ k: k, name: nm, ns: ns, score: sc });
+      }
+    }
+    out.sort(function (a, b) { return b.score - a.score || a.name.localeCompare(b.name); });
+    return out;
+  }
+  const G_M_TYPE = { 2: 'B', 3: 'C', 4: 'I', 5: 'I', 6: 'I', 7: 'I', 8: 'I', 9: 'I', 10: 'J', 11: 'J', 12: 'F', 13: 'D', 14: 'S' };
+  function gillaMType(mm, i) {
+    try {
+      const t = F.mParam ? F.mParam(mm, i) : null;
+      if (!t || t.isNull()) return 'O';
+      const c = F.tType ? F.tType(t) : 0;
+      return G_M_TYPE[c] || 'O';
+    } catch (e) { return 'O'; }
+  }
+  function gillaMethodSig(mm, nm, argc) {
+    let sig = '';
+    if (argc > 0) {
+      let codes = '';
+      const lim = Math.min(argc, 4);
+      for (let a = 0; a < lim; a++) codes += gillaMType(mm, a);
+      if (argc > 4) codes += '+';
+      sig = ':' + codes;
+    }
+    let st = '';
+    try {
+      if (F.mFlags) {
+        const fp = Memory.alloc(4); fp.writeU32(0);
+        if (((F.mFlags(mm, fp) >>> 0) & 0x10) !== 0) st = '*';
+      }
+    } catch (e) {}
+    return st + nm + '/' + argc + sig;
+  }
+  function gillaClassMembers(k, maxM, maxF) {
+    const out = { m: [], f: [], mMore: 0, fMore: 0 };
+    const mm = maxM || 48, mf = maxF || 48;
+    if (F.meths && F.mName && F.mPar) {
+      const it = Memory.alloc(Process.pointerSize);
+      it.writePointer(ptr(0));
+      for (let i = 0; i < 600; i++) {
+        let m = null;
+        try { m = F.meths(k, it); } catch (e) { break; }
+        if (!m || m.isNull()) break;
+        let nm = '';
+        try { const np = F.mName(m); if (np && !np.isNull()) nm = np.readUtf8String() || ''; } catch (e) { continue; }
+        if (!nm || nm === '.ctor' || nm === '.cctor' || /^<|[@`]/.test(nm)) continue;
+        if (out.m.length < mm) {
+          let argc = 0;
+          try { argc = F.mPar(m) >>> 0; } catch (e) {}
+          out.m.push(gillaMethodSig(m, nm, argc));
+        } else out.mMore++;
+      }
+    }
+    if (F.flds && F.fName) {
+      const it = Memory.alloc(Process.pointerSize);
+      it.writePointer(ptr(0));
+      for (let i = 0; i < 400; i++) {
+        let f = null;
+        try { f = F.flds(k, it); } catch (e) { break; }
+        if (!f || f.isNull()) break;
+        let nm = '';
+        try { const np = F.fName(f); if (np && !np.isNull()) nm = np.readUtf8String() || ''; } catch (e) { continue; }
+        if (!nm) continue;
+        if (out.f.length < mf) out.f.push(nm + ':' + gillaDumpFieldType(f));
+        else out.fMore++;
+      }
+    }
+    return out;
+  }
+  function buildGameplayDump() {
+    const list = gillaCollectClasses();
+    const lines = [];
+    let shown = 0, chars = 0, cut = false;
+    lines.push('# [hook] class ns=... fields=Name:Type,... methods=[*]Name/argc[:types] (B bool,I int,J long,F float,D double,C char,S string,O other; * static; + more params)');
+    for (let i = 0; i < list.length && shown < DUMP_MAX_CLASSES; i++) {
+      const c = list[i];
+      const mem = gillaClassMembers(c.k, 260, 160);
+      if (!mem.m.length && !mem.f.length) continue;
+      const fs = mem.f.length ? mem.f.join(',') + (mem.fMore ? ',+' + mem.fMore : '') : '-';
+      const ms = mem.m.length ? mem.m.join(',') + (mem.mMore ? ',+' + mem.mMore : '') : '-';
+      const line = '[hook] ' + c.name + ' ns=' + (c.ns || '-') + ' fields=' + fs + ' methods=' + ms;
+      if (chars + line.length + 1 > DUMP_MAX_CHARS) { cut = true; break; }
+      lines.push(line); chars += line.length + 1; shown++;
+    }
+    if (cut || list.length > shown) lines.push('# truncated: shown ' + shown + ' of ' + list.length + ' classes');
+    return { lines: lines, scanned: list.length, shown: shown, images: IMGS.length };
+  }
+  function copyLastHooks() {
+    if (!S.lastHooks) { say('dump hooks first'); return; }
+    const del = deliverText(S.lastHooks, 'gilla-hooks.txt');
+    say(del.copied ? 'hooks copied' : del.dl ? 'hooks saved Download' : del.path ? 'hooks saved' : 'copy failed');
+  }
+  function dumpHooks() {
+    const lines = [];
+    lines.push('GILLA HOOK DUMP v1');
+    lines.push('pkg=' + (appPkg() || '?') + ' input=' + BSRC + ' version=' + VERSION);
+    let present = 0, okM = 0, totalM = 0, okF = 0, totalF = 0;
+    for (const h of HOOKS) {
+      const k = kcls(h.name);
+      if (!k) {
+        totalM += h.methods.length; totalF += h.fields.length;
+        send('[gilla:hooks] ' + h.name + ' MISSING');
+        lines.push('[confirmed] ' + h.name + ' MISSING');
+        continue;
+      }
+      present++;
+      const missM = [], missF = [];
+      let hm = 0, hf = 0;
+      for (const mm of h.methods) {
+        totalM++;
+        if (G.meth(k, mm[0], mm[1])) { okM++; hm++; } else missM.push(mm[0] + '/' + mm[1]);
+      }
+      for (const fn of h.fields) {
+        totalF++;
+        if (hasField(k, fn)) { okF++; hf++; } else missF.push(fn);
+      }
+      let msg = h.name + ' FOUND methods=' + hm + '/' + h.methods.length + ' fields=' + hf + '/' + h.fields.length;
+      if (missM.length) msg += ' missM=' + missM.join(',');
+      if (missF.length) msg += ' missF=' + missF.join(',');
+      send('[gilla:hooks] ' + msg);
+      lines.push('[confirmed] ' + msg);
+    }
+    const tot = 'total classes=' + present + '/' + HOOKS.length + ' methods=' + okM + '/' + totalM + ' fields=' + okF + '/' + totalF;
+    const st = hookState();
+    send('[gilla:hooks] ' + tot);
+    send('[gilla:hooks] state ' + st);
+    lines.push('[confirmed] ' + tot);
+    lines.push('[state] ' + st);
+    let gd = { lines: [], scanned: 0, shown: 0, images: IMGS.length };
+    try { gd = buildGameplayDump(); } catch (e) { lines.push('# gameplay dump failed: ' + e); }
+    for (const ln of gd.lines) lines.push(ln);
+    lines.push('# gameplay classes=' + gd.shown + '/' + gd.scanned + ' images=' + gd.images);
+    const text = lines.join('\n');
+    S.lastHooks = text; S.lastHooksAt = Date.now();
+    const del = deliverText(text, 'gilla-hooks.txt');
+    if (!del.copied && !del.path && !del.dl) sendChunks('[gilla:dump]', text, 40);
+    try {
+      send('[gilla:dump] classes=' + gd.shown + '/' + gd.scanned + ' copied=' + (del.copied ? 1 : 0) +
+        ' file=' + (del.path || '-') + ' download=' + (del.dl || '-'));
+    } catch (e) {}
+    const tail = del.copied && (del.path || del.dl) ? ' copied+file' : del.copied ? ' copied' : (del.path || del.dl) ? ' saved' : ' logged';
+    say('hooks ' + gd.shown + tail);
   }
 
   // --------------------------------------------------------------- world mods
@@ -1373,14 +2297,15 @@
   const CATS = [
     ['move', 'MOVE', 'fly / jump / gravity'], ['esp', 'ESP', 'tint + nametags'],
     ['players', 'PLAYERS', 'tp to a target'], ['world', 'WORLD', 'time + checkpoint'],
-    ['set', 'SETTINGS', 'look + input'], ['diag', 'DIAG', 'classes + panic']
+    ['owner', 'OWNER', 'room + menu'],
+    ['set', 'SETTINGS', 'look + input'], ['diag', 'DIAG', 'hooks + panic']
   ];
   function pHome() {
     header('GILLA', false);
     const cw = (PW - 0.03) / 2;
     CATS.forEach(([id, lb, sb], i) => {
       const x = -PW / 2 + 0.014 + (i % 2) * (cw + 0.006) + cw / 2;
-      const y = 0.052 - Math.floor(i / 2) * 0.052;
+      const y = 0.062 - Math.floor(i / 2) * 0.052;
       const b = btn(lb, x, y, cw, 0.044, () => go(id));
       if (b) addText(sb, 28, T().dim, x - cw / 2 + 0.007, y - 0.011, 0.004, 3, 0);
     });
@@ -1501,10 +2426,30 @@
     }
     say('dumped ' + cs.length);
   }
+  function pOwner() {
+    header('OWNER', true);
+    viewport(-0.005, VIEW_H);
+    drawRows([
+      { t: 'tog', label: 'OWNER MENU', id: 'ownmenu', act: (on) => ownerMenuToggle(on) },
+      { t: 'tog', label: 'OWNER ROOM', id: 'ownroom', act: (on) => ownerRoomToggle(on) },
+      { label: 'OPEN OWNER MENU', act: () => { ownerMenuToggle(true); refresh(); } },
+      { label: 'REFRESH OWNER ROOM', act: () => { ownerRoomToggle(true); refresh(); } },
+      { label: 'ADD COINS', act: () => { grantDev('AddCoins', 'coins'); refresh(); } },
+      { label: 'ADD BOLTS', act: () => { grantDev('AddBolts', 'bolts'); refresh(); } },
+      { t: 'tog', label: 'FREE SHOP', id: 'freeshop', act: (on) => freeShopToggle(on) },
+      { label: 'RESTORE OWNER+PREFS', act: () => { const pn = resetOwner(); say('owner reset' + (pn ? ' p' + pn : '')); refresh(); } },
+      { label: 'DUMP HOOKS', act: () => dumpHooks() },
+      { label: 'COPY LAST HOOKS', act: () => copyLastHooks() },
+      { label: 'PANIC', act: () => panic(), danger: true }
+    ]);
+    arrows();
+  }
   function pDiag() {
     header('DIAG', true);
     viewport(-0.005, VIEW_H);
     drawRows([
+      { label: 'DUMP HOOKS', act: () => dumpHooks() },
+      { label: 'COPY LAST HOOKS', act: () => copyLastHooks() },
       { label: 'DUMP CLASSES', act: () => dumpClasses() },
       { label: 'DUMP TARGETS', act: () => {
         const list = targets(true);
@@ -1523,7 +2468,7 @@
     ]);
     arrows();
   }
-  const PAGES = { home: pHome, move: pMove, esp: pEsp, players: pPlayers, world: pWorld, set: pSet, diag: pDiag };
+  const PAGES = { home: pHome, move: pMove, esp: pEsp, players: pPlayers, world: pWorld, owner: pOwner, set: pSet, diag: pDiag };
   function go(p) { S.page = p; S.scroll = 0; refresh(); }
 
   // ------------------------------------------------------------------- render
@@ -1602,6 +2547,7 @@
     try { applyGravity(true); } catch (e) {}
     try { restoreEsp(); } catch (e) {}
     try { clearTags(); } catch (e) {}
+    try { resetOwner(); } catch (e) {}
     try { resetSpeed(); } catch (e) {}
     S.jump = 1;
     S.sel = ''; S.checkpoint = null; S.noclipKey = ''; S.noclipCols = []; S.platAt = 0; S.tgtAt = 0;
@@ -1694,6 +2640,7 @@
     }
     if (S.gravMode !== 'normal' || S.gravApplied !== 'normal') applyGravity(false);
     tickNoclip();
+    try { tickOwner(now); } catch (e) { reportErr(e); }
     tickSpeed();
     if (S.toggles.plat) platformTick(now);
   }
@@ -1720,7 +2667,7 @@
     send('[gilla] unloaded');
   }
 
-  globalThis.__GILLAMENU = { dispose: dispose, panic: panic, state: S, dump: dumpClasses, targets: () => targets(true) };
+  globalThis.__GILLAMENU = { dispose: dispose, panic: panic, state: S, dump: dumpClasses, hooks: dumpHooks, targets: () => targets(true) };
   S.panel = empty('gilla_root');
   if (!S.panel) throw new Error('panel');
   S.bg = prim(5, PW, PH, T().bg, 0.97, 'gilla_bg');
@@ -1730,7 +2677,7 @@
   setActive(S.panel, false);
   S.tick = setInterval(tick, 33);
   const cs0 = candidates();
-  send('[gilla] GILLA ' + VERSION + ' up, input ' + BSRC + ' classes=' + cs0.length + ' root=' + !!ensureRoot());
+  send('[gilla] GILLA ' + VERSION + ' up, input ' + BSRC + ' classes=' + cs0.length + ' root=' + !!ensureRoot() + ' ownerHooks=' + (kcls('GillaOwnerTools') ? 'yes' : 'no'));
   }
 
   boot();
