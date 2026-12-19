@@ -140,12 +140,12 @@ object StockGuard {
     }
 
     /** Makes sure the injector is present and pushes the guard-only script for one game. */
-    internal suspend fun stage(ctx: Context, pkg: String): String {
+    internal suspend fun stage(ctx: Context, pkg: String, fullJava: Boolean = true): String {
         val armed = Runtime.ensure(ctx)
         if (!armed.startsWith("ready")) return armed
         val apk = apkPath(ctx, pkg)
         val body = withContext(Dispatchers.IO) {
-            withJavaBridge(ctx, guardFor(ctx, pkg, apk, "", Prefs.delay(ctx), Prefs.stealth(ctx), true))
+            withJavaBridge(ctx, guardFor(ctx, pkg, apk, "", Prefs.delay(ctx), Prefs.stealth(ctx), fullJava))
         }
         val pushed = Runtime.pushText(ctx, SCRIPT, body)
         if (!pushed.startsWith("pushed")) return pushed
@@ -321,7 +321,7 @@ class StockGuardService : Service() {
 
     private suspend fun watch() {
         val app = applicationContext
-        var stagedPkg = ""
+        var stagedKey = ""
         var stageTryAt = 0L
         var games: List<Target> = emptyList()
         var gamesAt = 0L
@@ -404,7 +404,7 @@ class StockGuardService : Service() {
                         pendingPkg = ""
                         pendingOldPid = ""
                         pendingAt = 0
-                    } else if (now - pendingAt < 5000) {
+                    } else if (now - pendingAt < 12000) {
                         val label = byPkg[pendingPkg]?.label ?: pendingPkg
                         publish(
                             StockGuard.Info(
@@ -443,7 +443,7 @@ class StockGuardService : Service() {
                         pendingPkg = ""
                         pendingPid = ""
                         pendingAt = 0
-                    } else if (now - pendingAt < 2800) {
+                    } else if (now - pendingAt < 5000) {
                         val label = byPkg[pendingPkg]?.label ?: pendingPkg
                         if (snap.games.none { it.pid == pendingPid }) {
                             val closedPkg = pendingPkg
@@ -508,7 +508,7 @@ class StockGuardService : Service() {
                                 orphanGuardPkg = fp
                                 orphanGuardSince = now
                             }
-                            if (now - orphanGuardSince < 8000) {
+                            if (now - orphanGuardSince < 15000) {
                                 val fl = byPkg[fp]?.label ?: fp
                                 lastNote = "starting $fl under the guard"
                                 publish(StockGuard.Info(on = true, active = true, pkg = fp, label = fl, note = lastNote))
@@ -609,12 +609,14 @@ class StockGuardService : Service() {
                                         w++
                                     }
                                 }
-                                val err = if (stagedPkg == ft.pkg) "" else StockGuard.stage(app, ft.pkg)
+                                val isNewNow = !wasFirst && ft.pid !in prevKnown
+                                val spawnBlockedNow = spawnBlockedPkg == ft.pkg && tick < spawnBlockedUntil
+                                val wantSpawn = isNewNow && !spawnBlockedNow
+                                val key = ft.pkg + (if (wantSpawn) "|s" else "|a")
+                                val err = if (stagedKey == key) "" else StockGuard.stage(app, ft.pkg, wantSpawn)
                                 if (err.isEmpty()) {
-                                    stagedPkg = ft.pkg
-                                    val isNewNow = !wasFirst && ft.pid !in prevKnown
-                                    val spawnBlockedNow = spawnBlockedPkg == ft.pkg && tick < spawnBlockedUntil
-                                    if (isNewNow && !spawnBlockedNow) {
+                                    stagedKey = key
+                                    if (wantSpawn) {
                                         Runtime.spawnWithScript(ft.pkg, StockGuard.SCRIPT, StockGuard.LOG)
                                         pendingMode = 1
                                         pendingPkg = ft.pkg

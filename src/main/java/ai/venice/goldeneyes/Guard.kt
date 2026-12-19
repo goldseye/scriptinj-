@@ -137,6 +137,9 @@ let geCmdPtr = null;
 let geCommTmp = null;
 let geCommPtr = null;
 let geTmpMap = {};
+let geLastScrubAt = 0;
+let geRenameFn = null;
+let geCPtrCache = {};
 let geSelfExePtr = null;
 let geCmdSeen = {};
 let geMapsPtr = null;
@@ -260,10 +263,42 @@ function geReadText(path) {
   });
 }
 
+function geCStr(s) {
+  const k = String(s);
+  try {
+    const hit = geCPtrCache[k];
+    if (hit) return hit;
+    const p = Memory.allocUtf8String(k);
+    geCPtrCache[k] = p;
+    return p;
+  } catch (e) { return Memory.allocUtf8String(k); }
+}
+
+function geRenamePath(from, to) {
+  try {
+    if (geRenameFn === null) {
+      const r = geExport('rename');
+      if (!r) return false;
+      geRenameFn = new NativeFunction(r, 'int', ['pointer', 'pointer']);
+    }
+    return geRenameFn(geCStr(from), geCStr(to)) === 0;
+  } catch (e) { return false; }
+}
+
 function geWriteText(path, text) {
   return geWithInternal(function () {
-    const f = new File(path, 'w');
-    try { f.write(text); f.flush(); } finally { try { f.close(); } catch (e) {} }
+    // Write beside the target and rename, so a reader with the old file open
+    // never sees a truncated proc file while the guard refreshes it.
+    const tmp = path + '.gnew';
+    let moved = false;
+    try {
+      const f = new File(tmp, 'w');
+      try { f.write(text); f.flush(); } finally { try { f.close(); } catch (e) {} }
+      moved = geRenamePath(tmp, path);
+    } catch (e) { moved = false; }
+    if (moved) return true;
+    const g = new File(path, 'w');
+    try { g.write(text); g.flush(); } finally { try { g.close(); } catch (e) {} }
     return true;
   });
 }
@@ -468,6 +503,7 @@ function geScrubSmapsText(raw) {
 }
 
 function geScrubProc() {
+  geLastScrubAt = Date.now();
   const base = geBase();
   try { geEnforcePtr = geTmpPtr('enforce', '1\n'); } catch (e) {}
   let mapsNow = '';
@@ -543,6 +579,15 @@ function geScrubProc() {
   } catch (e) {}
 }
 
+// Rebuilds the scrubbed proc files before a game reads them, so a spawn
+// guard never answers with a snapshot from before the game loaded its libs.
+function geEnsureScrub() {
+  try {
+    if (Date.now() - geLastScrubAt < 120) return;
+    geScrubProc();
+  } catch (e) {}
+}
+
 // Hides the command line of helper and root processes from /proc scans.
 function geHideProcCmds(pid) {
   try {
@@ -579,6 +624,7 @@ function geHideCommFile() {
 
 function geSwapPath(args, idx, s) {
   if (!s) return;
+  if (!geIsInternal() && (s.indexOf('/proc/') === 0 || s === '/etc/mtab')) geEnsureScrub();
   const cm = /^\/proc\/([0-9]+)\/cmdline$/.exec(s);
   if (cm && geHideProcCmds(cm[1])) { if (geCmdPtr) args[idx] = geCmdPtr; return; }
   const pc = /^\/proc\/([0-9]+)\/(comm|exe)$/.exec(s);

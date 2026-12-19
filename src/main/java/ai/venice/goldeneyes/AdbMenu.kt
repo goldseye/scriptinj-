@@ -678,8 +678,11 @@ object AdbMenu {
         val ready = Runtime.ensure(ctx)
         if (!ready.startsWith("ready")) { attachNote = ready; return }
         val body = guardFor(ctx, pkg, apkPath(ctx, pkg), js, Prefs.delay(ctx), Prefs.stealth(ctx), true)
-        val res = Runtime.attach(pid, withJavaBridge(ctx, body))
+        val res = Runtime.attach(pid, withJavaBridge(ctx, body), protectStockGuard = true, pkg = pkg)
         attachNote = res
+        if (res.contains("stock guard is active")) {
+            attachNote = "$res. patch the game or turn stock guard off to use the auto menu."
+        }
         if (res.startsWith("attached")) {
             attachedPid = pid
             attachedPkg = pkg
@@ -899,7 +902,7 @@ object AdbMenu {
         }
         "st_i_config" -> configNote.ifBlank { "not sent yet" }
         "st_i_count" -> "$featureCount features"
-        "st_i_build" -> "Goldeneyes game menu 2.3.7"
+        "st_i_build" -> "Goldeneyes game menu 2.3.8"
         "pl_i_targets" -> "shown in the in-game Players tab"
         "ar_i_note" -> "game method first, then real controller transforms (Gorilla Tag / gtagmenu way, frame synced), then hand stretch. restores on off or panic."
         else -> ""

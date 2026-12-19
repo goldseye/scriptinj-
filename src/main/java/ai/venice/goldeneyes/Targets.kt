@@ -13,6 +13,7 @@ import java.util.zip.ZipFile
 private const val MAX_APPS = 120
 private const val MAX_GUARD_APPS = 240
 private val unityCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Boolean>>()
+private val gameCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Boolean>>()
 private const val SP_SCRIPT = "/data/local/tmp/.sp.js"
 private const val SP_LOG = "/data/local/tmp/.sp.log"
 
@@ -21,6 +22,29 @@ private val UNITY_ENTRIES = listOf(
     "lib/arm64-v8a/libmonobdwgc-2.0.so",
     "lib/arm64-v8a/libunity.so"
 )
+
+private val GAME_ENTRIES = UNITY_ENTRIES + listOf(
+    "lib/arm64-v8a/libUE4.so",
+    "lib/arm64-v8a/libUnreal.so",
+    "lib/arm64-v8a/libgodot_android.so",
+    "lib/arm64-v8a/libcocos2dcpp.so",
+    "lib/arm64-v8a/libcocos2djs.so",
+    "lib/arm64-v8a/libcocos2dlua.so",
+    "lib/arm64-v8a/libcocos.so",
+    "lib/arm64-v8a/libyoyo.so",
+    "lib/arm64-v8a/libdmengine.so",
+    "lib/arm64-v8a/libgmw.so",
+    "lib/arm64-v8a/liblck_core.so"
+)
+
+private fun looksLikeGame(ai: ApplicationInfo, f: File, apk: String): Boolean {
+    if (ai.packageName == "com.playgilla.gilla") return true
+    if (ai.category == ApplicationInfo.CATEGORY_GAME) return true
+    val stamp = f.length() * 31L + f.lastModified()
+    return gameCache[apk]?.takeIf { it.first == stamp }?.second ?: runCatching {
+        ZipFile(apk).use { z -> GAME_ENTRIES.any { z.getEntry(it) != null } }
+    }.getOrDefault(false).also { gameCache[apk] = stamp to it }
+}
 
 private fun launchApps(ctx: Context, max: Int, unityOnly: Boolean): List<Target> {
     val pm = ctx.packageManager
@@ -42,6 +66,8 @@ private fun launchApps(ctx: Context, max: Int, unityOnly: Boolean): List<Target>
                 ZipFile(apk).use { z -> UNITY_ENTRIES.any { z.getEntry(it) != null } }
             }.getOrDefault(false).also { unityCache[apk] = stamp to it }
             if (!unity) continue
+        } else if (!looksLikeGame(ai, f, apk)) {
+            continue
         }
         out += Target(ai.packageName, pm.getApplicationLabel(ai).toString(), apk)
     }
@@ -51,7 +77,7 @@ private fun launchApps(ctx: Context, max: Int, unityOnly: Boolean): List<Target>
 /** Unity games with a launcher entry on this device. */
 fun listApps(ctx: Context): List<Target> = launchApps(ctx, MAX_APPS, true)
 
-/** All launchable user apps, for the engine-independent stock guard. */
+/** Launchable user games, for the engine-independent stock guard. */
 fun listGuardApps(ctx: Context): List<Target> = launchApps(ctx, MAX_GUARD_APPS, false)
 
 /**

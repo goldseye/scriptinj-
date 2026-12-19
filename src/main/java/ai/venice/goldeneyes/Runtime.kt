@@ -241,11 +241,30 @@ object Runtime {
         return m
     }
 
-    suspend fun attach(pid: String, script: String): String = launchGate.withLock {
+    private suspend fun stockGuardOwnsLocked(pid: String, pkg: String): Boolean {
+        val out = sh(
+            "for F in \$(pidof .fi 2>/dev/null); do tr '\\0' ' ' < /proc/\$F/cmdline 2>/dev/null; echo; done"
+        )
+        return out.lines().any { raw ->
+            val line = raw.trim()
+            line.contains(StockGuard.SCRIPT) && (line.contains(" -p $pid ") ||
+                (pkg.isNotEmpty() && line.contains(" -f $pkg ")))
+        }
+    }
+
+    suspend fun attach(
+        pid: String,
+        script: String,
+        protectStockGuard: Boolean = false,
+        pkg: String = ""
+    ): String = launchGate.withLock {
         if (!linked()) return@withLock "no link to the device"
         if (!pid.matches(Regex("[0-9]{1,7}")) || (pid.toIntOrNull() ?: 0) <= 0) return@withLock "invalid process id"
         val ctx = appCtx ?: return@withLock "the app is not ready"
         if (!executable(INJECT)) return@withLock "the injector is not on the device, tap arm first"
+        if (protectStockGuard && stockGuardOwnsLocked(pid, pkg)) {
+            return@withLock "stock guard is active on ${pkg.ifBlank { "pid $pid" }}; no second script was injected"
+        }
         detach()
         var old = injectorPid()
         var wait = 0
