@@ -53,7 +53,7 @@ private fun loadOrder(idx: Int): String {
 }
 
 /**
- * The dll loader screen. It loads dll mod files only: no game scripts are
+ * The DLL mods screen. It loads dll mod files only: no game scripts are
  * attached here. Import .dll or .so native arm64 dll mods, pick the ones to
  * load at game start, and patch a game with them.
  */
@@ -109,7 +109,7 @@ fun Dlls(
                 when {
                     good > 0 && bad == 0 -> onSay(if (good == 1) "imported $first" else "imported $good dll mods", true)
                     good > 0 -> onSay("imported $good $modWord, skipped $bad: ${why ?: "not a Quest mod"}", false)
-                    else -> onSay(why ?: "the dll mod could not be imported", false)
+                    else -> onSay(why ?: "the mod could not be imported", false)
                 }
             }
         }
@@ -119,7 +119,7 @@ fun Dlls(
     val shown = files.filter { trimmed.isEmpty() || it.name.contains(trimmed, ignoreCase = true) }
 
     Column(Modifier.fillMaxSize()) {
-        Head("dll loader", onBack) {
+        Head("DLL mods", onBack) {
             Row {
                 if (picked.isNotEmpty()) {
                     Pill("clear", false) { onPicked(emptyList()) }
@@ -131,19 +131,19 @@ fun Dlls(
             }
         }
         Spacer(Modifier.height(10.dp))
-        Text(
-            "dll mods are extra mods that load when a patched game starts. " +
-                "tap import dll and pick mod files made for Quest (.dll or .so). " +
-                "tap each mod in the order it should load. the first pick loads first. " +
-                "then tap patch a game and pick the game to make a patched copy. " +
-                "if one mod fails, the other mods still load. the app log (logcat) shows '[ge] dll loaded' or '[ge] dll failed' for each mod. " +
-                "Goldeneyes hides them from anti-cheat checks. " +
-                "this screen does not attach to a game that is already open, and mods made for PC games are skipped with a message.",
-            color = pal.muted,
-            fontSize = 11.sp
-        )
-        Spacer(Modifier.height(12.dp))
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
+            Text(
+                "dll mods are extra mods that load when a patched game starts.\n\n" +
+                    "1. tap import dll and pick mod files made for Quest (.dll or .so).\n" +
+                    "2. tap each mod in the order it should load. the first pick loads first.\n" +
+                    "3. tap patch a game and pick the game to make a patched copy.\n\n" +
+                    "if one mod fails, the other mods still load. the app log (logcat) shows '[ge] dll loaded' or '[ge] dll failed' for each mod. " +
+                    "Goldeneyes hides the mods from anti-cheat checks. " +
+                    "this screen does not attach to a game that is already open, and mods made for PC games are skipped with a message.",
+                color = pal.muted,
+                fontSize = 11.sp
+            )
+            Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("dll mods", color = pal.muted, fontSize = 10.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, letterSpacing = 1.2.sp)
                 Spacer(Modifier.width(8.dp))

@@ -838,8 +838,8 @@ fun App(ctx: Context) {
                                             pickMods = pickMods.filter { it in present }
                                             pickInstall = installAfter
                                             pickFilter = ""
-                                            pickHint = "dll loader: dll mods only"
-                                            if (pickMods.isEmpty()) say("pick at least one dll mod on the dll loader screen first", false) else scr = Pg.PICK
+                                            pickHint = "DLL mods only"
+                                            if (pickMods.isEmpty()) say("pick at least one dll mod on the DLL mods screen first", false) else scr = Pg.PICK
                                         },
                                         onBack = { scr = Pg.HOME }
                                     )
@@ -1833,7 +1833,7 @@ private fun Picker(
             Spacer(Modifier.height(4.dp))
         }
         if (dllOnly && mods.isEmpty()) {
-            Text("No DLL mod files yet. Add one on the DLL loader screen, then pick it there.", color = pal.muted, fontSize = 11.sp)
+            Text("No DLL mod files yet. Add one on the DLL mods screen, then pick it there.", color = pal.muted, fontSize = 11.sp)
             Spacer(Modifier.height(4.dp))
         }
         if (!dllOnly) {
