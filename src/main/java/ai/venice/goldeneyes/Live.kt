@@ -79,9 +79,9 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
     // Says why live attach cannot run without root, and what else can be tried.
     fun rootMessage(): String = when (Root.status.value) {
         Root.St.READY -> "app root is off. Open root headset and tap Turn on app root, then try again"
-        Root.St.DENIED -> "root was denied; allow this app in your root manager, then try again, or pair wireless debugging in settings"
-        Root.St.UNKNOWN -> "root is not ready yet; try again in a moment, or pair wireless debugging in settings"
-        else -> "wireless debugging is not linked. pair it in settings, or use build patched copy (no root)."
+        Root.St.DENIED -> "root was denied; allow this app in your root manager, then try again, or pair wireless debugging with the chain link icon at the top"
+        Root.St.UNKNOWN -> "root is not ready yet; try again in a moment, or pair wireless debugging with the chain link icon at the top"
+        else -> "wireless debugging is not linked. tap the chain link icon at the top to pair it, or use build patched copy (no root)."
     }
 
     fun grant() {

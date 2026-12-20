@@ -258,7 +258,7 @@ object RootTool {
 
     private suspend fun readCheck(ctx: Context): Check {
         if (!Wireless.live()) {
-            return Check(linked = false, why = "wireless debugging is not linked. pair it in settings first.")
+            return Check(linked = false, why = "wireless debugging is not linked. tap the chain link icon at the top and pair it first.")
         }
         val cmd = "echo \"D=\$(getprop ro.product.device 2>/dev/null)\"; " +
             "echo \"M=\$(getprop ro.product.model 2>/dev/null)\"; " +
@@ -828,7 +828,7 @@ object RootTool {
         var keepPayload = false
         try {
             if (!Wireless.live()) {
-                fail("wireless debugging is not linked. pair it in settings, then try again.", St.IDLE)
+                fail("wireless debugging is not linked. tap the chain link icon at the top and pair it, then try again.", St.IDLE)
                 return
             }
             state.value = Info(St.WORKING, "checking the headset", "reading model, build and kernel", 0, emptyList(), state.value.check)

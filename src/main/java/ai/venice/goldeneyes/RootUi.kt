@@ -69,7 +69,7 @@ import java.util.Locale
  * connect, check and start, and the technical values live under Details.
  */
 @Composable
-fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
+fun RootPage(onBack: () -> Unit, onOpenLink: () -> Unit) {
     val ctx = LocalContext.current
     val pal = LocalPal.current
     val scope = rememberCoroutineScope()
@@ -291,7 +291,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
         !link.connected -> {
             heroLabel = "STEP 1 OF 3"
             heroTitle = "Connect your headset"
-            heroBody = "Goldeneyes uses wireless debugging to check and root the headset. Turn it on in Settings and pair it once. The app remembers it."
+            heroBody = "Goldeneyes uses wireless debugging to check and root the headset. Tap the chain link icon at the top, turn on Wireless debugging in headset Settings, and pair once. The app remembers it."
             heroTint = pal.gold
             heroIcon = Ic.LINK
             heroHard = false
@@ -522,7 +522,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                             }
                         }
                         !link.connected -> {
-                            BigAction("Pair wireless debugging", BigKind.PRIMARY, Modifier.fillMaxWidth()) { onOpenSettings() }
+                            BigAction("Pair wireless debugging", BigKind.PRIMARY, Modifier.fillMaxWidth()) { onOpenLink() }
                             Spacer(Modifier.height(8.dp))
                             Pill("Open Android settings", false) {
                                 val res = openAndroidSettings(ctx)
@@ -608,13 +608,13 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                     Spacer(Modifier.height(6.dp))
                     StepRow(
                         1, "Connect headset",
-                        if (done1) "Wireless debugging is connected." else "Pair wireless debugging once in Settings.",
+                        if (done1) "Wireless debugging is connected." else "Not linked. Tap the chain link icon at the top to pair.",
                         when { done1 -> 2; else -> 1 }
                     ) {
                         if (!done1) {
                             Spacer(Modifier.height(6.dp))
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Pill("Pair in app settings", false) { onOpenSettings() }
+                                Pill("Open wireless debugging", false) { onOpenLink() }
                                 Pill("Open Android settings", false) {
                                     val res = openAndroidSettings(ctx)
                                     if (res.isNotEmpty()) sayRoot(res, true)
@@ -744,7 +744,7 @@ fun RootPage(onBack: () -> Unit, onOpenSettings: () -> Unit) {
                 QuestUpdate.St.OFF -> "Quest OS updates are off. Your headset stays on this supported build."
                 QuestUpdate.St.ON -> "Turn updates off before rooting so an update cannot remove support."
                 QuestUpdate.St.PARTIAL -> "The setting is off but the update service is still on. Turn updates off again to finish."
-                QuestUpdate.St.NO_ACCESS -> "Connect your headset in Settings first, or turn on app root, then refresh."
+                QuestUpdate.St.NO_ACCESS -> "Connect your headset first (tap the chain link icon), or turn on app root, then refresh."
                 else -> "Tap refresh to read the update state."
             }
             RCard {
@@ -1203,7 +1203,7 @@ object QuestUpdate {
     private fun noAccess() = Info(
         St.NO_ACCESS,
         "needs root or wireless debugging",
-        "Connect the headset in settings first, or turn on app root."
+        "Connect the headset first (tap the chain link icon), or turn on app root."
     )
 
     private fun errorLines(out: String): String = out.lines().map { it.trim() }.filter {

@@ -48,6 +48,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -258,6 +259,7 @@ fun App(ctx: Context) {
     var mode by remember { mutableStateOf(1) }
     var settings by remember { mutableStateOf(false) }
     var help by remember { mutableStateOf(false) }
+    var linkOpen by rememberSaveable { mutableStateOf(false) }
     var apps by remember { mutableStateOf<List<Target>?>(null) }
     var scanError by remember { mutableStateOf("") }
     var scanJob by remember { mutableStateOf<Job?>(null) }
@@ -270,8 +272,10 @@ fun App(ctx: Context) {
     var note by remember { mutableStateOf("") }
     var armNote by remember { mutableStateOf("") }
     var armBad by remember { mutableStateOf(false) }
-    var linkArmed by remember { mutableStateOf(false) }
+    var linkNote by remember { mutableStateOf("") }
+    var linkNoteBad by remember { mutableStateOf(false) }
     var linkBusy by remember { mutableStateOf("") }
+    var cleanBusy by remember { mutableStateOf("") }
     var lastRun by remember { mutableStateOf(LastRun.load(ctx)) }
     val rootLast by RootTool.lastRun.collectAsState()
     LaunchedEffect(rootLast) {
@@ -409,13 +413,6 @@ fun App(ctx: Context) {
         delay((1300L + toastText.length * 28L).coerceIn(1700L, 4800L))
         toastOn = false
     }
-    LaunchedEffect(linkArmed) {
-        if (linkArmed) {
-            delay(3000)
-            linkArmed = false
-        }
-    }
-    LaunchedEffect(link.connected) { linkArmed = false }
     DisposableEffect(Unit) {
         onDispose {
             Sounds.release()
@@ -423,9 +420,9 @@ fun App(ctx: Context) {
         }
     }
 
-    val sheetOpen = settings || help
+    val sheetOpen = settings || help || linkOpen
 
-    fun leaveLive(clearLog: Boolean = true) {
+    fun leaveLive(clearLog: Boolean = true): Job {
         val job = scope.launch {
             val self = coroutineContext[Job]
             // Finish the cleanup even if the screen goes away while it runs.
@@ -446,6 +443,7 @@ fun App(ctx: Context) {
             }
         }
         teardown = job
+        return job
     }
 
     fun openLive() {
@@ -500,9 +498,36 @@ fun App(ctx: Context) {
         scr = Pg.HOME
     }
 
+    fun showSettingsSheet() {
+        help = false
+        linkOpen = false
+        armNote = ""
+        armBad = false
+        settings = true
+        work.launch { runCatching { TempRoot.refresh(ctx) } }
+    }
+
+    fun showHelpSheet() {
+        settings = false
+        linkOpen = false
+        help = true
+    }
+
+    fun showLinkSheet() {
+        settings = false
+        help = false
+        linkNote = ""
+        linkNoteBad = false
+        linkOpen = true
+    }
+
     BackHandler(enabled = sheetOpen) {
         fire(SoundKind.CLOSE)
-        if (help) help = false else settings = false
+        when {
+            linkOpen -> linkOpen = false
+            help -> help = false
+            else -> settings = false
+        }
     }
     BackHandler(enabled = !sheetOpen && scr != Pg.HOME) {
         fire(SoundKind.CLOSE)
@@ -518,33 +543,10 @@ fun App(ctx: Context) {
                         connected = link.connected,
                         root = root,
                         note = link.note,
-                        linkArmed = linkArmed,
                         onRoot = { if (scr == Pg.LIVE) leaveLive(); scr = Pg.ROOT },
-                        onHelp = { help = true },
-                        onSettings = {
-                            armNote = ""
-                            armBad = false
-                            settings = true
-                            work.launch { runCatching { TempRoot.refresh(ctx) } }
-                        },
-                        onLink = {
-                            if (link.connected) {
-                                if (!linkArmed) {
-                                    linkArmed = true
-                                    say("tap the link icon again to disconnect wireless debugging")
-                                } else {
-                                    linkArmed = false
-                                    val wasLive = scr == Pg.LIVE
-                                    if (wasLive) scr = Pg.HOME
-                                    leaveLive(clearLog = wasLive)
-                                    say("wireless debugging disconnected")
-                                }
-                            } else {
-                                armNote = ""
-                                armBad = false
-                                settings = true
-                            }
-                        }
+                        onHelp = { showHelpSheet() },
+                        onSettings = { showSettingsSheet() },
+                        onLink = { showLinkSheet() }
                     )
                     Spacer(Modifier.height(14.dp))
 
@@ -607,7 +609,7 @@ fun App(ctx: Context) {
                                                     val res = openAndroidSettings(ctx)
                                                     if (res.isNotEmpty()) say(res, false)
                                                 }
-                                                12 -> help = true
+                                                12 -> showHelpSheet()
                                                 13 -> {
                                                     val res = openQuestFiles(ctx)
                                                     if (res.isNotEmpty()) say(res, false)
@@ -619,7 +621,7 @@ fun App(ctx: Context) {
                                                 }
                                             }
                                         },
-                                        onHelp = { help = true }
+                                        onHelp = { showHelpSheet() }
                                     )
 
                                     Pg.PICK -> Picker(
@@ -888,7 +890,7 @@ fun App(ctx: Context) {
 
                                     Pg.ROOT -> RootPage(
                                         onBack = { scr = Pg.HOME },
-                                        onOpenSettings = { armNote = ""; armBad = false; settings = true }
+                                        onOpenLink = { showLinkSheet() }
                                     )
                                 }
                             }
@@ -897,6 +899,7 @@ fun App(ctx: Context) {
                     Spacer(Modifier.height(8.dp))
                     BottomNav(
                         active = when {
+                            linkOpen -> -1
                             settings -> 4
                             help -> 3
                             scr == Pg.SCRIPTS || scr == Pg.DLLS || scr == Pg.DEF || scr == Pg.LOG -> 1
@@ -906,11 +909,13 @@ fun App(ctx: Context) {
                         onHome = {
                             settings = false
                             help = false
+                            linkOpen = false
                             goHome()
                         },
                         onMods = {
                             settings = false
                             help = false
+                            linkOpen = false
                             if (scr == Pg.LIVE) leaveLive()
                             stopWork()
                             modsReset++
@@ -919,21 +924,13 @@ fun App(ctx: Context) {
                         onRoot = {
                             settings = false
                             help = false
+                            linkOpen = false
                             if (scr == Pg.LIVE) leaveLive()
                             stopWork()
                             scr = Pg.ROOT
                         },
-                        onHelp = {
-                            settings = false
-                            help = true
-                        },
-                        onSettings = {
-                            help = false
-                            armNote = ""
-                            armBad = false
-                            settings = true
-                            work.launch { runCatching { TempRoot.refresh(ctx) } }
-                        }
+                        onHelp = { showHelpSheet() },
+                        onSettings = { showSettingsSheet() }
                     )
                 }
 
@@ -949,15 +946,13 @@ fun App(ctx: Context) {
                             sound = sound,
                             stealth = stealth,
                             armDelay = armDelay,
-                            connected = link.connected,
                             root = root,
                             hideRoot = hideRoot,
                             temp = temp,
                             tempBusy = tempBusy,
-                            phase = link.phase,
                             note = armNote,
                             noteBad = armBad,
-                            busy = linkBusy,
+                            busy = cleanBusy,
                             onDark = { dark = it; Prefs.setDark(ctx, it) },
                             onSound = { sound = it; Prefs.setSound(ctx, it) },
                             onStealth = { stealth = it; Prefs.setStealth(ctx, it) },
@@ -980,49 +975,10 @@ fun App(ctx: Context) {
                                 }
                             },
                             onNote = { armNote = it; armBad = true },
-                            onPair = { code, pPort, dPort ->
-                                if (linkBusy.isEmpty()) {
-                                    linkBusy = "pair"
-                                    armNote = "pairing, watch the headset"
-                                    armBad = false
-                                    work.launch {
-                                        try {
-                                            runCatching { Wireless.close() }
-                                            runCatching { Wireless.pair(ctx, code, pPort, dPort) }
-                                                .onFailure { armNote = it.message ?: "pair failed"; armBad = true }
-                                            if (!armBad) armNote = Wireless.state.value.note
-                                        } finally {
-                                            linkBusy = ""
-                                        }
-                                    }
-                                }
-                            },
-                            onConnect = { dPort ->
-                                if (linkBusy.isEmpty()) {
-                                    linkBusy = "connect"
-                                    armNote = "connecting"
-                                    armBad = false
-                                    work.launch {
-                                        try {
-                                            runCatching { Wireless.connect(ctx, dPort) }
-                                                .onFailure { armNote = it.message ?: "connect failed"; armBad = true }
-                                            if (!armBad) armNote = Wireless.state.value.note
-                                        } finally {
-                                            linkBusy = ""
-                                        }
-                                    }
-                                }
-                            },
-                            onForget = {
-                                work.launch {
-                                    runCatching { Wireless.forget(ctx) }
-                                    armNote = "forgotten, pair again"
-                                    armBad = false
-                                }
-                            },
+                            onOpenLink = { showLinkSheet() },
                             onRemoveAll = { pkg ->
-                                if (linkBusy.isEmpty()) {
-                                    linkBusy = "remove"
+                                if (cleanBusy.isEmpty()) {
+                                    cleanBusy = "remove"
                                     armNote = "removing $pkg for all accounts"
                                     armBad = false
                                     work.launch {
@@ -1030,7 +986,7 @@ fun App(ctx: Context) {
                                             armNote = runCatching { Installer.removeEverywhere(ctx, pkg) }
                                                 .getOrElse { armBad = true; it.message ?: "could not remove $pkg" }
                                         } finally {
-                                            linkBusy = ""
+                                            cleanBusy = ""
                                         }
                                     }
                                 }
@@ -1099,6 +1055,103 @@ fun App(ctx: Context) {
                     modifier = Modifier.fillMaxSize()
                 ) {
                     Sheet({ help = false }) { Help { help = false } }
+                }
+
+                AnimatedVisibility(
+                    visible = linkOpen,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(150)),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Sheet({ linkOpen = false }) {
+                        LinkSheet(
+                            connected = link.connected,
+                            phase = link.phase,
+                            stateNote = link.note,
+                            root = root,
+                            note = linkNote,
+                            noteBad = linkNoteBad,
+                            busy = linkBusy,
+                            onPair = { code, pPort, dPort ->
+                                if (linkBusy.isEmpty()) {
+                                    linkBusy = "pair"
+                                    linkNote = ""
+                                    linkNoteBad = false
+                                    work.launch {
+                                        try {
+                                            runCatching { Wireless.close() }
+                                            val r = runCatching { Wireless.pair(ctx, code, pPort, dPort) }
+                                            val err = r.exceptionOrNull()?.message
+                                            if (err != null) {
+                                                linkNote = err
+                                                linkNoteBad = true
+                                            } else {
+                                                val st = Wireless.state.value
+                                                linkNote = when {
+                                                    st.connected -> "Paired and connected. You can close this page."
+                                                    st.note.isNotBlank() -> st.note
+                                                    else -> "Pairing finished. If it did not connect, tap Connect saved link."
+                                                }
+                                                linkNoteBad = !st.connected
+                                            }
+                                        } finally {
+                                            linkBusy = ""
+                                        }
+                                    }
+                                }
+                            },
+                            onConnect = { dPort ->
+                                if (linkBusy.isEmpty()) {
+                                    linkBusy = "connect"
+                                    linkNote = ""
+                                    linkNoteBad = false
+                                    work.launch {
+                                        try {
+                                            val r = runCatching { Wireless.connect(ctx, dPort) }
+                                            val err = r.exceptionOrNull()?.message
+                                            val st = Wireless.state.value
+                                            if (err != null) {
+                                                linkNote = err
+                                                linkNoteBad = true
+                                            } else {
+                                                linkNote = if (st.connected) "Connected. You can close this page."
+                                                else st.note.ifBlank { "Could not connect. Check that Wireless debugging is on." }
+                                                linkNoteBad = !st.connected
+                                            }
+                                        } finally {
+                                            linkBusy = ""
+                                        }
+                                    }
+                                }
+                            },
+                            onDisconnect = {
+                                if (linkBusy.isEmpty()) {
+                                    val wasLive = scr == Pg.LIVE
+                                    if (wasLive) scr = Pg.HOME
+                                    leaveLive(clearLog = wasLive)
+                                    linkNote = "Wireless debugging disconnected."
+                                    linkNoteBad = false
+                                    say("wireless debugging disconnected")
+                                }
+                            },
+                            onForget = {
+                                if (linkBusy.isEmpty()) {
+                                    val pending = if (scr == Pg.LIVE) {
+                                        scr = Pg.HOME
+                                        leaveLive()
+                                    } else teardown
+                                    work.launch {
+                                        runCatching { pending?.join() }
+                                        runCatching { Wireless.forget(ctx) }
+                                        linkNote = "Link forgotten. Pair again when you are ready."
+                                        linkNoteBad = false
+                                    }
+                                }
+                            },
+                            onNote = { msg -> linkNote = msg; linkNoteBad = msg.isNotBlank() },
+                            onClose = { linkOpen = false }
+                        )
+                    }
                 }
 
                 AnimatedVisibility(
@@ -1403,7 +1456,7 @@ fun RootBanner(root: Root.St, onGrant: () -> Unit, onOpenRoot: (() -> Unit)? = n
 // ------------------------------------------------------------------ chrome
 
 @Composable
-private fun TopBar(connected: Boolean, root: Root.St, note: String, linkArmed: Boolean, onRoot: () -> Unit, onSettings: () -> Unit, onLink: () -> Unit, onHelp: () -> Unit) {
+private fun TopBar(connected: Boolean, root: Root.St, note: String, onRoot: () -> Unit, onSettings: () -> Unit, onLink: () -> Unit, onHelp: () -> Unit) {
     val pal = LocalPal.current
     val rootInfo by RootTool.state.collectAsState()
     val rooting = rootInfo.st == RootTool.St.WORKING
@@ -1456,7 +1509,7 @@ private fun TopBar(connected: Boolean, root: Root.St, note: String, linkArmed: B
         }
         TapIcon(Ic.INFO, pal.muted, onHelp)
         Spacer(Modifier.width(7.dp))
-        TapIcon(Ic.LINK, if (linkArmed) pal.bad else if (connected) pal.gold else pal.muted, onLink)
+        TapIcon(Ic.LINK, if (connected) pal.gold else pal.muted, onLink)
         Spacer(Modifier.width(7.dp))
         TapIcon(Ic.GEAR, pal.muted, onSettings)
     }
@@ -1685,7 +1738,7 @@ private fun Home(
         Spacer(Modifier.height(8.dp))
         Tile(
             11, Ic.GEAR, "Open Android settings",
-            "Open the Quest Settings panel. Turn on Wireless debugging, check Software update, or change headset settings here.",
+            "Open the Quest Settings panel. Turn on Developer mode and Wireless debugging, check software updates, or change headset settings here.",
             true, appear, 140, onTile
         )
         Spacer(Modifier.height(9.dp))
@@ -2950,7 +3003,7 @@ private fun Help(onClose: () -> Unit) {
                 "• Add mods to a running game finds a game that is already open, adds your mods while it plays, and stops them when you quit the game. Needs root.\n" +
                 "• Send mods to a patched game while you play changes mods in a game that was already modded. Needs root or a wireless link.\n" +
                 "• Turn on root gives the headset temporary root until the next restart. The Root page guides you step by step.\n\n" +
-                "Open Android settings on the Home page or in Settings to turn on Wireless debugging or change headset options. No other launcher is needed.\n\n" +
+                "Wireless debugging pairing is under the chain link icon at the top of the app. Tap the link icon for a step-by-step tutorial, a How Do I Get The Code? button, and a button that opens Android settings. No other launcher is needed.\n\n" +
                 "When you close a game or open another app, Goldeneyes stops that game's mods for you. That keeps the next game safe to start. The bar at the bottom is always there: Home, Mods, Root, Help and Settings. More tools on the Home page holds extra tools for advanced users. The Starting mod is the mod picked for you by default."),
             "patch a game" to ("a copy of the game is rebuilt with a hidden mod loader inside. pick one or more scripts to put in it, or turn install off to save the patched copy in Downloads only. search the game list, and look for the patched mark on copies made here.\n\n" +
                 "the copy is signed with a new key. in the copy, the guard (the app's hiding layer) answers the game's signature checks with the original signature, read from the installed game before the rebuild. the private signing key is not inside the game file and cannot be read.\n\n" +
@@ -2967,8 +3020,10 @@ private fun Help(onClose: () -> Unit) {
                 "this screen only loads dll mods and never attaches to a game that is already open. dll mods only work in a patched copy. pick them in the patch screen. mods made for PC games do not work on Quest and are skipped with a message. Goldeneyes hides the mods from anti-cheat checks."),
             "game menu" to ("the Goldeneyes game menu is the in-game panel for supported games. turn menu power on to start it and find the game. on Gorilla Tag it loads the Gorilla Tag menu (wrist fly with body velocity, long arms) and X or Start opens its panel; in other supported games it loads goldeneyes.js.\n\n" +
                 "the gameplay mods run inside the game, so head tracking and hands stay normal. no headlock is used (headlock locks your view in place): old headlock settings are cleared on connect and when Gorilla Tag comes to the front. the overlay is optional. the page drives every feature and keybind, and the Settings tab has diagnostics, the headlock fix and full reset. the connection comes from root, wireless debugging, or the localhost:5555 port Ocular Migraine opens."),
-            "pairing" to ("wireless debugging is optional when the app has root. it lets the app reach the headset without a cable. to pair, turn wireless debugging on, open pair with code on the headset and keep that dialog open. type the six digits and the pair port in settings, then connect with the debug port shown on the wireless debugging screen. leave a port blank and the app finds it.\n\n" +
-                "if pairing fails, close the pair dialog and open it again for a new code and port. a headset reboot can clear its trusted keys; pair again when the headset rejects the key. once paired it reconnects on its own."),
+            "pairing" to ("wireless debugging is optional when the app has root. it lets the app reach the headset without a cable. tap the chain link icon at the top of the app to open the pairing page.\n\n" +
+                "first time only: turn on developer mode (dev mode) with the Meta Horizon app on your phone. tap your headset, then Headset Settings, then Developer Mode and turn it on. you need a free Meta developer account. if Developer is not in headset Settings yet, restart the headset and look again.\n\n" +
+                "then put on the headset and open Settings > System (or Advanced on some versions) > Developer. turn on Wireless debugging and tap Pair device with pairing code. keep the small window open. it shows a 6-digit code and a pairing port. type both on the pairing page and tap Pair and connect. leave the connect port empty and the app finds it. the page has a How Do I Get The Code? button and an Open Android settings button.\n\n" +
+                "if pairing fails, close the small window and open Pair device with pairing code again for a new code and port. a headset reboot can clear its trusted keys; pair again when the headset rejects the key. once paired it reconnects on its own."),
             "root headset" to ("gives the headset temporary root until it restarts. open root headset and follow the three steps: connect the headset, check the headset, then tap start temporary root twice. the page says in plain words what passed and what to fix. Quest 3 (eureka) build 53145330037100520 and Quest 3S (panther) build 4183210024500610 use the ReLapse one.sh method on the known 5.10.252 kernels. Quest 2 (hollywood) uses Kugel on the builds in its table up to ${RootTool.Q2_MAX_BUILD}, each with its matching 4.19.325 kernel. any other maker, device, build or kernel is refused.\n\n" +
                 "before it starts, the app checks that the battery is at least ${RootTool.MIN_BATTERY}% and the headset is below ${RootTool.MAX_TEMP_C}°C. if either reading is missing, it refuses to run. each restart allows one root try. nothing is flashed and no boot or system partition is written. when root comes up, app root turns on by itself so live attach, inject, game hiding and update blocking work. keep updates off with the Keep updates off card on the root headset page so the headset stays on a supported build. hide root from stock games with the Hide root from stock games card.\n\n" +
                 "never press install or flash in a Magisk app and never add Magisk modules. on Quest 3 and 3S one.sh checks its payload hash after unpacking. on Quest 2 the Kugel process stays in memory until restart and is never killed. a headset restart removes app root, and the last run card says so if the headset restarted during a run. no tool can promise zero risk: a kernel exploit can still crash the headset, but a crash only needs a restart."),
@@ -3027,6 +3082,447 @@ private fun Help(onClose: () -> Unit) {
     }
 }
 
+// ------------------------------------------------------------------ wireless link
+
+@Composable
+private fun LinkCard(
+    tint: Color? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val pal = LocalPal.current
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(pal.panel)
+            .border(1.dp, tint ?: pal.line, RoundedCornerShape(14.dp))
+            .padding(13.dp),
+        content = content
+    )
+}
+
+@Composable
+private fun LinkStep(number: Int, title: String, body: String) {
+    val pal = LocalPal.current
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Box(
+            Modifier
+                .size(24.dp)
+                .clip(CircleShape)
+                .background(pal.gold.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text("$number", color = pal.gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = pal.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(2.dp))
+            Text(body, color = pal.muted, fontSize = 11.sp, lineHeight = 16.sp)
+        }
+    }
+}
+
+@Composable
+private fun LinkSheet(
+    connected: Boolean,
+    phase: String,
+    stateNote: String,
+    root: Root.St,
+    note: String,
+    noteBad: Boolean,
+    busy: String,
+    onPair: (String, Int, Int) -> Unit,
+    onConnect: (Int) -> Unit,
+    onDisconnect: () -> Unit,
+    onForget: () -> Unit,
+    onNote: (String) -> Unit,
+    onClose: () -> Unit
+) {
+    val pal = LocalPal.current
+    val fire = LocalSound.current
+    val ctx = LocalContext.current
+    val codeSrc = rememberFieldSound()
+    val pairSrc = rememberFieldSound()
+    val debugSrc = rememberFieldSound()
+    var code by rememberSaveable { mutableStateOf("") }
+    var pairPort by rememberSaveable { mutableStateOf("") }
+    var debugPort by rememberSaveable { mutableStateOf("") }
+    var showCodeHelp by rememberSaveable { mutableStateOf(false) }
+    var forgetArmed by remember { mutableStateOf(false) }
+    var disconnectArmed by remember { mutableStateOf(false) }
+    val locked = busy.isNotEmpty()
+    val pairing = busy == "pair" || phase == "pairing"
+    val connecting = busy == "connect" || phase == "connecting"
+    val working = pairing || connecting
+
+    LaunchedEffect(connected) {
+        if (connected) {
+            code = ""
+            pairPort = ""
+            forgetArmed = false
+        }
+        disconnectArmed = false
+    }
+    LaunchedEffect(forgetArmed) {
+        if (forgetArmed) {
+            delay(3000)
+            forgetArmed = false
+        }
+    }
+    LaunchedEffect(disconnectArmed) {
+        if (disconnectArmed) {
+            delay(3000)
+            disconnectArmed = false
+        }
+    }
+
+    fun openSettings() {
+        val res = openAndroidSettings(ctx)
+        if (res.isNotEmpty()) {
+            onNote(res)
+            fire(SoundKind.BAD)
+        }
+    }
+
+    fun startPair() {
+        if (locked) return
+        if (code.length != 6) {
+            onNote("Type the 6-digit code from your headset first. Tap How Do I Get The Code? if you need help.")
+            fire(SoundKind.BAD)
+            return
+        }
+        val pPort = pairPort.toIntOrNull() ?: 0
+        if (pairPort.isNotEmpty() && pPort !in 1..65535) {
+            onNote("The pairing port must be between 1 and 65535.")
+            fire(SoundKind.BAD)
+            return
+        }
+        val dPort = debugPort.toIntOrNull() ?: 0
+        if (debugPort.isNotEmpty() && dPort !in 1..65535) {
+            onNote("The connect port must be between 1 and 65535.")
+            fire(SoundKind.BAD)
+            return
+        }
+        onNote("")
+        onPair(code, pPort, dPort)
+    }
+
+    fun startConnect() {
+        if (locked) return
+        val dPort = debugPort.toIntOrNull() ?: 0
+        if (debugPort.isNotEmpty() && dPort !in 1..65535) {
+            onNote("The connect port must be between 1 and 65535.")
+            fire(SoundKind.BAD)
+            return
+        }
+        onNote("")
+        onConnect(dPort)
+    }
+
+    val quietNote = stateNote.isBlank() || stateNote == "wireless debugging is off" ||
+        stateNote == "disconnected" || stateNote == "idle"
+    val detail = when {
+        note.isNotBlank() -> note
+        connected || working -> ""
+        quietNote -> ""
+        else -> stateNote
+    }
+    val detailBad = when {
+        note.isNotBlank() -> noteBad
+        detail.contains("fail", true) || detail.contains("reject", true) || detail.contains("wrong", true) -> true
+        else -> false
+    }
+    val statusTitle = when {
+        pairing -> "Pairing..."
+        connecting -> "Looking for your headset..."
+        connected -> "Connected"
+        else -> "Not connected"
+    }
+    val statusBody = when {
+        pairing -> "Keep the small pairing window open on your headset until this finishes."
+        connecting -> "Make sure Wireless debugging is still on. This can take a few seconds."
+        connected -> "Wireless debugging is linked. You can close this page and use the app."
+        root == Root.St.READY -> "Root is ready, so a wireless link is optional. Pair only if you want to use it."
+        else -> "Pair your headset once. Follow the easy steps on this page. You do not need to know code."
+    }
+    val statusEdge = when {
+        working -> pal.gold
+        connected -> pal.good
+        else -> pal.line
+    }
+    val statusDot = when {
+        working -> pal.gold
+        connected -> pal.good
+        else -> pal.muted
+    }
+    val detailInk = if (detailBad) pal.bad else pal.gold
+
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Ic(Ic.LINK, if (connected) pal.gold else pal.muted, 19.dp)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "Wireless debugging",
+                color = pal.ink,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            Pill("Close", false, onClick = onClose)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "Pair your headset once so Goldeneyes can reach it without a cable. Everything for pairing is on this page.",
+            color = pal.muted,
+            fontSize = 11.sp,
+            lineHeight = 16.sp
+        )
+        Spacer(Modifier.height(12.dp))
+
+        LinkCard(tint = statusEdge) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PulseDot(working, pal.gold, statusDot)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    statusTitle,
+                    color = when {
+                        working -> pal.gold
+                        connected -> pal.good
+                        else -> pal.ink
+                    },
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(statusBody, color = pal.muted, fontSize = 11.sp, lineHeight = 16.sp)
+            if (detail.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(detail, color = detailInk, fontSize = 11.sp, fontWeight = FontWeight.Bold, lineHeight = 16.sp)
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        WrapRow {
+            Pill("Open Android settings", false) { openSettings() }
+            Pill(if (showCodeHelp) "Hide code help" else "How Do I Get The Code?", showCodeHelp) {
+                showCodeHelp = !showCodeHelp
+            }
+        }
+        Spacer(Modifier.height(5.dp))
+        Text(
+            "Open Android settings opens your headset Settings. How Do I Get The Code? shows where the code is. New here? The easy setup tutorial is below the pair boxes.",
+            color = pal.muted,
+            fontSize = 10.sp,
+            lineHeight = 15.sp
+        )
+
+        if (showCodeHelp) {
+            Spacer(Modifier.height(10.dp))
+            LinkCard(tint = pal.gold) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Ic(Ic.INFO, pal.gold, 17.dp)
+                    Spacer(Modifier.width(7.dp))
+                    Text("How do I get the code?", color = pal.gold, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.height(6.dp))
+                Text("The code is shown on your headset, not in this app.", color = pal.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(7.dp))
+                Text(
+                    "1. Tap Open Android settings.\n" +
+                        "2. Go to System (or Advanced on some versions), then Developer.\n" +
+                        "3. Tap Wireless debugging, then Pair device with pairing code.\n" +
+                        "4. A small window opens on your headset. It shows two numbers:\n" +
+                        "   Pairing code: 6 digits, like 123456\n" +
+                        "   Pairing port: a short number, like 37123\n" +
+                        "5. Keep that window open. Type both numbers in the boxes below.\n\n" +
+                        "If the window closes, tap Pair device with pairing code again. You will get a new code and a new port. Always use the newest ones.\n\n" +
+                        "Do you not see Developer in Settings? Developer Mode is still off. Do the Developer Mode part of the tutorial below first.",
+                    color = pal.muted,
+                    fontSize = 11.sp,
+                    lineHeight = 17.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                Pill("Open Android settings", true) { openSettings() }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+        SectionLabel("pair now")
+        Spacer(Modifier.height(7.dp))
+        LinkCard {
+            Text("6-digit code from your headset", color = pal.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(5.dp))
+            OutlinedTextField(
+                value = code,
+                onValueChange = { v -> code = v.filter { it in '0'..'9' }.take(6) },
+                label = { Text("6-digit code", color = pal.muted, fontSize = 11.sp) },
+                singleLine = true,
+                enabled = !locked,
+                interactionSource = codeSrc,
+                modifier = Modifier.fillMaxWidth(),
+                textStyle = TextStyle(color = pal.ink, fontSize = 16.sp),
+                colors = fieldColors(pal)
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = pairPort,
+                    onValueChange = { v -> pairPort = v.filter { it in '0'..'9' }.take(5) },
+                    label = { Text("pairing port", color = pal.muted, fontSize = 11.sp) },
+                    singleLine = true,
+                    enabled = !locked,
+                    interactionSource = pairSrc,
+                    modifier = Modifier.weight(1f),
+                    textStyle = TextStyle(color = pal.ink, fontSize = 14.sp),
+                    colors = fieldColors(pal)
+                )
+                Spacer(Modifier.width(8.dp))
+                OutlinedTextField(
+                    value = debugPort,
+                    onValueChange = { v -> debugPort = v.filter { it in '0'..'9' }.take(5) },
+                    label = { Text("connect port (optional)", color = pal.muted, fontSize = 11.sp) },
+                    singleLine = true,
+                    enabled = !locked,
+                    interactionSource = debugSrc,
+                    modifier = Modifier.weight(1f),
+                    textStyle = TextStyle(color = pal.ink, fontSize = 14.sp),
+                    colors = fieldColors(pal)
+                )
+            }
+            Spacer(Modifier.height(5.dp))
+            Text(
+                "The pairing port is next to the 6-digit code in the small window. Leave the connect port empty unless the app asks for it. The app finds the connect port for you.",
+                color = pal.muted,
+                fontSize = 10.sp,
+                lineHeight = 15.sp
+            )
+            Spacer(Modifier.height(10.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .tap(SoundKind.OK) { startPair() }
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (locked) pal.line else pal.gold)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    when {
+                        pairing -> "Pairing... keep the window open"
+                        locked -> "Please wait..."
+                        else -> "Pair and connect"
+                    },
+                    color = if (locked) pal.muted else pal.bg,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+            }
+            Spacer(Modifier.height(9.dp))
+            WrapRow {
+                if (connected) {
+                    Pill(if (disconnectArmed) "tap again to disconnect" else "Disconnect", disconnectArmed) {
+                        if (locked) return@Pill
+                        if (disconnectArmed) {
+                            disconnectArmed = false
+                            onDisconnect()
+                        } else {
+                            disconnectArmed = true
+                        }
+                    }
+                } else {
+                    Pill(if (busy == "connect") "connecting..." else "Connect saved link", busy == "connect") {
+                        if (!locked) startConnect()
+                    }
+                }
+                Pill(if (forgetArmed) "tap again to forget" else "Forget link", forgetArmed, danger = true) {
+                    if (locked) return@Pill
+                    if (forgetArmed) {
+                        forgetArmed = false
+                        onForget()
+                    } else {
+                        forgetArmed = true
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Disconnect stops the link for now. Connect saved link uses a pairing saved by this app. Forget link deletes the saved pairing, so you must pair again.",
+                color = pal.muted,
+                fontSize = 10.sp,
+                lineHeight = 15.sp
+            )
+        }
+
+        Spacer(Modifier.height(16.dp))
+        SectionLabel("easy setup tutorial")
+        Spacer(Modifier.height(7.dp))
+        LinkCard {
+            Text("First time only: turn on Developer Mode (dev mode)", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Developer Mode is a setting that lets your headset work with tools like this app. You turn it on with your phone, not inside the headset. Already see Developer in headset Settings? Skip to the next part.",
+                color = pal.muted,
+                fontSize = 11.sp,
+                lineHeight = 16.sp
+            )
+            Spacer(Modifier.height(6.dp))
+            LinkStep(
+                1, "Open the Meta Horizon app on your phone",
+                "Sign in with the same account you use on your headset."
+            )
+            LinkStep(
+                2, "Open your headset settings",
+                "Tap Devices (or the headset icon), tap your headset, then tap Headset Settings."
+            )
+            LinkStep(
+                3, "Turn on Developer Mode",
+                "Tap Developer Mode and turn the switch on. You need a free verified Meta developer account. Go to developers.meta.com on your phone and make one first if you do not have one."
+            )
+            LinkStep(
+                4, "Come back to your headset",
+                "If Developer is not in Settings yet, restart the headset and look again."
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        LinkCard {
+            Text("Pair with wireless debugging", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Put on your headset and keep it awake. Do these steps in order.",
+                color = pal.muted,
+                fontSize = 11.sp,
+                lineHeight = 16.sp
+            )
+            Spacer(Modifier.height(6.dp))
+            LinkStep(
+                1, "Open Settings on your headset",
+                "Tap System (or Advanced on some versions), then Developer. Or tap Open Android settings above."
+            )
+            LinkStep(
+                2, "Turn on Wireless debugging",
+                "Tap the switch next to Wireless debugging so it is on. Leave it on while you pair."
+            )
+            LinkStep(
+                3, "Tap Pair device with pairing code",
+                "A small window opens. Keep it open. It shows a 6-digit pairing code and a pairing port. Tap How Do I Get The Code? above if you cannot find them."
+            )
+            LinkStep(
+                4, "Type both numbers above and pair",
+                "Leave Connect port empty. Tap Pair and connect above and wait a few seconds."
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Note("Still not pairing? Close the small window on your headset, tap Pair device with pairing code again, and use the new code and port. Keep the new window open while you type.")
+        Spacer(Modifier.height(12.dp))
+        Pill("Close", false, onClick = onClose)
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
 // ------------------------------------------------------------------ settings
 
 @Composable
@@ -3048,12 +3544,10 @@ private fun Settings(
     accent: Int,
     textSize: Int,
     installAfter: Boolean,
-    connected: Boolean,
     root: Root.St,
     hideRoot: Boolean,
     temp: TempRoot.Info,
     tempBusy: Boolean,
-    phase: String,
     note: String,
     noteBad: Boolean,
     busy: String,
@@ -3066,9 +3560,7 @@ private fun Settings(
     onInstallAfter: (Boolean) -> Unit,
     onRestorePresets: () -> Unit,
     onNote: (String) -> Unit,
-    onPair: (String, Int, Int) -> Unit,
-    onConnect: (Int) -> Unit,
-    onForget: () -> Unit,
+    onOpenLink: () -> Unit,
     onRemoveAll: (String) -> Unit,
     onHideRoot: (Boolean) -> Unit,
     onGrantRoot: () -> Unit,
@@ -3080,14 +3572,8 @@ private fun Settings(
     val pal = LocalPal.current
     val fire = LocalSound.current
     val appCtx = LocalContext.current
-    val codeSrc = rememberFieldSound()
-    val pairSrc = rememberFieldSound()
-    val debugSrc = rememberFieldSound()
     val cleanSrc = rememberFieldSound()
     var lastTick by remember { mutableStateOf(-1) }
-    var code by remember { mutableStateOf("") }
-    var pairPort by remember { mutableStateOf("") }
-    var debugPort by remember { mutableStateOf("") }
     var cleanPkg by remember { mutableStateOf("") }
     var cleanArmed by remember { mutableStateOf(false) }
     val locked = busy.isNotEmpty()
@@ -3096,12 +3582,6 @@ private fun Settings(
         if (restoreArmed) {
             delay(3000)
             restoreArmed = false
-        }
-    }
-    LaunchedEffect(connected) {
-        if (connected) {
-            code = ""
-            pairPort = ""
         }
     }
     LaunchedEffect(cleanArmed) {
@@ -3117,7 +3597,7 @@ private fun Settings(
     }
     Spacer(Modifier.height(10.dp))
     Text(
-        "Everything here is optional. The app works with the defaults. Tap Open Android settings to turn on Wireless debugging or change headset options without another app.",
+        "Everything here is optional. The app works with the defaults. Tap Open Android settings to change headset options without another app.",
         color = pal.muted,
         fontSize = 11.sp,
         lineHeight = 16.sp
@@ -3127,6 +3607,10 @@ private fun Settings(
         val res = openAndroidSettings(appCtx)
         if (res.isNotEmpty()) onNote(res)
     }
+    Spacer(Modifier.height(12.dp))
+    Note("Wireless debugging pairing has its own page. Tap the chain link icon at the top of the app to open it, or tap Open wireless debugging below.")
+    Spacer(Modifier.height(8.dp))
+    Pill("Open wireless debugging", false) { onOpenLink() }
     Spacer(Modifier.height(14.dp))
 
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -3152,15 +3636,9 @@ private fun Settings(
         )
         Spacer(Modifier.height(8.dp))
     }
-    Note(
-        if (connected) "wireless debugging linked"
-        else if (phase.isBlank() || phase == "idle") "wireless debugging not linked, and not needed when root is ready"
-        else phase,
-        bad = false
-    )
     if (note.isNotBlank()) {
-        Spacer(Modifier.height(8.dp))
         Text(note, color = if (noteBad) pal.bad else pal.gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
     }
 
     Spacer(Modifier.height(16.dp))
@@ -3205,102 +3683,6 @@ private fun Settings(
     )
     Spacer(Modifier.height(8.dp))
     Pill("open root headset", false) { onOpenRoot() }
-    }
-
-    Spacer(Modifier.height(16.dp))
-    Text("Headset connection (wireless debugging)", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-    Spacer(Modifier.height(5.dp))
-    Text(
-        "1. On the headset, turn on Wireless debugging.\n" +
-            "2. Tap Pair device with pairing code and keep that popup open.\n" +
-            "3. Type the 6-digit code and the pairing port from that popup.\n" +
-            "4. The connect port is on the Wireless debugging screen. You can leave both ports empty and let the app find them.\n" +
-            "If pairing fails, close the popup and open it again for a new code and port.",
-        color = pal.muted,
-        fontSize = 11.sp,
-        lineHeight = 16.sp
-    )
-    Spacer(Modifier.height(9.dp))
-    OutlinedTextField(
-        value = code,
-        onValueChange = { v -> code = v.filter { it in '0'..'9' }.take(6) },
-        label = { Text("6-digit pairing code", color = pal.muted, fontSize = 11.sp) },
-        singleLine = true,
-        enabled = !locked,
-        interactionSource = codeSrc,
-        modifier = Modifier.fillMaxWidth(),
-        textStyle = TextStyle(color = pal.ink, fontSize = 14.sp),
-        colors = fieldColors(pal)
-    )
-    Spacer(Modifier.height(9.dp))
-    Row(Modifier.fillMaxWidth()) {
-        OutlinedTextField(
-            value = pairPort,
-            onValueChange = { v -> pairPort = v.filter { it in '0'..'9' }.take(5) },
-            label = { Text("pairing port", color = pal.muted, fontSize = 11.sp) },
-            singleLine = true,
-            enabled = !locked,
-            interactionSource = pairSrc,
-            modifier = Modifier.weight(1f),
-            textStyle = TextStyle(color = pal.ink, fontSize = 14.sp),
-            colors = fieldColors(pal)
-        )
-        Spacer(Modifier.width(8.dp))
-        OutlinedTextField(
-            value = debugPort,
-            onValueChange = { v -> debugPort = v.filter { it in '0'..'9' }.take(5) },
-            label = { Text("connect port (optional)", color = pal.muted, fontSize = 11.sp) },
-            singleLine = true,
-            enabled = !locked,
-            interactionSource = debugSrc,
-            modifier = Modifier.weight(1f),
-            textStyle = TextStyle(color = pal.ink, fontSize = 14.sp),
-            colors = fieldColors(pal)
-        )
-    }
-    Spacer(Modifier.height(5.dp))
-    Text(
-        "The pairing port is shown next to the 6-digit code. The connect port is on the Wireless debugging screen. Leave a port empty and the app searches for it.",
-        color = pal.muted,
-        fontSize = 10.sp,
-        lineHeight = 15.sp
-    )
-    Spacer(Modifier.height(9.dp))
-    WrapRow {
-        Pill(if (busy == "pair") "pairing..." else "pair and connect", busy == "pair") {
-            if (locked) return@Pill
-            if (code.length != 6) {
-                onNote("the code is six digits")
-                return@Pill
-            }
-            val pPort = pairPort.toIntOrNull() ?: 0
-            if (pairPort.isNotEmpty() && pPort !in 1..65535) {
-                onNote("pair port must be 1 to 65535")
-                return@Pill
-            }
-            val dPort = debugPort.toIntOrNull() ?: 0
-            if (debugPort.isNotEmpty() && dPort !in 1..65535) {
-                onNote("debug port must be 1 to 65535")
-                return@Pill
-            }
-            onPair(code, pPort, dPort)
-        }
-        Pill(if (busy == "connect") "connecting..." else "connect with saved link", false) {
-            if (locked) return@Pill
-            val dPort = debugPort.toIntOrNull() ?: 0
-            if (debugPort.isNotEmpty() && dPort !in 1..65535) {
-                onNote("debug port must be 1 to 65535")
-                return@Pill
-            }
-            onConnect(dPort)
-        }
-        Pill("forget link", false) {
-            if (locked) return@Pill
-            code = ""
-            pairPort = ""
-            debugPort = ""
-            onForget()
-        }
     }
 
     Spacer(Modifier.height(16.dp))

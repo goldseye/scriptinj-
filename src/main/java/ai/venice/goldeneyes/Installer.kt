@@ -399,7 +399,7 @@ object Installer {
             if (status == PackageInstaller.STATUS_SUCCESS) return OK
             if (status == PackageInstaller.STATUS_FAILURE_CONFLICT) {
                 return "install failed: signature clash: the old copy may still be installed on another account on this headset. " +
-                    "remove the game for all accounts in settings (or link wireless debugging or root), then try again"
+                    "remove the game for all accounts in settings (or pair wireless debugging with the chain link icon, or use root), then try again"
             }
             return "install failed: ${readable(status)}" + if (msg != null) " ($msg)" else ""
         } finally {

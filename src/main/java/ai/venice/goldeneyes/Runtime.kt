@@ -188,7 +188,7 @@ object Runtime {
     suspend fun pushLive(ctx: Context, pkg: String, text: String): String = withContext(Dispatchers.IO) {
         appCtx = ctx.applicationContext
         if (!Wireless.validPackageName(pkg)) return@withContext "invalid package name"
-        if (!Wireless.live()) return@withContext "wireless debugging is not linked; pair it in settings"
+        if (!Wireless.live()) return@withContext "wireless debugging is not linked; tap the chain link icon and pair it"
         val dir = liveDir(pkg)
         val stopping = text.trimStart().startsWith("// ge-live-stop")
         // A script sent while the game is closed is staged for its next start.
