@@ -174,6 +174,25 @@ private fun importScript(ctx: Context, uri: Uri): Pair<String?, String?> {
 private fun sha256(bytes: ByteArray): String =
     MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
+private fun pinnedFirstNames(ctx: Context, names: List<String>): List<String> {
+    val pins = Prefs.pinnedMods(ctx)
+    return names.sortedWith(compareBy<String>({ it !in pins }, { it.lowercase() }))
+}
+
+private fun pinnedFirstFiles(files: List<File>, pins: Set<String>): List<File> =
+    files.sortedWith(compareBy<File>({ it.name !in pins }, { it.name.lowercase() }))
+
+private fun shareLogText(ctx: Context, text: String): Boolean = runCatching {
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, "Goldeneyes activity log")
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
+    val chooser = Intent.createChooser(send, "share activity log")
+    chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    ctx.startActivity(chooser)
+}.isSuccess
+
 private fun shippedNames(ctx: Context): List<String> =
     runCatching { ctx.assets.list("presets")?.toList() }.getOrNull() ?: emptyList()
 
@@ -617,6 +636,7 @@ fun App(ctx: Context) {
                                         initialQuery = pickFilter,
                                         hint = pickHint,
                                         dllOnly = mode == 1 && pickScripts.isEmpty(),
+                                        onSay = ::say,
                                         onBack = { pickFilter = ""; pickHint = ""; scr = Pg.HOME },
                                         onRefresh = { apps = null; load() },
                                         onPick = onPick@{ t ->
@@ -805,6 +825,7 @@ fun App(ctx: Context) {
                                         logs = logs,
                                         onBack = { scr = Pg.HOME },
                                         onCopy = { text -> copy(text) },
+                                        onSay = ::say,
                                         onClear = {
                                             Log.clear()
                                             say("log cleared")
@@ -1794,13 +1815,18 @@ private fun Picker(
     onMods: (List<String>) -> Unit = {},
     initialQuery: String = "",
     hint: String = "",
-    dllOnly: Boolean = false
+    dllOnly: Boolean = false,
+    onSay: (String, Boolean) -> Unit = { _, _ -> }
 ) {
     val pal = LocalPal.current
     val ctx = LocalContext.current
     val icons = remember { mutableStateMapOf<String, ImageBitmap?>() }
     val patched = remember { mutableStateMapOf<String, Boolean>() }
     var query by remember(initialQuery) { mutableStateOf(initialQuery) }
+    var pinnedGames by remember { mutableStateOf(Prefs.pinnedGames(ctx)) }
+    var onlyPinned by remember { mutableStateOf(false) }
+    var onlyPatched by remember { mutableStateOf(false) }
+    var savedList by remember { mutableStateOf(Prefs.savedModList(ctx)) }
 
     LaunchedEffect(apps) {
         val list = apps ?: return@LaunchedEffect
@@ -1817,10 +1843,12 @@ private fun Picker(
     }
 
     val trimmed = query.trim()
-    val shown = apps?.filter {
-        trimmed.isEmpty() || it.label.contains(trimmed, ignoreCase = true) || it.pkg.contains(trimmed, ignoreCase = true)
-    }
-    val patchedCount = patched.values.count { it }
+    val shown = apps?.filter { t ->
+        val textOk = trimmed.isEmpty() || t.label.contains(trimmed, ignoreCase = true) || t.pkg.contains(trimmed, ignoreCase = true)
+        textOk && (!onlyPinned || t.pkg in pinnedGames) && (!onlyPatched || patched[t.pkg] == true)
+    }?.sortedWith(compareBy<Target>({ it.pkg !in pinnedGames }, { it.label.lowercase() }))
+    val shownPatched = shown?.count { patched[it.pkg] == true } ?: 0
+    val shownPinned = shown?.count { it.pkg in pinnedGames } ?: 0
 
     Column(Modifier.fillMaxSize()) {
         Head(title, onBack) {
@@ -1844,7 +1872,7 @@ private fun Picker(
         }
         if (!dllOnly) {
         val names = presetDir(ctx).listFiles()?.filter { it.isFile && it.name.endsWith(".js") }
-            ?.sortedBy { it.name.lowercase() }?.map { it.name } ?: emptyList()
+            ?.map { it.name }?.let { list -> pinnedFirstNames(ctx, list) } ?: emptyList()
         // A name can stay picked after its file is gone. Show it as its own
         // chip so a tap can drop it, otherwise the pick cannot be fixed here.
         val missing = scripts.filter { it !in names }
@@ -1894,6 +1922,36 @@ private fun Picker(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
+                    }
+                }
+            }
+            if (names.isNotEmpty()) {
+                Spacer(Modifier.height(7.dp))
+                val validSaved = savedList.filter { it in names }
+                WrapRow {
+                    Pill("Save mod list", false) {
+                        val keep = scripts.filter { it in names }
+                        if (keep.isEmpty()) {
+                            onSay("Pick at least one mod first", false)
+                        } else {
+                            Prefs.setSavedModList(ctx, keep)
+                            savedList = keep
+                            onSay(if (keep.size == 1) "Saved 1 mod for later" else "Saved ${keep.size} mods for later", true)
+                        }
+                    }
+                    if (validSaved.isNotEmpty()) {
+                        Pill("Use saved list (${validSaved.size})", false) {
+                            onScripts(validSaved)
+                            val skipped = savedList.size - validSaved.size
+                            onSay(if (skipped > 0) "Loaded ${validSaved.size} saved mods; skipped $skipped missing" else "Loaded the saved mod list", skipped == 0)
+                        }
+                    }
+                    if (savedList.isNotEmpty()) {
+                        Pill("Clear saved list", false) {
+                            Prefs.clearSavedModList(ctx)
+                            savedList = emptyList()
+                            onSay("Saved mod list cleared", true)
+                        }
                     }
                 }
             }
@@ -1952,9 +2010,20 @@ private fun Picker(
         Spacer(Modifier.height(10.dp))
         if (apps != null && apps.isNotEmpty()) {
             SearchField(query, "Search games", { query = it }, Modifier.fillMaxWidth())
+            Spacer(Modifier.height(7.dp))
+            WrapRow {
+                Pill("Pinned only", onlyPinned) { onlyPinned = !onlyPinned }
+                Pill("Modded copies only", onlyPatched) { onlyPatched = !onlyPatched }
+                if (onlyPinned || onlyPatched) {
+                    Pill("Clear filters", false) { onlyPinned = false; onlyPatched = false }
+                }
+            }
             Spacer(Modifier.height(6.dp))
             Text(
-                "${shown?.size ?: 0} of ${apps.size} games" + if (patchedCount > 0) ", $patchedCount with a modded copy" else "",
+                "${shown?.size ?: 0} of ${apps.size} games" +
+                    (if (shownPatched > 0) ", $shownPatched with a modded copy" else "") +
+                    (if (shownPinned > 0) ", $shownPinned pinned" else "") +
+                    (if (onlyPinned || onlyPatched) ", filters on" else ""),
                 color = pal.muted,
                 fontSize = 10.sp
             )
@@ -1965,54 +2034,85 @@ private fun Picker(
             apps.isEmpty() -> Empty(
                 if (error.isNotBlank()) "Could not scan games: $error" else "No supported game found on this headset"
             )
-            shown == null || shown.isEmpty() -> Empty("No game matches \"$trimmed\"")
+            shown == null || shown.isEmpty() -> Empty(
+                when {
+                    (onlyPinned || onlyPatched) && trimmed.isNotEmpty() -> "No game matches these filters and search. Tap Clear filters or change the search."
+                    onlyPinned || onlyPatched -> "No game matches these filters. Tap Clear filters to see all games."
+                    trimmed.isNotEmpty() -> "No game matches \"$trimmed\""
+                    else -> "No supported game found on this headset"
+                }
+            )
             else -> Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
                 shown.forEach { t ->
+                    val isPinned = t.pkg in pinnedGames
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .border(1.dp, pal.line, RoundedCornerShape(12.dp))
-                            .padding(10.dp)
-                            .tap(SoundKind.CLICK) { onPick(t) },
+                            .border(1.dp, if (isPinned) pal.gold else pal.line, RoundedCornerShape(12.dp))
+                            .padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val thumb = icons[t.pkg]
-                        if (thumb != null) {
-                            Image(
-                                bitmap = thumb,
-                                contentDescription = null,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.size(34.dp).clip(RoundedCornerShape(9.dp))
-                            )
-                        } else {
-                            Box(
-                                Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)).background(pal.panel),
-                                contentAlignment = Alignment.Center
-                            ) { Ic(Ic.PLAY, pal.muted, 15.dp) }
-                        }
-                        Spacer(Modifier.width(11.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                t.label,
-                                color = pal.ink,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(t.pkg, color = pal.muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        if (patched[t.pkg] == true) {
-                            Spacer(Modifier.width(6.dp))
-                            Box(
-                                Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(pal.gold.copy(alpha = 0.16f))
-                                    .padding(horizontal = 6.dp, vertical = 3.dp)
-                            ) {
-                                Text("modded copy", color = pal.gold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Row(
+                            Modifier.weight(1f).tap(SoundKind.CLICK) { onPick(t) },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val thumb = icons[t.pkg]
+                            if (thumb != null) {
+                                Image(
+                                    bitmap = thumb,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.size(34.dp).clip(RoundedCornerShape(9.dp))
+                                )
+                            } else {
+                                Box(
+                                    Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)).background(pal.panel),
+                                    contentAlignment = Alignment.Center
+                                ) { Ic(Ic.PLAY, pal.muted, 15.dp) }
                             }
+                            Spacer(Modifier.width(11.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    t.label,
+                                    color = pal.ink,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(t.pkg, color = pal.muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (patched[t.pkg] == true) {
+                                Spacer(Modifier.width(6.dp))
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(pal.gold.copy(alpha = 0.16f))
+                                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                                ) {
+                                    Text("modded copy", color = pal.gold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isPinned) pal.gold.copy(alpha = 0.16f) else pal.panel)
+                                .border(1.dp, if (isPinned) pal.gold else pal.line, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 9.dp, vertical = 6.dp)
+                                .tap(SoundKind.TOGGLE) {
+                                    Prefs.togglePinnedGame(ctx, t.pkg)
+                                    pinnedGames = Prefs.pinnedGames(ctx)
+                                }
+                        ) {
+                            Text(
+                                if (isPinned) "Pinned" else "Pin",
+                                color = if (isPinned) pal.gold else pal.muted,
+                                fontSize = 10.sp,
+                                fontWeight = if (isPinned) FontWeight.Bold else FontWeight.Normal
+                            )
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -2045,6 +2145,7 @@ private fun Scripts(
     val fire = LocalSound.current
     val renameSrc = rememberFieldSound()
     var files by remember { mutableStateOf(listOf<File>()) }
+    var pinned by remember { mutableStateOf(emptySet<String>()) }
     var opened by remember { mutableStateOf<String?>(null) }
     var text by remember { mutableStateOf("") }
     var saved by remember { mutableStateOf("") }
@@ -2059,8 +2160,9 @@ private fun Scripts(
         }
     }
     fun refresh() {
+        pinned = Prefs.pinnedMods(ctx)
         files = presetDir(ctx).listFiles()?.filter { it.isFile && it.name.endsWith(".js") }
-            ?.sortedBy { it.name.lowercase() } ?: emptyList()
+            ?.let { pinnedFirstFiles(it, pinned) } ?: emptyList()
     }
     LaunchedEffect(sheetOpen) { if (!sheetOpen) refresh() }
     LaunchedEffect(rev) {
@@ -2122,6 +2224,8 @@ private fun Scripts(
         if (shippedNames(ctx).contains(from)) {
             ctx.getSharedPreferences("ge_presets", Context.MODE_PRIVATE).edit().putString(from, "user").apply()
         }
+        Prefs.renamePinnedMod(ctx, from, to)
+        Prefs.renameSavedMod(ctx, from, to)
         opened = to
         renaming = false
         onRenamed(from, to)
@@ -2269,6 +2373,7 @@ private fun Scripts(
                 Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
                     shown.forEach { f ->
                         val isDef = f.name == defaultName
+                        val isPinned = f.name in pinned
                         Column(
                             Modifier
                                 .fillMaxWidth()
@@ -2283,8 +2388,8 @@ private fun Scripts(
                                 Column(Modifier.weight(1f)) {
                                     Text(modName(f.name), color = pal.ink, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
-                                        if (isDef) "Picked for you by default" else "Ready to use",
-                                        color = if (isDef) pal.gold else pal.muted,
+                                        (if (isDef) "Picked for you by default" else "Ready to use") + (if (isPinned) " · pinned" else ""),
+                                        color = if (isDef || isPinned) pal.gold else pal.muted,
                                         fontSize = 10.sp
                                     )
                                 }
@@ -2299,6 +2404,10 @@ private fun Scripts(
                                 Pill("Use on a running game", false) { onUse(f.name, "inject") }
                                 Pill(if (isDef) "Starting mod" else "Make starting mod", isDef) {
                                     if (!isDef) onDefault(f.name)
+                                }
+                                Pill(if (isPinned) "Pinned" else "Pin to top", isPinned) {
+                                    Prefs.togglePinnedMod(ctx, f.name)
+                                    refresh()
                                 }
                                 Pill("Advanced: edit code", false) { openEditor(f.name) }
                             }
@@ -2411,6 +2520,15 @@ private fun Scripts(
                     val name = opened
                     if (name != null) onDefault(name)
                 }
+                val pinName = opened
+                val isPinned = pinName != null && pinName in pinned
+                Pill(if (isPinned) "Unpin" else "Pin to top", isPinned) {
+                    if (pinName != null) {
+                        val now = Prefs.togglePinnedMod(ctx, pinName)
+                        pinned = Prefs.pinnedMods(ctx)
+                        onSay(if (now) "Pinned ${modName(pinName)}" else "Unpinned ${modName(pinName)}", true)
+                    }
+                }
                 Pill("Rename", renaming) {
                     renameText = opened ?: ""
                     renaming = !renaming
@@ -2451,6 +2569,8 @@ private fun Scripts(
                                 ctx.getSharedPreferences("ge_presets", Context.MODE_PRIVATE)
                                     .edit().putString(name, "user").apply()
                             }
+                            Prefs.removePinnedMod(ctx, name)
+                            Prefs.removeSavedMod(ctx, name)
                             onSay("deleted $name", true)
                             deleteArmed = false
                             opened = null
@@ -2495,15 +2615,17 @@ private fun Scripts(
 private fun Defaults(current: String, onBack: () -> Unit, onPick: (String) -> Unit) {
     val pal = LocalPal.current
     val ctx = LocalContext.current
+    var pins by remember { mutableStateOf(Prefs.pinnedMods(ctx)) }
     var files by remember { mutableStateOf(listOf<File>()) }
     LaunchedEffect(Unit) {
+        pins = Prefs.pinnedMods(ctx)
         files = presetDir(ctx).listFiles()?.filter { it.isFile && it.name.endsWith(".js") }
-            ?.sortedBy { it.name.lowercase() } ?: emptyList()
+            ?.let { pinnedFirstFiles(it, pins) } ?: emptyList()
     }
     Column(Modifier.fillMaxSize()) {
         Head("Starting mod", onBack)
         Spacer(Modifier.height(6.dp))
-        Text("This is the mod picked for you when you mod a game, start a game or add mods to a running game. Tap one to use it.", color = pal.muted, fontSize = 11.sp, lineHeight = 16.sp)
+        Text("This is the mod picked for you when you mod a game, start a game or add mods to a running game. Tap one to use it. Pinned mods show first.", color = pal.muted, fontSize = 11.sp, lineHeight = 16.sp)
         Spacer(Modifier.height(10.dp))
         if (files.isEmpty()) {
             Empty("No mods yet. Add one on the Mods page.")
@@ -2511,23 +2633,52 @@ private fun Defaults(current: String, onBack: () -> Unit, onPick: (String) -> Un
             Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
                 files.forEach { f ->
                     val on = f.name == current
+                    val isPinned = f.name in pins
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .background(if (on) pal.panel else Color.Transparent)
                             .border(1.dp, if (on) pal.gold else pal.line, RoundedCornerShape(12.dp))
-                            .padding(11.dp)
-                            .tap(SoundKind.TOGGLE) { onPick(f.name) },
+                            .padding(11.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Ic(if (on) Ic.SHIELD else Ic.CODE, if (on) pal.gold else pal.muted, 16.dp)
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(modName(f.name), color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(f.name, color = pal.muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Row(
+                            Modifier.weight(1f).tap(SoundKind.TOGGLE) { onPick(f.name) },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Ic(if (on) Ic.SHIELD else Ic.CODE, if (on) pal.gold else pal.muted, 16.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(modName(f.name), color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text((if (isPinned) "pinned · " else "") + f.name, color = if (isPinned) pal.gold else pal.muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
-                        if (on) Text("In use", color = pal.gold, fontSize = 10.sp)
+                        if (on) {
+                            Spacer(Modifier.width(6.dp))
+                            Text("In use", color = pal.gold, fontSize = 10.sp)
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isPinned) pal.gold.copy(alpha = 0.16f) else pal.panel)
+                                .border(1.dp, if (isPinned) pal.gold else pal.line, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 9.dp, vertical = 6.dp)
+                                .tap(SoundKind.TOGGLE) {
+                                    Prefs.togglePinnedMod(ctx, f.name)
+                                    val fresh = Prefs.pinnedMods(ctx)
+                                    pins = fresh
+                                    files = pinnedFirstFiles(files, fresh)
+                                }
+                        ) {
+                            Text(
+                                if (isPinned) "Unpin" else "Pin",
+                                color = if (isPinned) pal.gold else pal.muted,
+                                fontSize = 10.sp,
+                                fontWeight = if (isPinned) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
                     }
                     Spacer(Modifier.height(8.dp))
                 }
@@ -2539,8 +2690,15 @@ private fun Defaults(current: String, onBack: () -> Unit, onPick: (String) -> Un
 // ------------------------------------------------------------------ log
 
 @Composable
-private fun Logs(logs: List<String>, onBack: () -> Unit, onCopy: (String) -> Unit, onClear: () -> Unit) {
+private fun Logs(
+    logs: List<String>,
+    onBack: () -> Unit,
+    onCopy: (String) -> Unit,
+    onClear: () -> Unit,
+    onSay: (String, Boolean) -> Unit = { _, _ -> }
+) {
     val pal = LocalPal.current
+    val ctx = LocalContext.current
     var query by remember { mutableStateOf("") }
     val trimmed = query.trim()
     val shown = if (trimmed.isEmpty()) logs else logs.filter { it.contains(trimmed, ignoreCase = true) }
@@ -2549,6 +2707,17 @@ private fun Logs(logs: List<String>, onBack: () -> Unit, onCopy: (String) -> Uni
     Column(Modifier.fillMaxSize()) {
         Head("Activity log", onBack) {
             Row {
+                if (logs.isNotEmpty()) {
+                    Pill("Share", false) {
+                        val body = shown.joinToString("\n")
+                        if (body.isBlank()) {
+                            onSay("No log lines to share. Clear the search first.", false)
+                        } else if (!shareLogText(ctx, body)) {
+                            onSay("No app found to share the log", false)
+                        }
+                    }
+                    Spacer(Modifier.width(7.dp))
+                }
                 Pill("Copy", false) { onCopy(shown.joinToString("\n")) }
                 Spacer(Modifier.width(7.dp))
                 Pill("Clear", false, onClick = onClear)
@@ -2804,6 +2973,9 @@ private fun Help(onClose: () -> Unit) {
                 "never press install or flash in a Magisk app and never add Magisk modules. on Quest 3 and 3S one.sh checks its payload hash after unpacking. on Quest 2 the Kugel process stays in memory until restart and is never killed. a headset restart removes app root, and the last run card says so if the headset restarted during a run. no tool can promise zero risk: a kernel exploit can still crash the headset, but a crash only needs a restart."),
             "guard and stealth" to ("the hiding guard (the app's hiding layer) always runs. it hides signs that a game could use to detect mods or root, such as open apps, memory maps and system settings. a patched copy loads the guard before the game starts. the stock game guard on the root screen needs no patch: it covers stock games on any engine, not only the games with the built-in game menu. when a game launches from the headset, the watcher starts it under the guard, so the guarded copy loads before the first instruction and the first root check. use launch a game under the guard only on the root screen for a start with no unguarded first launch. if root comes up while a stock game is already running, the guard attaches to that game only and loads no mod script. spawn and hide does this for supported games too, and live attach is too late for launch checks. stealth picks extra hiding depth. the delay is how long after launch the certificate check waits.\n\n" +
                 "in a patched copy the guard answers the game's signature checks with the original signature, for every game, and the version number stays the store value, so game signature checks see the original certificate. the private signing key is never inside the game file and cannot be read. checks that read the game file directly, checks built into the game, and server checks like Meta sign-in can still refuse a patched copy. live attach leaves the signature alone."),
+            "pins, filters and saved lists" to ("Use Pin on a game, or on a mod in My mods or Starting mod, to keep it at the top of lists. Pinned games show first in the game picker, and pinned mods show first on My mods, the game picker and Starting mod.\n\n" +
+                "In the game picker, Pinned only and Modded copies only filter the game list. Tap Clear filters to see every game again.\n\n" +
+                "Save mod list keeps the mods you picked, in their order. Tap Use saved list to load them again for another game, or Clear saved list to remove them. Share on the Activity log page sends the visible log lines to another app, so you can ask for help."),
             "anti-ban" to ("every script the app runs gets the anti-ban layer right after the hiding guard and before the main menu script. it makes in-game ban, kick, report and anti-cheat checks answer clean or not banned, zeroes counters like strikes and reports, and keeps watching for new checks that load late. every shipped script also carries the same layer so it works on its own, and loading it twice is safe.\n\n" +
                 "it changes only answers on your headset. it does not change what other players can do, and it cannot overrule a ban decided by the game server.")
         )

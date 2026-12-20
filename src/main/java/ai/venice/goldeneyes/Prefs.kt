@@ -47,4 +47,48 @@ object Prefs {
     /** True after the shipped presets were copied once. */
     fun seeded(ctx: Context): Boolean = p(ctx).getBoolean("seeded", false)
     fun setSeeded(ctx: Context) { p(ctx).edit().putBoolean("seeded", true).apply() }
+
+    private fun toggleSet(ctx: Context, key: String, name: String): Boolean {
+        val set = p(ctx).getStringSet(key, emptySet())?.toMutableSet() ?: mutableSetOf()
+        val now = if (name in set) { set.remove(name); false } else { set.add(name); true }
+        p(ctx).edit().putStringSet(key, set).apply()
+        return now
+    }
+
+    /** Mod file names the user pinned to the top of mod lists. */
+    fun pinnedMods(ctx: Context): Set<String> =
+        p(ctx).getStringSet("pin_mods", emptySet())?.toSet() ?: emptySet()
+    fun togglePinnedMod(ctx: Context, name: String): Boolean = toggleSet(ctx, "pin_mods", name)
+    fun removePinnedMod(ctx: Context, name: String) {
+        val set = pinnedMods(ctx).toMutableSet()
+        if (set.remove(name)) p(ctx).edit().putStringSet("pin_mods", set).apply()
+    }
+    fun renamePinnedMod(ctx: Context, from: String, to: String) {
+        val set = pinnedMods(ctx).toMutableSet()
+        if (!set.remove(from)) return
+        set.add(to)
+        p(ctx).edit().putStringSet("pin_mods", set).apply()
+    }
+
+    /** Game package names pinned to the top of the game picker. */
+    fun pinnedGames(ctx: Context): Set<String> =
+        p(ctx).getStringSet("pin_games", emptySet())?.toSet() ?: emptySet()
+    fun togglePinnedGame(ctx: Context, pkg: String) { toggleSet(ctx, "pin_games", pkg) }
+
+    /** Mod file names in the saved mod list, in their load order. */
+    fun savedModList(ctx: Context): List<String> =
+        p(ctx).getString("saved_mod_list", "")?.split('\n')?.filter { it.isNotBlank() } ?: emptyList()
+    fun setSavedModList(ctx: Context, names: List<String>) {
+        p(ctx).edit().putString("saved_mod_list", names.joinToString("\n")).apply()
+    }
+    fun clearSavedModList(ctx: Context) { p(ctx).edit().remove("saved_mod_list").apply() }
+    fun removeSavedMod(ctx: Context, name: String) {
+        val list = savedModList(ctx)
+        if (name in list) setSavedModList(ctx, list.filter { it != name })
+    }
+    fun renameSavedMod(ctx: Context, from: String, to: String) {
+        val list = savedModList(ctx)
+        val next = list.map { if (it == from) to else it }.distinct()
+        if (next != list) setSavedModList(ctx, next)
+    }
 }
