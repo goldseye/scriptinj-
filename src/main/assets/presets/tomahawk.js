@@ -90,19 +90,36 @@
   // Gameplay classes (player, account, session, profile, client) are
   // deliberately not matched: forcing their checks breaks game state.
   var ANTI_WORDS = 'ban(?:s|ned|ning)?|moderat\\w*|suspend\\w*|block ?list|black ?list|penal\\w*|' +
-    'anti ?cheat|cheat ?detect\\w*|tomahawk|integrity|attest\\w*|tamper\\w*|anti ?root|' +
-    'root ?detect\\w*|root ?check\\w*|security|trust|safety|abuse|enforce\\w*|verdict\\w*|' +
-    'restrict\\w*|report\\w*|kick\\w*|vote\\w*';
+    'anti ?cheat\\w*|cheat(?:s|ing|er)?|cheat ?detect\\w*|hack(?:s|ed|ing|er)?|fair ?play|tomahawk|' +
+    'integrity|attest\\w*|tamper\\w*|anti ?root|root ?detect\\w*|root ?check\\w*|rooted|frida\\w*|' +
+    'magisk|xposed|emulator\\w*|debugger\\w*|security|trust|safety|abuse|enforce\\w*|verdict\\w*|' +
+    'restrict\\w*|report\\w*|kick\\w*|vote\\w*|sanction\\w*|punish\\w*|violation\\w*';
   var CLASS_RE = new RegExp('\\b(?:' + ANTI_WORDS + ')\\b', 'i');
   // Boot, backend, gate and watch classes are also scanned, but with
   // unmistakable verdict names only.
   var LATE_RE = new RegExp('\\b(?:' + ANTI_WORDS +
-    '|backend\\w*|boot|login\\w*|gate|rule\\w*|watch\\w*)\\b', 'i');
+    '|backend\\w*|boot|login\\w*|gate|rule\\w*|watch\\w*|device ?check\\w*|environment ?check\\w*|client ?check\\w*|session ?check\\w*)\\b', 'i');
   // For names outside CLASS_RE: only unmistakable verdict names. Generic
   // names like Valid, Allowed, Ok or Failures belong to gameplay code and
   // must not be forced.
-  var STRICT_RE = /^(?:(?:is|are|was|were|has|have|am|get)\s+)?(?:(?:not|no|zero|un)\s*)?(?:(?:any\s+)?ban(?:s|ned)?|suspended|blocked|blacklisted|kicked|flagged|reported|detected|cheating|hacked|rooted|emulator|emulated|debugger|debuggable|(?:cheat|root|tamper)\s+detected|(?:uid\s+)?excluded|denied)(?:\s+(?:by|from)\s+[a-z]+)?$/i;
-  var STRICT_COUNT_RE = /^(?:(?:is|are|was|were|has|have|am|get)\s+)?(?:(?:not|no|zero)\s+)?(?:[a-z]+\s+){0,2}(?:bans?|strikes?|reports?|kicks?|suspensions?|violations?|detections?)(?:\s+(?:count|total))?$/i;
+  var STRICT_QUAL = '(?:user|player|account|device|client|app|game|system|runtime|environment|integrity|security|active|recent|local|remote|server|bootloader|anti\\s*cheat|cheat|root|hack|debug|emulator)\\s+';
+  var STRICT_NOUN = '(?:(?:any\\s+)?ban(?:s|ned)?|suspended|suspension|blocked|blacklist(?:ed)?|kicked|flagged|reported|' +
+    'detected|detection|cheat(?:ing|er)|hack(?:ed|ing|er)|root(?:ed)?|root\\s+free|rootless|unrooted|frida(?:\\s+(?:detected|found|server|agent))?|' +
+    'magisk|xposed|emulat(?:or|ed|ion)|debugger|debuggable|debugged|jailbreak(?:en|ed)?|bootloader\\s+unlocked|' +
+    'tamper(?:ed|ing|\\s+detected)|inject(?:ed|ion)|hook(?:ed|ing)|patch(?:ed|ing)|modif(?:ied|ication)|' +
+    'compromis(?:ed)|spoof(?:ed|ing)|sideloaded|cloned|exploit(?:ed)|malware|' +
+    'integrity(?:\\s+(?:fail(?:ed)?|broken|violation))?|attest(?:ation)|untrusted|unsafe|excluded|denied|violation|' +
+    'sanction(?:ed)|restricted|penal(?:ized|ised)|(?:security|safety|environment|device)\\s+check|' +
+    'unhook(?:ed)|unpatch(?:ed)|untamper(?:ed))';
+  var STRICT_RE = new RegExp(
+    '^(?:(?:is|are|was|were|has|have|am|get|check|verify|validate|did|does|will|can)\\s+)?(?:(?:not|no|zero|un)\\s*)?' +
+    '(?:' + STRICT_QUAL + '){0,2}' + STRICT_NOUN +
+    '(?:\\s+(?:by|from|on|in|status|state|check|flag|device|found|detected|attached|permanent(?:ly)?|temporar(?:y|ily)|forever)){0,3}' +
+    '(?:\\s+(?:by|from)\\s+[a-z]+)?$', 'i');
+  var STRICT_COUNT_RE = new RegExp(
+    '^(?:(?:is|are|was|were|has|have|am|get|check|verify|validate|count)\\s+)?(?:(?:not|no|zero)\\s*)?' +
+    '(?:(?:[a-z]+\\s+){0,2}(?:bans?|strikes?|reports?|kicks?|suspensions?|violations?|detections?)(?:\\s+(?:count|total))?' +
+    '|(?:[a-z]+\\s+){0,2}(?:errors?|warnings?|failures?|flags?|cheats?|roots?|hooks?)\\s+(?:count|total))$', 'i');
 
   function makeMap(s) {
     var m = {}, a = s.split(' ');
@@ -121,18 +138,21 @@
   var NEG = makeMap(
     'banned ban suspended suspension blocked block blacklisted blacklist kicked kick flagged flag ' +
     'reported report marked detected detection detect cheating cheat hacked hack hacking rooted root ' +
-    'emulator emulated debugger debuggable tampered tamper injected modified compromised spoofed invalid bad ' +
+    'emulator emulated debugger debuggable debugged traced tracer hijacked tampered tamper injected modified compromised spoofed invalid bad ' +
     'violation violations strike strikes warning warnings restricted penalized penalised excluded denied deny ' +
-    'failed failure suspicious untrusted distrusted terminated terminate termination moderated moderation anticheat unsafe'
+    'failed failure suspicious untrusted distrusted terminated terminate termination moderated moderation anticheat unsafe ' +
+    'hooked hooking hook patched patching cracked crack pirated pirate sideloaded sideloading virtual xposed magisk frida ' +
+    'jailbroken jailbreak unlocked bootloader cloned virtualized sandboxed mock mocked'
   );
   var POS = makeMap(
     'valid validated validate clean trusted trust trustworthy legit legitimate genuine ok good allowed verified ' +
     'pass passed safe secure healthy eligible permitted authorized authorised whitelisted integrity ' +
-    'unbanned unblocked unsuspended unkicked unflagged unreported unmarked undetected untampered'
+    'unbanned unblocked unsuspended unkicked unflagged unreported unmarked undetected untampered ' +
+    'unhooked unpatched unmodified unspoofed notbanned noban unrooted rootless rootfree unjailbroken'
   );
   var COUNT = makeMap(
     'bans suspension suspensions strikes strike warnings warning violations violation reports report flags flag ' +
-    'detections detection errors error kicks kick cheats cheat infractions infraction penalties penalty risk threat suspicion'
+    'detections detection errors error failures failure kicks kick cheats cheat infractions infraction penalties penalty risk threat suspicion'
   );
   var ACTION = makeMap('play join access connect enter continue proceed run load launch');
   var QUERY = makeMap('is are was were has have can should check verify validate did does will any get');
@@ -148,6 +168,10 @@
     var last = w[w.length - 1];
     var prev = w.length > 1 ? w[w.length - 2] : '';
 
+    // RootFree, BanFree and HackFree mean clean, not flagged.
+    for (var f = 1; f < w.length; f++) {
+      if ((w[f] === 'free' || w[f] === 'less') && (has(NEG, w[f - 1]) || has(COUNT, w[f - 1]))) return 1;
+    }
     // NoBans, NoStrikes, IsNotBanned and IsUnbanned must answer true.
     if (negated(prev) && (has(NEG, last) || has(COUNT, last) || has(POS, last))) return has(POS, last) ? 0 : 1;
     if (has(COUNT, last)) return 0;
@@ -180,7 +204,7 @@
         if (t && !t.isNull()) {
           var c = F.tType(t);
           if (c === 0x02) return 'b';
-          if (c === 0x08 || c === 0x09 || c === 0x0a || c === 0x0b) return 'n';
+          if (c >= 0x03 && c <= 0x0b) return 'n';
           return '';
         }
       } catch (e) {}
@@ -189,14 +213,16 @@
       if (F.tName && F.mRet) {
         var nm = readC(F.tName(F.mRet(mm)));
         if (nm === 'System.Boolean') return 'b';
-        if (nm === 'System.Int32' || nm === 'System.UInt32' || nm === 'System.Int64' || nm === 'System.UInt64') return 'n';
+        if (nm === 'System.Byte' || nm === 'System.SByte' || nm === 'System.Char' ||
+            nm === 'System.Int16' || nm === 'System.UInt16' || nm === 'System.Int32' || nm === 'System.UInt32' ||
+            nm === 'System.Int64' || nm === 'System.UInt64') return 'n';
       }
     } catch (e) {}
     return '';
   }
 
   function hookOne(mm, label, val, ty) {
-    if (A.hooked >= 600) return false;
+    if (A.hooked >= 900) return false;
     try {
       var mp = mm.readPointer();
       if (!mp || mp.isNull()) return false;
@@ -225,7 +251,7 @@
     var added = 0;
     var it = Memory.alloc(Process.pointerSize);
     it.writePointer(ptr(0));
-    for (var j = 0; j < 450; j++) {
+    for (var j = 0; j < 700; j++) {
       var mm = null;
       try { mm = F.meths(k, it); } catch (e) { break; }
       if (!mm || mm.isNull()) break;
@@ -254,7 +280,7 @@
         n.writeU32(0);
         var arr = F.domAsm(dom, n);
         var len = n.readU32();
-        if (len > 512) len = 512;
+        if (len > 1024) len = 1024;
         for (var i = 0; i < len; i++) {
           var a = arr.add(i * Process.pointerSize).readPointer();
           if (!a || a.isNull()) continue;
@@ -275,7 +301,7 @@
       A.seenImage.add(ik);
       var count = 0;
       try { count = F.imgCount(im) >>> 0; } catch (e) { continue; }
-      var lim = Math.min(count, 60000);
+      var lim = Math.min(count, 80000);
       for (var i = 0; i < lim; i++) {
         var k = null;
         try { k = F.imgClass(im, i); } catch (e) { continue; }
@@ -455,10 +481,10 @@
         const FOS = Java.use('java.io.FileOutputStream');
         const BR = Java.use('java.io.BufferedReader');
         const ISR = Java.use('java.io.InputStreamReader');
-        const bad = /frida|gum-js|gumjs|linjector|unityext|libhook|gadget|ocularmigraine|golds\.script\.inj|re\.frida|ai\.venice\.goldeneyes|magisk|kernelsu|ksud|apatch|lsposed|zygisk|shamiko|riru|debug_ramdisk|kugel|one_root|ge_one|com\.lumi\.singularity|dev\.verlari\.relapse|uar466|ge-tr-|\.ge-|\/data\/local\/tmp|\/data\/adb|gmaps|gsmaps|gstatus|gtcp|gunix|gminfo|gmounts|gcmd|gcomm|gprops|genforce|gnew|libgemod_/i;
-        const rootCmd = /(?:^|[;&|]\s*)(?:\S*\/)?(?:su|daemonsu|magisk|magiskhide|magiskd|magiskinit|ksud|kernelsu|resetprop|apatch)(?:\s|$)/i;
-        const rootProbe = /\b(?:which|type|command|whereis)\b[^;&|]*\b(?:su|magisk|kernelsu|ksud|apatch)\b/i;
-        const rootTokens = /(?:^|[\s;&|'"/])(?:\S*\/)?(?:su|daemonsu|magisk|magiskhide|magiskd|magiskinit|ksud|kernelsu|resetprop|apatch)(?:[\s;&|'"]|$)/i;
+        const bad = /frida|gum-js|gumjs|linjector|unityext|libhook|gadget|ocularmigraine|golds\.script\.inj|re\.frida|ai\.venice\.goldeneyes|magisk|magisk32|magisk64|kernelsu|ksud|apatch|lsposed|zygisk|rezygisk|zygiskd|shamiko|riru|susfs|supolicy|libsupol|tricky_store|nohello|debug_ramdisk|kugel|one_root|ge_one|com\.lumi\.singularity|dev\.verlari\.relapse|uar466|ge-tr-|\.ge-|\/data\/local\/tmp|\/data\/adb|gmaps|gsmaps|gstatus|gtcp|gunix|gminfo|gmounts|gcmd|gcomm|gprops|genforce|gnew|genviron|libgemod_/i;
+        const rootCmd = /(?:^|[;&|]\s*)(?:\S*\/)?(?:su|daemonsu|magisk|magiskhide|magiskd|magiskinit|magisk32|magisk64|ksud|kernelsu|resetprop|apatch|supolicy|susfs|nohello|rezygisk|zygiskd)(?:\s|$)/i;
+        const rootProbe = /\b(?:which|type|command|whereis)\b[^;&|]*\b(?:su|magisk|kernelsu|ksud|apatch|susfs|supolicy|zygiskd)\b/i;
+        const rootTokens = /(?:^|[\s;&|'"/])(?:\S*\/)?(?:su|daemonsu|magisk|magiskhide|magiskd|magiskinit|magisk32|magisk64|ksud|kernelsu|resetprop|apatch|supolicy|susfs|nohello|rezygisk|zygiskd)(?:[\s;&|'"]|$)/i;
         const scrub = function (text) {
           return text.split('\n').filter(function (l) { return l && !bad.test(l); }).join('\n') + '\n';
         };
@@ -547,10 +573,10 @@
     catch (e) { return ''; }
   }
 
-  const CLASS_RE = /tomahawk|anti.?cheat|anticheat|integrity|attest|tamper|root.?detect|security.?check|cheat.?detect/i;
-  const WANT_TRUE = /^(isvalid|isclean|istrusted|islegit|isgenuine|isok|isgood|isallowed|isverified|verify|validate|checkintegrity|integrityok|pass|passed|genuine)$/i;
-  const WANT_FALSE = /^(is)?(root(ed)?|hack(ed|ing)?|cheat(ing)?|tamper(ed|ing)?|modif(ied)?|inject(ed)?|hook(ed)?|debugg?(ed|ing|er)?|emulat(or|ed)|jailbreak(en)?|compromis(ed)?|spoof(ed)?|flag(ged)?|banned|blocked|bad|invalid|detected)(check)?$/i;
-  const CHECKISH = /detect|isroot|ishack|ischeat|tamper|integrity|verify|valid|genuine|trust|clean|attest|integrityfail|fail|ban|flag/i;
+  const CLASS_RE = /tomahawk|anti.?cheat|anticheat|integrity|attest|tamper|root.?detect|root.?check|anti.?root|isroot|rooted|emulator|debug.?detect|frida|cheat.?detect|cheat.?guard|cheat.?prevent|hack.?detect|fair.?play|moderat(?:ion|or|ed)|verdict|ban(?:ned)?(?:check|list|manager)|anti.?ban|report.?system|report.?manager|inject.?detect|hook.?detect|security.?check|environment.?check|client.?integrity/i;
+  const WANT_TRUE = /^(is)?(valid|clean|trusted|legit|genuine|ok|good|allowed|verified|unbanned|notbanned|unblocked|unflagged|undetected|unmodified|untampered|unhooked|unrooted|rootless|rootfree|unjailbroken|safe|secure|healthy|nobans?)$|^(verify|validate|checkintegrity|integrityok|pass|passed|genuine|clean|safe)$/i;
+  const WANT_FALSE = /^(is)?(root(ed)?|hack(ed|ing)?|cheat(ing)?|tamper(ed|ing)?|modif(ied)?|inject(ed)?|hook(ed)?|patched?|debugg?(ed|ing|er)?|emulat(or|ed)|jailbreak(en)?|compromis(ed)?|spoof(ed)?|flag(ged)?|banned|blocked|bad|invalid|detected|sideload(ed)?|virtual|clone(d)?|frida|magisk|xposed|unlocked|bootloader|malware|exploit(ed)?)(check)?$/i;
+  const CHECKISH = /detect|isroot|ishack|ischeat|tamper|integrity|verify|valid|genuine|trust|clean|attest|integrityfail|fail|ban|flag|hook|patch|root|frida|emulat|debug|inject|sideload|unlock|spoof|jailbreak|compromis|virtual|clone|malware|exploit|safe|secure|healthy|allow|pass|good|legit/i;
 
   function isExec(p) {
     try {
@@ -576,7 +602,7 @@
 
   function hookMethod(mm, label, wantTrue, F) {
     try {
-      if (T.hooks.length >= 200) return false;
+      if (T.hooks.length >= 400) return false;
       const mp = claim(mm);
       if (!mp) return false;
       Interceptor.attach(mp, {
@@ -684,8 +710,27 @@
     return null;
   }
 
+  function tomahawkModulePresent() {
+    try {
+      const ms = Process.enumerateModules();
+      for (let i = 0; i < ms.length; i++) {
+        const m = ms[i];
+        if (/tomahawk/i.test(String(m.name || '')) || /tomahawk/i.test(String(m.path || ''))) return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
   function hookTomahawkNative() {
-    if (!T.seenTomahawk) return;
+    // Generic names such as IsFailed, T_CV and T_CVR exist in other games.
+    // Only hook them when a Tomahawk class, module or core export is present.
+    if (!T.seenTomahawk && !tomahawkModulePresent()) {
+      let core = false;
+      for (const ck of ['tomahawkCoreIsFailed', 'tomahawkCoreGetErrorCount']) {
+        if (findExport(ck)) { core = true; break; }
+      }
+      if (!core) return;
+    }
     for (const nm of Object.keys(NATIVE_RET).concat(['T_CVR'])) {
       if (T.nativeSeen.has(nm)) continue;
       const p = findExport(nm);
@@ -731,7 +776,7 @@
       seenImg.add(imKey);
       let n = 0;
       try { n = F.imgCount(im) >>> 0; } catch (e) { continue; }
-      const lim = Math.min(n, 40000);
+      const lim = Math.min(n, 60000);
       for (let i = 0; i < lim; i++) {
         let k = null;
         try { k = F.imgClass(im, i); } catch (e) { continue; }
@@ -752,7 +797,7 @@
         // Hook UnityEngine.Application.genuine as well.
         const it = Memory.alloc(Process.pointerSize);
         it.writePointer(ptr(0));
-        for (let j = 0; j < 300; j++) {
+        for (let j = 0; j < 500; j++) {
           let mm = null;
           try { mm = F.meths(k, it); } catch (e) { break; }
           if (!mm || mm.isNull()) break;
@@ -764,13 +809,15 @@
             const t = F.mRet ? F.mRet(mm) : null;
             if (t && !t.isNull() && F.tType) ret = F.tType(t);
           } catch (e) { ret = 0; }
-          // bool is 0x02 and int is 0x08 in Il2CppTypeEnum.
-          if (ret !== 0x02 && ret !== 0x08) continue;
+          // bool is 0x02; integer, byte, short and char types are 0x03..0x0b.
+          if (ret !== 0x02 && !(ret >= 0x03 && ret <= 0x0b)) continue;
           let wantTrue = false;
           if (WANT_TRUE.test(mn)) wantTrue = true;
           else if (WANT_FALSE.test(mn)) wantTrue = false;
-          else if (/^(is|has|can|was|check|verify|validate|get_?is)/i.test(mn)) wantTrue = /valid|clean|trust|legit|genuine|ok|good|allow|pass|verify/i.test(mn);
-          else continue;
+          else if (/^(is|has|can|was|check|verify|validate|get_?is)/i.test(mn)) {
+            wantTrue = /(?:valid|clean|trusted?|legit|genuine|allowed|verified|unbanned|notbanned|nobans?|unblocked|undetected|unmodified|untampered|unhooked|unrooted|rootless|rootfree|unjailbroken|safe|secure|healthy)$/i.test(mn) ||
+              /^(?:is|has|can|was|check|verify|validate)?(?:ok|good|pass|passed|verify)$/i.test(mn);
+          } else continue;
           // A method that asks "is root detected" must answer false; one that
           // asks "is the app valid" must answer true.
           if (hookMethod(mm, nm + '.' + mn, wantTrue, F)) added++;
@@ -797,15 +844,20 @@
       if (!cor) return;
       const g = F.mFrom ? F.mFrom(cor, Memory.allocUtf8String('get_genuine'), 0) : null;
       const ga = F.mFrom ? F.mFrom(cor, Memory.allocUtf8String('get_genuineCheckAvailable'), 0) : null;
-      let ok = false;
-      if (g && !g.isNull()) {
-        const mp = g.readPointer();
-        if (isExec(mp)) {
+      const hookOne = function (mm, label) {
+        try {
+          if (!mm || mm.isNull()) return false;
+          const mp = mm.readPointer();
+          if (!isExec(mp) || T.ptrSeen.has(mp.toString())) return false;
+          T.ptrSeen.add(mp.toString());
           Interceptor.attach(mp, { onLeave(retval) { try { retval.replace(ptr(1)); } catch (e) {} } });
-          ok = true;
-        }
-      }
-      if (ok) { T.genuineDone = true; log('Application.genuine forced true'); }
+          log(label + ' forced true');
+          return true;
+        } catch (e) { return false; }
+      };
+      let ok = hookOne(g, 'Application.genuine');
+      if (hookOne(ga, 'Application.genuineCheckAvailable')) ok = true;
+      if (ok) T.genuineDone = true;
     } catch (e) {}
   }
 
@@ -828,7 +880,7 @@
         const n = Memory.alloc(8);
         const arr = F.domAsm(dom, n);
         const len = n.readU32();
-        for (let i = 0; i < len && i < 256; i++) {
+        for (let i = 0; i < len && i < 512; i++) {
           const a = arr.add(i * Process.pointerSize).readPointer();
           if (a.isNull()) continue;
           const im = F.asmImg(a);
@@ -843,12 +895,17 @@
         try { scan(F, images, seen); } catch (e) { log('scan error: ' + e); }
       }
     }
-    if (T.seenTomahawk) {
-      try { hookTomahawkNative(); } catch (e) { log('native error: ' + e); }
+    try { hookTomahawkNative(); } catch (e) { if (T.seenTomahawk) log('native error: ' + e); }
+    // Keep watching: anti-cheat assemblies can load late or on join.
+    if (tries < 80 || images.length === 0) {
+      setTimeout(step, 2000);
+    } else {
+      if (!T.doneLogged) {
+        T.doneLogged = true;
+        log('watching, ' + T.hooks.length + ' hooks on ' + T.classes + ' classes, exact=' + T.exact + ', native=' + T.native);
+      }
+      setTimeout(step, 5000);
     }
-    // Keep watching for a while: anti-cheat assemblies can load late or on join.
-    if (tries < 80 || images.length === 0) setTimeout(step, 2000);
-    else log('done, ' + T.hooks.length + ' hooks on ' + T.classes + ' classes, exact=' + T.exact + ', native=' + T.native);
   }
 
   if (typeof Java !== 'undefined' && Java.available) {

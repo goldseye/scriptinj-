@@ -92,19 +92,36 @@
   // Gameplay classes (player, account, session, profile, client) are
   // deliberately not matched: forcing their checks breaks game state.
   var ANTI_WORDS = 'ban(?:s|ned|ning)?|moderat\\w*|suspend\\w*|block ?list|black ?list|penal\\w*|' +
-    'anti ?cheat|cheat ?detect\\w*|tomahawk|integrity|attest\\w*|tamper\\w*|anti ?root|' +
-    'root ?detect\\w*|root ?check\\w*|security|trust|safety|abuse|enforce\\w*|verdict\\w*|' +
-    'restrict\\w*|report\\w*|kick\\w*|vote\\w*';
+    'anti ?cheat\\w*|cheat(?:s|ing|er)?|cheat ?detect\\w*|hack(?:s|ed|ing|er)?|fair ?play|tomahawk|' +
+    'integrity|attest\\w*|tamper\\w*|anti ?root|root ?detect\\w*|root ?check\\w*|rooted|frida\\w*|' +
+    'magisk|xposed|emulator\\w*|debugger\\w*|security|trust|safety|abuse|enforce\\w*|verdict\\w*|' +
+    'restrict\\w*|report\\w*|kick\\w*|vote\\w*|sanction\\w*|punish\\w*|violation\\w*';
   var CLASS_RE = new RegExp('\\b(?:' + ANTI_WORDS + ')\\b', 'i');
   // Boot, backend, gate and watch classes are also scanned, but with
   // unmistakable verdict names only.
   var LATE_RE = new RegExp('\\b(?:' + ANTI_WORDS +
-    '|backend\\w*|boot|login\\w*|gate|rule\\w*|watch\\w*)\\b', 'i');
+    '|backend\\w*|boot|login\\w*|gate|rule\\w*|watch\\w*|device ?check\\w*|environment ?check\\w*|client ?check\\w*|session ?check\\w*)\\b', 'i');
   // For names outside CLASS_RE: only unmistakable verdict names. Generic
   // names like Valid, Allowed, Ok or Failures belong to gameplay code and
   // must not be forced.
-  var STRICT_RE = /^(?:(?:is|are|was|were|has|have|am|get)\s+)?(?:(?:not|no|zero|un)\s*)?(?:(?:any\s+)?ban(?:s|ned)?|suspended|blocked|blacklisted|kicked|flagged|reported|detected|cheating|hacked|rooted|emulator|emulated|debugger|debuggable|(?:cheat|root|tamper)\s+detected|(?:uid\s+)?excluded|denied)(?:\s+(?:by|from)\s+[a-z]+)?$/i;
-  var STRICT_COUNT_RE = /^(?:(?:is|are|was|were|has|have|am|get)\s+)?(?:(?:not|no|zero)\s+)?(?:[a-z]+\s+){0,2}(?:bans?|strikes?|reports?|kicks?|suspensions?|violations?|detections?)(?:\s+(?:count|total))?$/i;
+  var STRICT_QUAL = '(?:user|player|account|device|client|app|game|system|runtime|environment|integrity|security|active|recent|local|remote|server|bootloader|anti\\s*cheat|cheat|root|hack|debug|emulator)\\s+';
+  var STRICT_NOUN = '(?:(?:any\\s+)?ban(?:s|ned)?|suspended|suspension|blocked|blacklist(?:ed)?|kicked|flagged|reported|' +
+    'detected|detection|cheat(?:ing|er)|hack(?:ed|ing|er)|root(?:ed)?|root\\s+free|rootless|unrooted|frida(?:\\s+(?:detected|found|server|agent))?|' +
+    'magisk|xposed|emulat(?:or|ed|ion)|debugger|debuggable|debugged|jailbreak(?:en|ed)?|bootloader\\s+unlocked|' +
+    'tamper(?:ed|ing|\\s+detected)|inject(?:ed|ion)|hook(?:ed|ing)|patch(?:ed|ing)|modif(?:ied|ication)|' +
+    'compromis(?:ed)|spoof(?:ed|ing)|sideloaded|cloned|exploit(?:ed)|malware|' +
+    'integrity(?:\\s+(?:fail(?:ed)?|broken|violation))?|attest(?:ation)|untrusted|unsafe|excluded|denied|violation|' +
+    'sanction(?:ed)|restricted|penal(?:ized|ised)|(?:security|safety|environment|device)\\s+check|' +
+    'unhook(?:ed)|unpatch(?:ed)|untamper(?:ed))';
+  var STRICT_RE = new RegExp(
+    '^(?:(?:is|are|was|were|has|have|am|get|check|verify|validate|did|does|will|can)\\s+)?(?:(?:not|no|zero|un)\\s*)?' +
+    '(?:' + STRICT_QUAL + '){0,2}' + STRICT_NOUN +
+    '(?:\\s+(?:by|from|on|in|status|state|check|flag|device|found|detected|attached|permanent(?:ly)?|temporar(?:y|ily)|forever)){0,3}' +
+    '(?:\\s+(?:by|from)\\s+[a-z]+)?$', 'i');
+  var STRICT_COUNT_RE = new RegExp(
+    '^(?:(?:is|are|was|were|has|have|am|get|check|verify|validate|count)\\s+)?(?:(?:not|no|zero)\\s*)?' +
+    '(?:(?:[a-z]+\\s+){0,2}(?:bans?|strikes?|reports?|kicks?|suspensions?|violations?|detections?)(?:\\s+(?:count|total))?' +
+    '|(?:[a-z]+\\s+){0,2}(?:errors?|warnings?|failures?|flags?|cheats?|roots?|hooks?)\\s+(?:count|total))$', 'i');
 
   function makeMap(s) {
     var m = {}, a = s.split(' ');
@@ -123,18 +140,21 @@
   var NEG = makeMap(
     'banned ban suspended suspension blocked block blacklisted blacklist kicked kick flagged flag ' +
     'reported report marked detected detection detect cheating cheat hacked hack hacking rooted root ' +
-    'emulator emulated debugger debuggable tampered tamper injected modified compromised spoofed invalid bad ' +
+    'emulator emulated debugger debuggable debugged traced tracer hijacked tampered tamper injected modified compromised spoofed invalid bad ' +
     'violation violations strike strikes warning warnings restricted penalized penalised excluded denied deny ' +
-    'failed failure suspicious untrusted distrusted terminated terminate termination moderated moderation anticheat unsafe'
+    'failed failure suspicious untrusted distrusted terminated terminate termination moderated moderation anticheat unsafe ' +
+    'hooked hooking hook patched patching cracked crack pirated pirate sideloaded sideloading virtual xposed magisk frida ' +
+    'jailbroken jailbreak unlocked bootloader cloned virtualized sandboxed mock mocked'
   );
   var POS = makeMap(
     'valid validated validate clean trusted trust trustworthy legit legitimate genuine ok good allowed verified ' +
     'pass passed safe secure healthy eligible permitted authorized authorised whitelisted integrity ' +
-    'unbanned unblocked unsuspended unkicked unflagged unreported unmarked undetected untampered'
+    'unbanned unblocked unsuspended unkicked unflagged unreported unmarked undetected untampered ' +
+    'unhooked unpatched unmodified unspoofed notbanned noban unrooted rootless rootfree unjailbroken'
   );
   var COUNT = makeMap(
     'bans suspension suspensions strikes strike warnings warning violations violation reports report flags flag ' +
-    'detections detection errors error kicks kick cheats cheat infractions infraction penalties penalty risk threat suspicion'
+    'detections detection errors error failures failure kicks kick cheats cheat infractions infraction penalties penalty risk threat suspicion'
   );
   var ACTION = makeMap('play join access connect enter continue proceed run load launch');
   var QUERY = makeMap('is are was were has have can should check verify validate did does will any get');
@@ -150,6 +170,10 @@
     var last = w[w.length - 1];
     var prev = w.length > 1 ? w[w.length - 2] : '';
 
+    // RootFree, BanFree and HackFree mean clean, not flagged.
+    for (var f = 1; f < w.length; f++) {
+      if ((w[f] === 'free' || w[f] === 'less') && (has(NEG, w[f - 1]) || has(COUNT, w[f - 1]))) return 1;
+    }
     // NoBans, NoStrikes, IsNotBanned and IsUnbanned must answer true.
     if (negated(prev) && (has(NEG, last) || has(COUNT, last) || has(POS, last))) return has(POS, last) ? 0 : 1;
     if (has(COUNT, last)) return 0;
@@ -182,7 +206,7 @@
         if (t && !t.isNull()) {
           var c = F.tType(t);
           if (c === 0x02) return 'b';
-          if (c === 0x08 || c === 0x09 || c === 0x0a || c === 0x0b) return 'n';
+          if (c >= 0x03 && c <= 0x0b) return 'n';
           return '';
         }
       } catch (e) {}
@@ -191,14 +215,16 @@
       if (F.tName && F.mRet) {
         var nm = readC(F.tName(F.mRet(mm)));
         if (nm === 'System.Boolean') return 'b';
-        if (nm === 'System.Int32' || nm === 'System.UInt32' || nm === 'System.Int64' || nm === 'System.UInt64') return 'n';
+        if (nm === 'System.Byte' || nm === 'System.SByte' || nm === 'System.Char' ||
+            nm === 'System.Int16' || nm === 'System.UInt16' || nm === 'System.Int32' || nm === 'System.UInt32' ||
+            nm === 'System.Int64' || nm === 'System.UInt64') return 'n';
       }
     } catch (e) {}
     return '';
   }
 
   function hookOne(mm, label, val, ty) {
-    if (A.hooked >= 600) return false;
+    if (A.hooked >= 900) return false;
     try {
       var mp = mm.readPointer();
       if (!mp || mp.isNull()) return false;
@@ -227,7 +253,7 @@
     var added = 0;
     var it = Memory.alloc(Process.pointerSize);
     it.writePointer(ptr(0));
-    for (var j = 0; j < 450; j++) {
+    for (var j = 0; j < 700; j++) {
       var mm = null;
       try { mm = F.meths(k, it); } catch (e) { break; }
       if (!mm || mm.isNull()) break;
@@ -256,7 +282,7 @@
         n.writeU32(0);
         var arr = F.domAsm(dom, n);
         var len = n.readU32();
-        if (len > 512) len = 512;
+        if (len > 1024) len = 1024;
         for (var i = 0; i < len; i++) {
           var a = arr.add(i * Process.pointerSize).readPointer();
           if (!a || a.isNull()) continue;
@@ -277,7 +303,7 @@
       A.seenImage.add(ik);
       var count = 0;
       try { count = F.imgCount(im) >>> 0; } catch (e) { continue; }
-      var lim = Math.min(count, 60000);
+      var lim = Math.min(count, 80000);
       for (var i = 0; i < lim; i++) {
         var k = null;
         try { k = F.imgClass(im, i); } catch (e) { continue; }
