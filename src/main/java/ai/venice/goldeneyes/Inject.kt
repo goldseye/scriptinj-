@@ -216,7 +216,7 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
             status = "Pick at least one mod."
             return@withLock "Pick at least one mod."
         }
-        status = "Checking the injector..."
+        status = "Checking the mod loader..."
         val armed = Runtime.ensure(ctx)
         if (!armed.startsWith("ready")) {
             failed = true
@@ -786,7 +786,7 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
 
             if (dlls.isNotEmpty()) {
                 Spacer(Modifier.height(12.dp))
-                Text("DLL mods (patched copy only)", color = pal.muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text("DLL mods (patched games only)", color = pal.muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(5.dp))
                 FlowRow(
                     Modifier.fillMaxWidth(),

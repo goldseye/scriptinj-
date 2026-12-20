@@ -114,16 +114,16 @@ object Mods {
                 out.toByteArray()
             }
         }.getOrNull()
-        if (tooBig) return null to "the picked dll is larger than 128 MB"
-        if (bytes == null) return null to "could not read the picked dll"
-        if (bytes.size < 64) return null to "the picked file is too small to be a dll mod"
+        if (tooBig) return null to "this file is too large. the limit is 128 MB."
+        if (bytes == null) return null to "the app could not open this file. try again."
+        if (bytes.size < 64) return null to "this file is too small to be a dll mod."
         if (!elf64(bytes)) {
             val managed = bytes[0] == 0x4d.toByte() && bytes[1] == 0x5a.toByte()
             return null to if (managed)
-                "$raw is a managed .NET dll: the dll loader loads native arm64 dll mods only. .NET dlls need MelonLoader's .NET runtime, which vr games do not have"
-            else "$raw is not a native dll mod (.dll or .so arm64 library)"
+                "$raw is a PC .NET mod. this loader only loads Quest mods made for 64-bit arm64 (.dll or .so)."
+            else "$raw is not a Quest dll mod. pick a .dll or .so file made for Quest."
         }
-        if (!arm64(bytes)) return null to "$raw is not a 64-bit arm64 shared library: vr games load arm64 dll mods only"
+        if (!arm64(bytes)) return null to "$raw is not made for Quest. pick a 64-bit arm64 mod (.dll or .so)."
         val dir = dir(ctx)
         var name = "$stemName$ext"
         var n = 1
@@ -133,7 +133,7 @@ object Mods {
         }
         val saved = runCatching { File(dir, name).writeBytes(bytes) }
         if (saved.isFailure) {
-            return null to "could not save the dll: ${saved.exceptionOrNull()?.message ?: "unknown error"}"
+            return null to "the app could not save the dll mod: ${saved.exceptionOrNull()?.message ?: "no details"}"
         }
         return name to null
     }

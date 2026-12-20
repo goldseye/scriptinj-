@@ -43,7 +43,7 @@ private fun saveToDownloads(ctx: Context, name: String, from: File) {
         sink.use { o -> from.inputStream().use { i -> i.copyTo(o) } }
         val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
         if (ctx.contentResolver.update(uri, done, null, null) <= 0) {
-            error("could not finish saving the apk")
+            error("could not finish saving the game file")
         }
     } catch (t: Throwable) {
         runCatching { ctx.contentResolver.delete(uri, null, null) }
@@ -63,8 +63,8 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = channelFlow {
     work.mkdirs()
     try {
         send(Progress(Stage.PREPARE, 0.02f, "reading ${o.target.label}"))
-        if (!src.canRead()) throw IllegalStateException("the apk cannot be read, is the game still installed?")
-        if (src.length() > MAX_APK) throw IllegalStateException("the apk is too large to patch")
+        if (!src.canRead()) throw IllegalStateException("the game file cannot be read. is the game still installed?")
+        if (src.length() > MAX_APK) throw IllegalStateException("this game is too large to patch.")
 
         // an earlier run leaves its copy behind, and the cache is not cleaned for us.
         // Each run works in its own directory, so only old leftovers are removed.
@@ -121,20 +121,20 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = channelFlow {
         }
         if (metaPlatform) {
             Log.d("$pkg uses the Meta platform SDK; in-app signature checks get the original signature, Meta server checks can still refuse a patched copy")
-            send(Progress(Stage.PREPARE, 0.06f, "note: Meta app; local signature checks get the original signature, Meta sign-in may still refuse"))
+            send(Progress(Stage.PREPARE, 0.06f, "note: Meta app; local game checks see the original signature, Meta sign-in may still refuse"))
         }
-        if (!manifest.exists()) throw IllegalStateException("the apk has no manifest")
+        if (!manifest.exists()) throw IllegalStateException("this game file is missing required information.")
 
-        send(Progress(Stage.MANIFEST, 0.10f, "patching the manifest"))
+        send(Progress(Stage.MANIFEST, 0.10f, "preparing the game copy"))
         val patched = Axml.patch(manifest.readBytes())
         patched.notes.forEach { Log.d("manifest note: $it") }
         if (!patched.ok) {
-            throw IllegalStateException("the manifest could not be patched: ${patched.notes.lastOrNull() ?: "unknown reason"}")
+            throw IllegalStateException("the game copy could not be prepared: ${patched.notes.lastOrNull() ?: "no reason given"}")
         }
         val manifestOut = File(work, "AndroidManifest.out.xml")
         manifestOut.writeBytes(patched.bytes)
 
-        send(Progress(Stage.DEX, 0.14f, "injecting the loader"))
+        send(Progress(Stage.DEX, 0.14f, "adding the mod loader"))
         val dexOut = HashMap<String, File>()
         val allSupers = Dex.superMap(dexIn.map { it.second })
         var hits = 0
@@ -151,7 +151,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = channelFlow {
             val step = 0.14f + 0.10f * (idx + 1).toFloat() / dexIn.size.coerceAtLeast(1).toFloat()
             send(Progress(Stage.DEX, step, "$name: ${st.loaderHits}"))
         }
-        if (hits == 0) throw IllegalStateException("no activity or application class was found to load the gadget")
+        if (hits == 0) throw IllegalStateException("the mod loader could not be added to this game.")
         if (talsecOff > 0) {
             Log.d("turned off $talsecOff Talsec start method(s)")
             send(Progress(Stage.DEX, 0.25f, "turned off the app's Talsec tamper check"))
@@ -163,12 +163,12 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = channelFlow {
         val usedMods = HashSet<String>()
         for (raw in o.mods) {
             if (raw.contains('/') || raw.contains('\\') || raw.startsWith(".")) {
-                throw IllegalStateException("invalid dll name: $raw")
+                throw IllegalStateException("this dll mod has an invalid name: $raw")
             }
             val mf = File(Mods.dir(ctx), raw)
-            if (!mf.isFile) throw IllegalStateException("the picked dll $raw is missing, pick it again")
-            if (!Mods.isElf(mf)) throw IllegalStateException("$raw is not an arm64 native dll mod (.dll or .so)")
-            if (mf.length() > Mods.MAX_BYTES) throw IllegalStateException("$raw is larger than 128 MB")
+            if (!mf.isFile) throw IllegalStateException("the picked dll mod $raw cannot be found. pick it again on the dll loader screen.")
+            if (!Mods.isElf(mf)) throw IllegalStateException("$raw is not a Quest dll mod. pick a .dll or .so file made for Quest (64-bit arm64).")
+            if (mf.length() > Mods.MAX_BYTES) throw IllegalStateException("$raw is too large. the limit is 128 MB.")
             val base = Mods.libName(raw)
             var lib = base
             var n = 2
@@ -181,14 +181,14 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = channelFlow {
         send(
             Progress(
                 Stage.LIB, 0.28f,
-                if (modFiles.isEmpty()) "embedding the gadget" else "embedding the gadget and ${modFiles.size} dll mods"
+                if (modFiles.isEmpty()) "adding the mod loader" else "adding the mod loader and ${modFiles.size} dll mods"
             )
         )
         val libDir = File(work, "lib")
         libDir.mkdirs()
         val gadget = File(libDir, "lib$GADGET.so")
         val asset = runCatching { ctx.assets.open("unityext.so") }.getOrElse {
-            throw IllegalStateException("this build has no unityext.so gadget")
+            throw IllegalStateException("this app build is missing the mod loader file (unityext.so).")
         }
         asset.use { i -> gadget.outputStream().use { w -> i.copyTo(w) } }
         val cfg = File(libDir, "lib$GADGET.config.so")
@@ -215,7 +215,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = channelFlow {
         val script = File(libDir, "libhook.so")
         script.writeText(withJavaBridge(ctx, body))
 
-        send(Progress(Stage.BUILD, 0.40f, "rebuilding the apk"))
+        send(Progress(Stage.BUILD, 0.40f, "rebuilding the game copy"))
         val built = File(work, "built.apk")
         val modByEntry = HashMap<String, File>()
         for ((lib, mf) in modFiles) modByEntry["lib/arm64-v8a/lib$lib.so"] = mf
@@ -290,10 +290,10 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = channelFlow {
             V2.sign(signed, priv, certBytes, pub)
         }
 
-        send(Progress(Stage.VERIFY, 0.72f, "checking the signature"))
+        send(Progress(Stage.VERIFY, 0.72f, "checking the patched copy"))
         val check = ApkVerifier.Builder(signed).setMinCheckedPlatformVersion(MIN_SDK).build().verify()
         if (!check.isVerified) {
-            throw IllegalStateException("the rebuilt apk did not verify: ${check.errors.firstOrNull() ?: "unknown reason"}")
+            throw IllegalStateException("the new game copy failed the check: ${check.errors.firstOrNull() ?: "no reason given"}")
         }
 
         currentCoroutineContext().ensureActive()
@@ -320,7 +320,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = channelFlow {
 
         val fail = downloadFail
         val metaNote =
-            if (metaPlatform) " (note: Meta app; local signature checks get the original signature, but Meta sign-in and online checks can still refuse a patched copy; keep the store copy for online play)" else ""
+            if (metaPlatform) " (note: Meta app; local game checks see the original signature, but Meta sign-in and online checks can still refuse a patched copy; keep the store copy for online play)" else ""
         if (!o.install) {
             val doneNote = if (fail == null) "done, saved to Downloads$metaNote"
             else "built, but the Downloads copy failed: $fail$metaNote"

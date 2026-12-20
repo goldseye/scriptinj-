@@ -107,7 +107,7 @@ fun Dlls(
                 }
                 when {
                     good > 0 && bad == 0 -> onSay(if (good == 1) "imported $first" else "imported $good dll mods", true)
-                    good > 0 -> onSay("imported $good, skipped $bad: ${why ?: "not a native dll mod"}", false)
+                    good > 0 -> onSay("imported $good, skipped $bad: ${why ?: "not a Quest dll mod"}", false)
                     else -> onSay(why ?: "the dll mod could not be imported", false)
                 }
             }
@@ -131,11 +131,13 @@ fun Dlls(
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            "loads native dll mod files (.dll or .so arm64 libraries) when a patched game starts, like MelonLoader's mod loader, without using MelonLoader. " +
-                "import dll mods, pick them in the order they should load, then tap patch a game. the picked order is the load order. " +
-                "this screen never attaches a game script: dll mods load at game start in a patched copy and are hidden from Tomahawk anti-cheat checks with the guard. " +
-                "managed .NET .dll files need MelonLoader's .NET runtime and are refused with a message. " +
-                "if one dll fails, the other dll mods still load. each load logs '[ge] dll loaded' or '[ge] dll failed' in logcat.",
+            "dll mods are extra mods that load when a patched game starts. " +
+                "tap import dll and pick mod files made for Quest (.dll or .so, 64-bit arm64). " +
+                "tap each mod in the order it should load. the first pick loads first. " +
+                "then tap patch a game and pick the game to make a patched copy. " +
+                "if one mod fails, the other mods still load. the app log (logcat) shows '[ge] dll loaded' or '[ge] dll failed' for each mod. " +
+                "the guard hides them from anti-cheat checks. " +
+                "this screen does not attach to a game that is already open, and PC .NET mods are skipped with a message.",
             color = pal.muted,
             fontSize = 11.sp
         )
@@ -152,7 +154,7 @@ fun Dlls(
                 Spacer(Modifier.height(8.dp))
             }
             if (files.isEmpty()) {
-                Empty("no dll mods yet, tap import dll")
+                Empty("no dll mods yet. tap import dll to add one.")
             } else if (shown.isEmpty()) {
                 Empty("no dll mod matches \"$trimmed\"")
             } else {

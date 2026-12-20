@@ -152,20 +152,20 @@ object AdbMenu {
         val t = 0
         return listOf(
             sec(t, "FLIGHT"),
-            modT(t, VEL_FLY, "Velocity Flight", "fly where the chosen controller points. in Gorilla Tag the game menu loads gtagmenu.js wrist fly (body velocity) instead, so your head stays free.", AdbInput.RT),
-            modC(t, C_DIR, "Direction", "which hand steers velocity flight. head uses the camera.", DIR_LABELS, DIR_VALUES, 0),
-            modC(t, C_SPEED, "Flight speed", "slider: how fast velocity flight carries you.", SPEED_LABELS, SPEED_VALUES, 6),
-            modT(t, ORBIT, "Orbit", "circles the spot where you turn it on. no headlock. off in Gorilla Tag.", AdbInput.NONE),
-            modC(t, C_ORBIT, "Orbit radius", "slider: how wide the orbit circle is.", ORBIT_LABELS, ORBIT_VALUES, 3),
+            modT(t, VEL_FLY, "Velocity Flight", "fly where the chosen controller points. In Gorilla Tag, use the Gorilla Tag menu: wrist fly moves your body instead, so your head stays free.", AdbInput.RT),
+            modC(t, C_DIR, "Direction", "which hand steers your flight. head uses the camera.", DIR_LABELS, DIR_VALUES, 0),
+            modC(t, C_SPEED, "Flight speed", "slider: how fast you fly.", SPEED_LABELS, SPEED_VALUES, 6),
+            modT(t, ORBIT, "Orbit", "moves you in a circle around the spot where you turn it on. off in Gorilla Tag.", AdbInput.NONE),
+            modC(t, C_ORBIT, "Orbit radius", "slider: how wide the circle is.", ORBIT_LABELS, ORBIT_VALUES, 3),
             sec(t, "TELEPORT"),
             gameAct(t, TP_UP, "Teleport Up", "moves you straight up by the teleport amount.", AdbInput.LT),
             gameAct(t, TP_FWD, "Teleport Forward", "moves you where you look by the teleport amount.", AdbInput.RG),
-            gameAct(t, TP_WALL, "Teleport Through Walls", "moves you forward by the amount and turns collision off for a moment so walls do not stop you.", AdbInput.LG),
+            gameAct(t, TP_WALL, "Teleport Through Walls", "moves you forward through walls by the teleport amount.", AdbInput.LG),
             modC(t, C_TP, "Teleport amount", "slider: distance for teleport up, forward and through walls.", TP_LABELS, TP_VALUES, 4),
             sec(t, "COLLISION"),
-            modT(t, NOCLIP, "Noclip", "turns your colliders off so you can walk through anything.", AdbInput.NONE),
+            modT(t, NOCLIP, "Noclip", "lets you walk through walls and objects.", AdbInput.NONE),
             modT(t, GLIDE, "Glide", "slows your fall when you drop. off while flying or noclip.", AdbInput.NONE),
-            gameAct(t, RESET_MOVE, "Reset Movement", "stops glide, flight, orbit and noclip and clears the teleport offset.")
+            gameAct(t, RESET_MOVE, "Reset Movement", "stops glide, flight, orbit and noclip. also resets teleport changes.")
         )
     }
 
@@ -173,7 +173,7 @@ object AdbMenu {
         val t = 1
         return listOf(
             sec(t, "LONG ARMS"),
-            modT(t, LONG_ARMS, "Long Arms", "game arm-length method first, then the real controller transforms (Gorilla Tag / gtagmenu way, frame synced), then hand stretch. no headlock.", AdbInput.NONE),
+            modT(t, LONG_ARMS, "Long Arms", "stretches your arms so you can reach farther. In Gorilla Tag, use Long Arms in the Gorilla Tag menu instead.", AdbInput.NONE),
             modC(t, C_ARM, "Arm length", "slider: how far your hands reach.", ARM_LABELS, ARM_VALUES, 4),
             gameAct(t, RESET_ARMS, "Reset Arms", "puts arm length back to 1x and restores both hands."),
             info(t, "ar_i_note", "How it works")
@@ -184,9 +184,9 @@ object AdbMenu {
         val t = 2
         return listOf(
             sec(t, "PULL MOD"),
-            modT(t, PULL, "Pull Players", "pulls nearby players toward you while it is on. best effort: server controlled players may snap back.", AdbInput.NONE),
+            modT(t, PULL, "Pull Players", "pulls nearby players toward you while it is on. other players may snap back.", AdbInput.NONE),
             modC(t, C_PULL, "Pull strength", "slider: how hard players are pulled in.", PULL_LABELS, PULL_VALUES, 6),
-            gameAct(t, PULL_ALL, "Pull Everyone Now", "one strong pull on every player the game can see.", AdbInput.Y),
+            gameAct(t, PULL_ALL, "Pull Everyone Now", "pulls every nearby player toward you once.", AdbInput.Y),
             info(t, "pl_i_targets", "Players")
         )
     }
@@ -195,12 +195,12 @@ object AdbMenu {
         val t = 3
         return listOf(
             sec(t, "FLIPS"),
-            gameAct(t, BACKFLIP, "Backflip", "one smooth, fast backflip around your head. no headlock.", AdbInput.X),
+            gameAct(t, BACKFLIP, "Backflip", "one smooth, fast backflip around your head.", AdbInput.X),
             gameAct(t, FRONTFLIP, "Frontflip", "one smooth, fast frontflip around your head.", AdbInput.B),
             sec(t, "SPIN"),
             modT(t, CHAOS_SPIN, "Chaos Spin", "spins you on all three axes at once, fast.", AdbInput.NONE),
             modC(t, C_SPIN, "Spin speed", "slider: degrees per second on each axis.", SPIN_LABELS, SPIN_VALUES, 9),
-            gameAct(t, RESET_ROT, "Reset Rotation", "stops the spin and puts your rig back the way it was.")
+            gameAct(t, RESET_ROT, "Reset Rotation", "stops the spin and resets your rotation.")
         )
     }
 
@@ -629,8 +629,8 @@ object AdbMenu {
         if (!Root.ready()) {
             rootSeenReady = false
             if (attachNote.isBlank()) attachNote = if (gt)
-                "auto attach needs root. for Gorilla Tag, turn root on so gtagmenu.js wrist fly loads, or patch the game with this build."
-            else "auto attach needs root. patch a game with goldeneyes.js or attach live."
+                "auto attach needs root. for Gorilla Tag, turn root on so the Gorilla Tag menu can load, or patch the game with this build."
+            else "auto attach needs root. patch a game with the game menu, or attach live."
             return
         }
         val pid = Runtime.pidOf(pkg)
@@ -695,8 +695,8 @@ object AdbMenu {
             attachedPid = pid
             attachedPkg = pkg
             if (gt) {
-                attachNote = "attached gtagmenu.js - X/Start opens its panel; the game menu switches drive wrist fly + long arms"
-                notice("Gorilla Tag: gtagmenu.js attached (wrist fly + long arms, no headlock)")
+                attachNote = "Gorilla Tag menu attached - X/Start opens its panel; use the game menu switches for wrist fly and long arms"
+                notice("Gorilla Tag menu attached (wrist fly + long arms)")
             } else {
                 notice("Goldeneyes game menu attached to $pkg")
             }
@@ -899,14 +899,14 @@ object AdbMenu {
             else "not connected. open Ocular Migraine, then tap connect below."
         "st_i_game" -> when {
             lastGamePkg.isBlank() -> "none yet. start a game."
-            isGorillaTagPkg(lastGamePkg) -> "$lastGamePkg (Gorilla Tag: gtagmenu.js wrist fly + long arms)"
+            isGorillaTagPkg(lastGamePkg) -> "$lastGamePkg (Gorilla Tag menu: wrist fly + long arms)"
             else -> lastGamePkg
         }
         "st_i_attach" -> when {
             attachNote.isNotBlank() -> attachNote.take(120)
             attachedPid.isNotBlank() -> "attached to $attachedPkg (pid $attachedPid)"
-            autoAttach -> "auto attach on: goldeneyes.js for Unity games, gtagmenu.js for Gorilla Tag. it waits when root comes up inside a running game; tap attach menu now or restart the game (needs root or patch)"
-            else -> "auto attach off: patch a game with the game menu (Gorilla Tag auto-loads gtagmenu.js when on)"
+            autoAttach -> "auto attach on: game menu for supported games, Gorilla Tag menu for Gorilla Tag. it waits when root comes up inside a running game; tap attach menu now or restart the game (needs root or patch)"
+            else -> "auto attach off: patch a game with the game menu (Gorilla Tag loads its menu automatically when on)"
         }
         "st_i_config" -> configNote.ifBlank { "not sent yet" }
         "st_i_count" -> "$featureCount features"
