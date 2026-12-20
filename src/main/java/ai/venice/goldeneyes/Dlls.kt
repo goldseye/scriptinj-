@@ -40,6 +40,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+private fun loadOrder(idx: Int): String = when (idx) {
+    0 -> "loads 1st"
+    1 -> "loads 2nd"
+    2 -> "loads 3rd"
+    else -> "loads ${idx + 1}th"
+}
+
 /**
  * The dll loader screen. It loads dll mod files only: no game scripts are
  * attached here. Import .dll or .so native arm64 dll mods, pick the ones to
@@ -108,6 +115,10 @@ fun Dlls(
     Column(Modifier.fillMaxSize()) {
         Head("dll loader", onBack) {
             Row {
+                if (picked.isNotEmpty()) {
+                    Pill("clear", false) { onPicked(emptyList()) }
+                    Spacer(Modifier.width(7.dp))
+                }
                 Pill("import dll", false) { importer.launch(arrayOf("*/*")) }
                 Spacer(Modifier.width(7.dp))
                 Pill("patch a game", picked.isNotEmpty()) { onPatch() }
@@ -116,10 +127,10 @@ fun Dlls(
         Spacer(Modifier.height(10.dp))
         Text(
             "loads native dll mod files (.dll or .so arm64 libraries) when a patched game starts, like MelonLoader's mod loader, without using MelonLoader. " +
-                "import dll mods, pick the ones to load, then tap patch a game. this screen never attaches a game script: " +
-                "dll mods load at game start in a patched copy and are hidden from Tomahawk anti-cheat checks with the guard. " +
+                "import dll mods, pick them in the order they should load, then tap patch a game. the picked order is the load order. " +
+                "this screen never attaches a game script: dll mods load at game start in a patched copy and are hidden from Tomahawk anti-cheat checks with the guard. " +
                 "managed .NET .dll files need MelonLoader's .NET runtime and are refused with a message. " +
-                "each load logs '[ge] dll loaded' or '[ge] dll failed' in logcat.",
+                "if one dll fails, the other dll mods still load. each load logs '[ge] dll loaded' or '[ge] dll failed' in logcat.",
             color = pal.muted,
             fontSize = 11.sp
         )
@@ -174,7 +185,7 @@ fun Dlls(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    size + if (on) " - loads first" else " - tap to pick",
+                                    size + if (on) " - " + loadOrder(idx) else " - tap to pick",
                                     color = if (on) pal.gold else pal.muted,
                                     fontSize = 10.sp
                                 )

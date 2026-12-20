@@ -356,7 +356,7 @@
 
   const PW = 0.40, PH = 0.30, ROW_H = 0.026, ROW_GAP = 0.002;
   const ROWS = 5, VIEW_H = ROWS * ROW_H + (ROWS - 1) * ROW_GAP;
-  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v3.2';
+  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v3.3';
   const CHAR_SIZE = 0.0028;
   const PTR64 = Process.pointerSize === 8;
   const BOX = PTR64 ? 0x10 : 0x8;
@@ -1823,6 +1823,10 @@ mobSpawnEgg_grazingYak mobSpawnEgg_wasp mobSpawnEgg_bitingBat mobSpawnEgg_grazin
       { t: 'tog', label: 'AUTO TELEPORT', id: 'tele' },
       { label: 'MEGA JUMP', act: () => { const b = body(); if (!b || !b.rb) return bad('jump'); G.callSafe(m.vel, b.rb, [G.vec(0, 11 * S.jump, 0)]); say('jump'); } },
       { label: 'RANDOM ITEM', act: () => { const it = RAW[Math.floor(Math.random() * RAW.length)]; spawnId(it) ? say(human(it)) : bad('spawn'); } },
+      { label: 'SPAWN GLIDER', act: () => (spawnId('umbrellaGlider') ? say('glider') : bad('spawn')) },
+      { label: 'SPAWN GRAPPLE HOOK', act: () => (spawnId('grapplingHook') ? say('grapple') : bad('spawn')) },
+      { label: 'SPAWN BOMB', act: () => (spawnId('throwingBasicBomb') ? say('bomb') : bad('spawn')) },
+      { label: 'SPAWN DECOY', act: () => (spawnId('throwingDecoy') ? say('decoy') : bad('spawn')) },
       { label: 'RESET SLIDERS', act: () => { S.speed = 1; S.jump = 1; S.arms = 1; S.scale = 1; refresh(); } }
     ]);
     arrows();

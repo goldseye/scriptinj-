@@ -353,7 +353,7 @@
 
   const PW = 0.40, PH = 0.30, ROW_H = 0.026, ROW_GAP = 0.002;
   const ROWS = 5, VIEW_H = ROWS * ROW_H + (ROWS - 1) * ROW_GAP;
-  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v1.1';
+  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v1.2';
   const ESP_COLS = [
     { name: 'PINK', hex: '#FF1AD9', r: 1, g: 0.1, b: 0.85 },
     { name: 'CYAN', hex: '#00F0FF', r: 0, g: 0.94, b: 1 },
@@ -1218,6 +1218,34 @@
       if (!LAST_THREW) S.speedOut = null;
     }
   }
+  function tickGlide() {
+    if (!S.toggles.glide || S.toggles.fly || S.toggles.noclip) return;
+    const rb = playerRb();
+    if (!rb || !m.getVel || !m.vel) return;
+    const rv = G.callSafe(m.getVel, rb, []);
+    if (!rv || rv.isNull() || LAST_THREW) return;
+    const v = G.v3(rv);
+    if (v.y >= -1.6) return;
+    G.callSafe(m.vel, rb, [G.vec(v.x, -1.6, v.z)]);
+  }
+  function dash() {
+    const rb = playerRb();
+    const cam = camT();
+    if (rb && m.vel && cam) {
+      const f = fwdOf(cam);
+      const fl = Math.hypot(f.x, f.z) || 1;
+      G.callSafe(m.vel, rb, [G.vec((f.x / fl) * 11 * S.speed, 3.5 * S.jump, (f.z / fl) * 11 * S.speed)]);
+      if (!LAST_THREW) { S.speedOut = null; say('dash'); return true; }
+    }
+    const root = ensureRoot();
+    if (root && cam && m.setPos) {
+      const p = posOfT(root), f = fwdOf(cam);
+      const fl = Math.hypot(f.x, f.z) || 1;
+      if (moveRootTo(p.x + (f.x / fl) * 1.5, p.y + 0.15, p.z + (f.z / fl) * 1.5)) { say('dash'); return true; }
+    }
+    bad('dash');
+    return false;
+  }
   // Take the speed boost back out of the current velocity before clearing it.
   function resetSpeed() {
     if (S.speedApplied > 1.001 && S.speedOut && m.getVel && m.vel) {
@@ -1316,6 +1344,7 @@
     S.toggles.fly = false;
     S.toggles.noclip = false;
     S.toggles.plat = false;
+    S.toggles.glide = false;
     resetSpeed();
     S.jump = 1;
     S.gravMode = 'normal';
@@ -1773,7 +1802,9 @@
         else if (!on) applyNoclip(false);
       } },
       { t: 'tog', label: 'PLATFORM', id: 'plat', act: (on) => { if (!on) dropPlatforms(); } },
+      { t: 'tog', label: 'GLIDE (SLOW FALL)', id: 'glide' },
       { label: 'JUMP', act: () => jump() },
+      { label: 'DASH', act: () => dash() },
       { label: 'GRAVITY: ' + S.gravMode.toUpperCase(), act: () => cycleGravity() },
       { label: 'SET CHECKPOINT', act: () => setCheckpoint() },
       { label: 'GO TO CHECKPOINT', act: () => goCheckpoint() },
@@ -2092,6 +2123,7 @@
     }
     if (S.gravMode !== 'normal' || (S.gravApplied && S.gravApplied !== 'normal')) applyGravity(false);
     tickNoclip();
+    if (S.toggles.glide) tickGlide();
     if (S.speed > 1.001 || S.speedApplied > 1.001) tickSpeed();
     if (S.toggles.plat) platformTick(now);
   }

@@ -357,7 +357,7 @@
 
   const PW = 0.40, PH = 0.30, ROW_H = 0.026, ROW_GAP = 0.002;
   const ROWS = 5, VIEW_H = ROWS * ROW_H + (ROWS - 1) * ROW_GAP;
-  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v1.4';
+  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v1.5';
   const CHAR_SIZE = 0.0028;
   const PTR64 = Process.pointerSize === 8;
   const BOX = PTR64 ? 0x10 : 0x8;
@@ -711,6 +711,7 @@
     arsenalStore: ['Wardraft.Arsenal', 'ArsenalStore'],
     arsenalItem: ['Wardraft.Arsenal', 'ArsenalItemDefinition'],
     bundleGrants: ['Wardraft.Arsenal', 'BundleGrants'],
+    dmgProfile: ['Wardraft.Combat', 'DamageProfile'],
     hubVerdicts: ['Wardraft.Player', 'HubVerdicts'],
     backendBoot: ['Wardraft.Backend', 'BackendBoot'],
     hubVerdictLink: ['Wardraft.Network', 'HubVerdictLink']
@@ -808,7 +809,7 @@
     aimLatch: false, aimAt: 0, cAt: 0, tick: null, keys: {},
     rigNodes: [], ghostOwner: '', ghostAt: 0, panelScale: 1, selfGrav: false, platAt: 0,
     footTx: null, footDefault: '', footShown: '',
-    espAt: 0, espCol: 0, tinted: new Map(), tags: new Map(), wasActive: false
+    espAt: 0, espCol: 0, tinted: new Map(), tags: new Map(), wasActive: false, healthMax: 0
   };
   const T = () => THEMES[S.theme];
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -2606,6 +2607,56 @@
   }
   function dropPlatforms() { while (PLAT.length) kill1(PLAT.pop()); }
 
+  function realMaxHealth() {
+    const kd = vcls('dmgProfile');
+    if (kd) {
+      const ga = G.meth(kd, 'get_Active', 0);
+      if (ga) {
+        const a = G.callSafe(ga, null, []);
+        if (a && !a.isNull() && !LAST_THREW) {
+          const f = G.fld(kd, 'maxHealth');
+          const off = f ? G.off(f) : 0;
+          if (off > 0) {
+            try { const v = a.add(off).readS32(); if (v > 0 && v < 100000) return v; } catch (e) {}
+          }
+        }
+      }
+    }
+    return 0;
+  }
+  function localHealth() {
+    const k = vcls('pcs'); if (!k) return null;
+    const gh = G.meth(k, 'get_Health', 0);
+    const sh = G.meth(k, 'SetHealth', 1) || G.meth(k, 'set_Health', 1);
+    if (!gh || !sh) return null;
+    const p = S.localPtr || verifiedLocal();
+    if (!p || p.isNull()) return null;
+    const r = G.callSafe(gh, p, []);
+    if (!r || r.isNull() || LAST_THREW) return null;
+    const hp = G.int(r);
+    if (!isFinite(hp) || hp < 0) return null;
+    return { p: p, get: gh, set: sh, hp: hp };
+  }
+  function writeHealth(h, hp) {
+    G.callSafe(h.set, h.p, [G.i32(hp)]);
+    return !LAST_THREW;
+  }
+  function healthMax() {
+    const h = localHealth();
+    if (!h || h.hp <= 0) return 0;
+    const real = realMaxHealth();
+    const top = real > 0 ? real : Math.max(100, h.hp);
+    if (S.healthMax <= 0 || h.hp > S.healthMax) S.healthMax = top;
+    return S.healthMax;
+  }
+  function applyHealthMods() {
+    if (!S.toggles.god) return;
+    const h = localHealth(); if (!h || h.hp <= 0) return;
+    const real = realMaxHealth();
+    const top = real > 0 ? real : Math.max(100, h.hp);
+    if (S.healthMax <= 0 || h.hp > S.healthMax) S.healthMax = top;
+    if (h.hp < S.healthMax) writeHealth(h, S.healthMax);
+  }
   function modsOn() {
     // Persistent mods count as active even when every toggle is off, so
     // speed, scale and gravity still settle after the menu closes or panic.
@@ -2630,7 +2681,7 @@
     if (S.toggles.plat && now - (S.platAt || 0) > 120) { S.platAt = now; platform(); }
     if (S.toggles.tele && !S.open && now - (S.teleAt || 0) > 420) { S.teleAt = now; teleToAim(); }
     ghostSync(now);
-    speed(); scaleBody(); applyWeaponMods();
+    speed(); scaleBody(); applyWeaponMods(); applyHealthMods();
   }
 
   // --------------------------------------------------------------------- ESP
@@ -3466,6 +3517,17 @@
         if (!noclip(on)) { S.toggles.noclip = false; bad('noclip'); }
       } },
       { t: 'tog', label: 'NO GRAVITY', id: 'noGrav' },
+      { t: 'tog', label: 'GOD MODE', id: 'god', act: (on) => {
+        if (on && !healthMax()) { S.toggles.god = false; bad('health'); }
+        else if (on) say('god mode');
+      } },
+      { label: 'REFILL HEALTH', act: () => {
+        const h = localHealth(); if (!h || h.hp <= 0) { bad('health'); return; }
+        const real = realMaxHealth();
+        const top = real > 0 ? real : Math.max(100, h.hp);
+        if (S.healthMax <= 0 || h.hp > S.healthMax) S.healthMax = top;
+        if (writeHealth(h, S.healthMax)) say('health ' + S.healthMax); else bad('health');
+      } },
       { t: 'tog', label: 'PLATFORM', id: 'plat', act: (on) => { if (!on) dropPlatforms(); } },
       { label: 'MEGA JUMP', act: () => {
         const b = body(); if (!b || !b.rb) return bad('jump');

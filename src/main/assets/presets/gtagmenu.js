@@ -357,7 +357,7 @@
 
   const PW = 0.40, PH = 0.30, ROW_H = 0.026, ROW_GAP = 0.002;
   const ROWS = 5, VIEW_H = ROWS * ROW_H + (ROWS - 1) * ROW_GAP;
-  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v2.3';
+  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v2.4';
   const TOUCH_R = 0.85, TOUCH_CD = 450, AIM_DEG = 13, AIM_MAX = 30, AIM_CD = 350;
   const CHAR_SIZE = 0.0028, LIST_W = PW - 0.06;
   const PTR64 = Process.pointerSize === 8;
@@ -987,7 +987,13 @@
     return null;
   }
   function posOf(o) { const t = tfAny(o); return t ? G.v3(G.callSafe(m.pos, t, [])) : { x: 0, y: 0, z: 0 }; }
-  function fwdOf(o) { const t = tfAny(o); return t ? G.v3(G.callSafe(m.fwd, t, [])) : { x: 0, y: 0, z: 1 }; }
+  function fwdOf(o) {
+    if (!o) return { x: 0, y: 0, z: 1 };
+    let t = tfAny(o);
+    if (!t || t.isNull()) t = o;
+    const r = G.callSafe(m.fwd, t, []);
+    return r && !r.isNull() && !LAST_THREW ? G.v3(r) : { x: 0, y: 0, z: 1 };
+  }
   function camT() {
     if (!m.main) return null;
     const c = G.callSafe(m.main, null, []);
@@ -1423,6 +1429,27 @@
     const sp = S.flySpeed > 0 ? S.flySpeed : 3.2 * Math.max(1, S.speed || 1);
     G.callSafe(m.vel, b.rb, [G.vec(f.x * sp, f.y * sp, f.z * sp)]);
   }
+  function tickGlide() {
+    if (!S.toggles.glide || S.toggles.fly || S.toggles.noclip) return;
+    const b = body(); if (!b || !b.rb || !m.getVel || !m.vel) return;
+    const rv = G.callSafe(m.getVel, b.rb, []);
+    if (!rv || rv.isNull() || LAST_THREW) return;
+    const v = G.v3(rv);
+    if (v.y >= -1.6) return;
+    G.callSafe(m.vel, b.rb, [G.vec(v.x, -1.6, v.z)]);
+  }
+  function dash() {
+    const b = body();
+    const c = camT();
+    if (b && b.rb && m.vel && c) {
+      const f = fwdOf(c);
+      const fl = Math.hypot(f.x, f.z) || 1;
+      const sp = Math.max(1, S.speed || 1), jp = Math.max(1, S.jump || 1);
+      G.callSafe(m.vel, b.rb, [G.vec((f.x / fl) * 11 * sp, 3.5 * jp, (f.z / fl) * 11 * sp)]);
+      say('dash'); return true;
+    }
+    say('no dash'); return false;
+  }
   function installArmHook() {
     if (S.armHooked || !GC.Player || typeof Interceptor === 'undefined') return;
     const now = Date.now();
@@ -1471,6 +1498,7 @@
     if (S.toggles.plat && now - (S.platAt || 0) > 120) { S.platAt = now; platform(); }
     if (S.toggles.tele && !S.open && now - (S.teleAt || 0) > 420) { S.teleAt = now; teleToAim(); }
     ghostSync(now);
+    if (S.toggles.glide) tickGlide();
     speed();
     rigScaleTick(false);
   }
@@ -1738,9 +1766,11 @@
       { t: 'sld', label: 'JUMP x' + S.jump.toFixed(1), key: 'jump', val: (S.jump - 1) / 3,
         act: (f) => { S.jump = 1 + f * 3; }, fmt: (f) => 'JUMP x' + (1 + f * 3).toFixed(1) },
       { t: 'tog', label: 'NOCLIP', id: 'noclip', act: (on) => { if (!on) noclip(false); } },
+      { t: 'tog', label: 'GLIDE (SLOW FALL)', id: 'glide' },
       { t: 'tog', label: 'PLATFORM', id: 'plat', act: (on) => { if (!on) dropPlatforms(); } },
       { t: 'tog', label: 'AUTO TELEPORT', id: 'tele' },
       { label: 'MEGA JUMP', act: () => megaJump() },
+      { label: 'DASH', act: () => dash() },
       { label: 'RESET SLIDERS', act: () => {
         S.speed = 1; S.jump = 1; refresh();
       } }

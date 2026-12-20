@@ -373,7 +373,7 @@
   'use strict';
   if (globalThis.__GOLDENEYES_MENU) { try { globalThis.__GOLDENEYES_MENU.dispose(); } catch (e) {} }
 
-  const VERSION = 'v3.3';
+  const VERSION = 'v3.4';
   const PW = 0.46, PH = 0.37, VIS = 6, STEP = 0.036;
   const ROW_W = PW - 0.06, ROW_H = 0.030, ROW0_Y = 0.077;
   const TAB_W = (PW - 0.06 - 5 * 0.004) / 6;
@@ -390,7 +390,7 @@
   const CODE_TAG = { 0: '-', 1: 'RT', 2: 'LT', 3: 'RG', 4: 'LG', 5: 'A', 6: 'B', 7: 'X', 8: 'Y', 9: 'RS', 10: 'LS', 11: 'RT+LT' };
 
   // Feature ids match AdbMenu.kt / goldeneyes.js.
-  const MOD_KEYS = ['vel_fly', 'orbit', 'noclip', 'long_arms', 'pull', 'chaos_spin'];
+  const MOD_KEYS = ['vel_fly', 'orbit', 'noclip', 'glide', 'long_arms', 'pull', 'chaos_spin'];
   const VAL_KEYS = ['c_dir', 'c_speed', 'c_orbit', 'c_tp', 'c_arm', 'c_pull', 'c_spin'];
   const KEY_KEYS = ['vel_fly', 'orbit', 'tp_up', 'tp_fwd', 'tp_wall', 'noclip', 'long_arms', 'pull', 'pull_all', 'backflip', 'frontflip', 'chaos_spin', 'reset_move', 'reset_arms', 'reset_rot'];
   const DEF_KEY = { vel_fly: 1, orbit: 0, tp_up: 2, tp_fwd: 3, tp_wall: 4, noclip: 0, long_arms: 0, pull: 0, pull_all: 8, backflip: 7, frontflip: 6, chaos_spin: 0, reset_move: 0, reset_arms: 0, reset_rot: 0 };
@@ -415,7 +415,7 @@
     dead: false, open: false, tab: 0, scroll: 0, maxScroll: 0, hover: -1, hold: false, clickAt: 0, scrollAt: 0, dragId: '',
     rows: [], tracked: [], panel: null, bg: null, footTx: null, footShown: '', footDefault: '',
     keys: {}, openKey: 5,
-    tog: { vel_fly: false, orbit: false, noclip: false, long_arms: false, pull: false, chaos_spin: false, money_lock: false },
+    tog: { vel_fly: false, orbit: false, noclip: false, glide: false, long_arms: false, pull: false, chaos_spin: false, money_lock: false },
     val: { c_dir: 0, c_speed: 8, c_orbit: 2.5, c_tp: 5, c_arm: 2, c_pull: 8, c_spin: 360 },
     key: { vel_fly: 1, orbit: 0, tp_up: 2, tp_fwd: 3, tp_wall: 4, noclip: 0, long_arms: 0, pull: 0, pull_all: 8, backflip: 7, frontflip: 6, chaos_spin: 0, reset_move: 0, reset_arms: 0, reset_rot: 0 },
     cfgPaths: null, cfgPath: '', cfgRaw: '', cfgAt: 0, cfgLoads: 0, cfgCmdN: 0, cfgErrAt: 0,
@@ -1483,7 +1483,7 @@
       tpMove((f.x / len) * a, (f.y / len) * a, (f.z / len) * a, true);
     }
     function resetMove() {
-      S.tog.vel_fly = false; S.tog.orbit = false; S.tog.noclip = false;
+      S.tog.vel_fly = false; S.tog.orbit = false; S.tog.noclip = false; S.tog.glide = false;
       S.orbitC = null;
       restoreWall();
       restoreNoclip();
@@ -3421,6 +3421,8 @@
           actRow('TELEPORT THROUGH WALLS', tpWall, keyTagFor('tp_wall')),
           sliderRow('TELEPORT AMOUNT', 'c_tp'),
           tglRow('NOCLIP', 'noclip'),
+          tglRow('GLIDE', 'glide'),
+          actRow('DASH', dash),
           actRow('RESET MOVEMENT', resetMove)
         ];
       }
@@ -3627,7 +3629,7 @@
       if (id === 'unload') { dispose(); return; }
     }
     function panic() {
-      S.tog.vel_fly = false; S.tog.orbit = false; S.tog.noclip = false;
+      S.tog.vel_fly = false; S.tog.orbit = false; S.tog.noclip = false; S.tog.glide = false;
       S.tog.long_arms = false; S.tog.pull = false; S.tog.chaos_spin = false;
       S.orbitC = null; S.pullBurstUntil = 0;
       try { restoreArms(); } catch (e) {}
@@ -3722,6 +3724,36 @@
         if (!ls || !rs) S.keys.panic = false;
       }
     }
+    function tickGlide() {
+      if (!S.tog.glide || S.open || S.isGtag || S.tog.vel_fly || S.tog.noclip) return;
+      const rb = playerRb();
+      if (!rb || !m.getVel || !m.vel) return;
+      const rv = G.callSafe(m.getVel, rb, []);
+      if (!rv || rv.isNull() || LAST_THREW) return;
+      const v = G.v3(rv);
+      if (v.y >= -1.6) return;
+      G.callSafe(m.vel, rb, [G.vec(v.x, -1.6, v.z)]);
+    }
+    function dash() {
+      if (S.isGtag) { say('Gorilla Tag: use gtagmenu.js wrist fly'); return false; }
+      const rb = playerRb();
+      const c = camT();
+      if (rb && m.vel && c) {
+        const f = fwdOf(c);
+        const fl = Math.hypot(f.x, f.z) || 1;
+        G.callSafe(m.vel, rb, [G.vec((f.x / fl) * 11, 3.5, (f.z / fl) * 11)]);
+        if (!LAST_THREW) { say('dash'); return true; }
+      }
+      const root = ensureRoot();
+      if (root && c && m.setPos) {
+        const p = posOfT(root), f = fwdOf(c);
+        const fl = Math.hypot(f.x, f.z) || 1;
+        G.callSafe(m.setPos, root, [G.vec(p.x + (f.x / fl) * 1.5, p.y + 0.15, p.z + (f.z / fl) * 1.5)]);
+        if (!LAST_THREW) { zeroVel(true); say('dash'); return true; }
+      }
+      say('no dash');
+      return false;
+    }
     function tickMods(now) {
       const dt = deltaTime();
       // Key edges for one-shot actions and toggle keys when the panel is closed.
@@ -3771,6 +3803,7 @@
         tickSpin(dt);
       }
       tickArms();
+      tickGlide();
       tickNoclip(now);
       tickWall(now);
       tickPull(now);
