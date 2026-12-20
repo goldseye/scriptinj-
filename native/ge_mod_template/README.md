@@ -24,7 +24,7 @@ Rename the output to `ge_mod_template.dll` if you want a `.dll` file name.
 
 1. Copy the built file to the headset.
 2. Open **DLL mods** in Goldeneyes and tap **import dll**.
-3. Pick the file so it shows in the list. Picked files load in list order.
+3. Tap each file you want to pick. Picked files load in the order you pick them: the first pick loads first.
 4. Tap **patch a game**, pick the game, and install the modded copy.
 5. Start the patched game. The app log (logcat) shows `[ge] dll loaded` or
    `[ge] dll failed`; this template also logs `ge_mod_template`.

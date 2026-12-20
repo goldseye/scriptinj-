@@ -549,6 +549,7 @@ fun App(ctx: Context) {
                                                     if (root == Root.St.READY || link.connected) {
                                                         mode = 2
                                                         pickScripts = listOf(defaultName)
+                                                        pickMods = emptyList()
                                                         pickAuto = true
                                                         pickInstall = true
                                                         pickFilter = ""
@@ -758,6 +759,7 @@ fun App(ctx: Context) {
                                                     mode = 1
                                                     pickAuto = false
                                                     pickScripts = listOf(name)
+                                                    pickMods = emptyList()
                                                     pickInstall = installAfter
                                                     pickFilter = ""
                                                     pickHint = ""
@@ -768,6 +770,7 @@ fun App(ctx: Context) {
                                                         mode = 2
                                                         pickAuto = false
                                                         pickScripts = listOf(name)
+                                                        pickMods = emptyList()
                                                         pickInstall = true
                                                         pickFilter = ""
                                                         pickHint = ""
@@ -851,6 +854,7 @@ fun App(ctx: Context) {
                                             mode = 1
                                             pickAuto = false
                                             pickScripts = listOf("goldeneyes.js")
+                                            pickMods = emptyList()
                                             pickInstall = installAfter
                                             pickFilter = ""
                                             pickHint = "Gorilla Tag: the game menu loads gtagmenu.js (wrist fly + long arms); goldeneyes.js GT mode works too"

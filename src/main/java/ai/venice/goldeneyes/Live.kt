@@ -306,13 +306,13 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
         try {
             var doneNote = ""
             pipeline(ctx, Options(t, lastBody, Prefs.stealth(ctx), Prefs.delay(ctx), true)).collect { p ->
-                if (p.note.isNotBlank()) status = p.stage.label
+                if (p.note.isNotBlank()) status = p.note
                 if (p.stage == Stage.DONE) doneNote = p.note
             }
             val ok = doneNote.startsWith("done")
             failed = !ok
-            status = if (ok) "Done. ${t.label} now has a modded copy." else "Could not build the copy: ${doneNote.ifBlank { "unknown error" }}"
-            LastRun.save(ctx, "patch", t.label, ok, status + if (lastPreset.isNotBlank()) "  ·  $lastPreset" else "")
+            status = doneNote.ifBlank { if (ok) "Done. ${t.label} now has a modded copy." else "Could not build the copy: no reason given" }
+            LastRun.save(ctx, "patch", t.label, ok, doneNote + if (lastPreset.isNotBlank()) "  ·  $lastPreset" else "")
             fire(if (ok) SoundKind.OK else SoundKind.BAD)
         } catch (e: CancellationException) {
             throw e

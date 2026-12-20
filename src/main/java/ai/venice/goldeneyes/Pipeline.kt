@@ -210,7 +210,8 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = channelFlow {
         val body = guardPrelude(
             ctx,
             guardScript(pkg, certBytes, o.delay, o.stealth, true, orig, modFiles.map { it.first }),
-            o.script
+            o.script,
+            native = o.mods.isNotEmpty()
         )
         val script = File(libDir, "libhook.so")
         script.writeText(withJavaBridge(ctx, body))

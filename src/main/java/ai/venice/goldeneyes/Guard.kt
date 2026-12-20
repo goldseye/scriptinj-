@@ -2867,8 +2867,7 @@ function geModsLoad(engine) {
     } catch (e) {}
   }
   if (!dir) {
-    try { console.log('[ge] dll loader: native library folder not found'); } catch (e) {}
-    return;
+    try { console.log('[ge] dll loader: native library folder not found; trying system load'); } catch (e) {}
   }
   let ok = 0, failed = 0;
   for (let i = 0; i < GE_MODS.length; i++) {
@@ -2876,11 +2875,15 @@ function geModsLoad(engine) {
     const path = dir + '/lib' + name + '.so';
     let loaded = false;
     let first = '';
-    try {
-      geWithInternal(function () { Module.load(path); });
-      loaded = true;
-    } catch (e) {
-      first = String(e);
+    if (dir) {
+      try {
+        geWithInternal(function () { Module.load(path); });
+        loaded = true;
+      } catch (e) {
+        first = String(e);
+      }
+    }
+    if (!loaded) {
       try {
         geWithInternal(function () {
           const S = Java.use('java.lang.System');
@@ -2889,7 +2892,7 @@ function geModsLoad(engine) {
         loaded = true;
       } catch (e2) {
         failed++;
-        try { console.log('[ge] dll failed ' + name + ': ' + first + ' | ' + e2); } catch (e3) {}
+        try { console.log('[ge] dll failed ' + name + ': ' + (first ? first + ' | ' : '') + e2); } catch (e3) {}
       }
     }
     if (loaded) {

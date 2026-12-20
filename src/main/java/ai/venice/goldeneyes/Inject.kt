@@ -400,13 +400,14 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
                 status = "Building a modded copy of ${t.label}..."
                 var doneNote = ""
                 pipeline(ctx, Options(t, body, Prefs.stealth(ctx), Prefs.delay(ctx), true, chosenMods)).collect { p ->
-                    if (p.note.isNotBlank()) status = p.stage.label
+                    if (p.note.isNotBlank()) status = p.note
                     if (p.stage == Stage.DONE) doneNote = p.note
                 }
                 val ok = doneNote.startsWith("done")
                 failed = !ok
-                status = if (ok) "Done. ${t.label} now has a modded copy." else "Could not build the copy: ${doneNote.ifBlank { "unknown error" }}"
-                LastRun.save(ctx, "patch", t.label, ok, doneNote + if (chosen.isNotEmpty()) "  ·  " + chosen.joinToString(" + ") else "")
+                status = doneNote.ifBlank { if (ok) "Done. ${t.label} now has a modded copy." else "Could not build the copy: no reason given" }
+                val extra = (chosen + chosenMods).joinToString(" + ")
+                LastRun.save(ctx, "patch", t.label, ok, doneNote + if (extra.isNotEmpty()) "  ·  $extra" else "")
                 fire(if (ok) SoundKind.OK else SoundKind.BAD)
             } catch (e: CancellationException) {
                 throw e

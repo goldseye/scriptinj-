@@ -194,7 +194,7 @@ fun certFile(ctx: Context, pkg: String): File = File(ctx.filesDir, "origcert-$pk
 // The anti-ban layer, loaded before every guarded script (live attach, spawn,
 // inject and patched copies). It is a no-op when a shipped script already
 // carries the same layer, because both share the __GE_ANTIBAN global.
-// Guard-only payloads without a script do not load it.
+// Guard-only stock payloads do not load it; a patched copy with DLL mods does.
 fun antiBanLayer(ctx: Context): String =
     runCatching { ctx.assets.open("antiban.js").use { it.readBytes().toString(Charsets.UTF_8) } }.getOrDefault("")
 
@@ -211,10 +211,11 @@ fun antiBanWrap(ctx: Context, script: String): String {
 }
 
 // Joins the guarded payload in order: guard, anti-ban, Tomahawk, script.
-// A guard-only payload (empty script or extras = false) carries only the
-// hiding guard: stock game launches must not load anti-cheat or mod layers.
-fun guardPrelude(ctx: Context, guard: String, script: String, extras: Boolean = true): String {
-    val withExtras = extras && script.isNotBlank()
+// A guard-only payload (extras = false, or empty script with no DLL mods)
+// carries only the hiding guard: stock game launches must not load
+// anti-cheat or mod layers. DLL-only patched copies keep those layers.
+fun guardPrelude(ctx: Context, guard: String, script: String, extras: Boolean = true, native: Boolean = false): String {
+    val withExtras = extras && (script.isNotBlank() || native)
     val antiban = if (withExtras) antiBanLayer(ctx) else ""
     val bypass = if (withExtras) tomahawkBypass(ctx) else ""
     return guard + "\n" +
