@@ -317,10 +317,12 @@ internal class CleanupEngine(private val appCtx: Context) {
                     if (!spawnVisibleSeen.contains(fi.pid)) {
                         // A cold start needs time before the game window shows. Big
                         // games can load for a long time. Kept injectors are left
-                        // alone while their process runs; a mod start gets 60
-                        // seconds to show its window.
-                        val other = vis.firstOrNull { it != ctx.packageName && it != fi.targetPkg && !isShellPkg(it) }
-                        if (!keep && (other != null || now - first > 60000L)) {
+                        // alone while their process runs. A spawn injector keeps
+                        // the app frozen until it resumes it, so never kill it just
+                        // because another app was still on screen during startup:
+                        // that leaves the app unlaunched. It gets 60 seconds to
+                        // show its window.
+                        if (!keep && now - first > 60000L) {
                             killInjector(fi)
                             spawnFirstSeen.remove(fi.pid)
                             miss.remove(key)

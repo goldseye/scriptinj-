@@ -171,8 +171,9 @@
     for (var f = 1; f < w.length; f++) {
       if ((w[f] === 'free' || w[f] === 'less') && (has(NEG, w[f - 1]) || has(COUNT, w[f - 1]))) return 1;
     }
-    // NoBans, NoStrikes, IsNotBanned and IsUnbanned must answer true.
-    if (negated(prev) && (has(NEG, last) || has(COUNT, last) || has(POS, last))) return has(POS, last) ? 0 : 1;
+    // NoBans, NoStrikes, NoActiveBan, IsNotPlayerBanned and IsUnbanned must answer true.
+    var negNear = negated(prev) || (w.length > 2 && negated(w[w.length - 3]));
+    if (negNear && (has(NEG, last) || has(COUNT, last) || has(POS, last))) return has(POS, last) ? 0 : 1;
     if (has(COUNT, last)) return 0;
     if (last === 'count' || last === 'total' || last === 'score' || last === 'level' || last === 'points') {
       for (var c = 0; c < w.length - 1; c++) if (has(COUNT, w[c]) || has(NEG, w[c])) return 0;
@@ -926,7 +927,16 @@
   // Active is the normal mask. All / Touch are fallbacks for builds that do
   // not report the active controller. The mask that works is tried first.
   const OVR_MASKS = [-2147483648, -1, 3];
+  let heldAt = 0, heldMap = new Map();
   function held(k) {
+    const t = Date.now();
+    if (t !== heldAt) { heldAt = t; heldMap.clear(); }
+    if (heldMap.has(k)) return heldMap.get(k);
+    const v = heldRaw(k);
+    heldMap.set(k, v);
+    return v;
+  }
+  function heldRaw(k) {
     const bit = B[k];
     if (!bit) return false;
     if (m.oGet) {
@@ -942,6 +952,10 @@
     if (IN && m.key && LEGACY[k] !== undefined) {
       const r = G.callSafe(m.key, null, [G.i32(LEGACY[k])]);
       if (r && !r.isNull() && !LAST_THREW && G.bool(r)) return true;
+      if (k === 'menu') {
+        const rx = G.callSafe(m.key, null, [G.i32(352)]);
+        if (rx && !rx.isNull() && !LAST_THREW && G.bool(rx)) return true;
+      }
     }
     return false;
   }
@@ -4481,7 +4495,7 @@
       f = G.callSafe(m.font, null, [js, G.i32(size)]);
       if (f && !f.isNull() && !LAST_THREW) break;
     }
-    if (!f || f.isNull()) f = null;
+    if (!f || f.isNull() || LAST_THREW) return null;
     FONTS.set(size, f);
     return f;
   }
@@ -5117,7 +5131,7 @@
         { t: 'note', label: 'HOME has every mod category.' },
         { t: 'note', label: 'MOVE, VISUAL, PLAYER and SETTINGS are on the bottom bar.' },
         { t: 'note', label: 'ENABLED MODS shows every mod that is on.' },
-        { t: 'note', label: 'Rows with N/A are WVR mods that need native code.' },
+        { t: 'note', label: 'Rows with N/A are WVR mods that are not available yet.' },
         { t: 'sec', label: 'NOTES' },
         { t: 'note', label: 'Golden Client ' + VERSION + ' · WVR menu port for Gilla.' },
         { t: 'note', label: 'All hooks use Gilla game classes and redraw each tick.' }
@@ -5334,8 +5348,8 @@
     const now = Date.now();
     const closed = !S.open;
     if (closed) {
-      if (S.toggles.fly6) flyTick('lt'); else flyLt = held('lt');
-      if (S.toggles.jetpack) flyTick('rg'); else flyRg = held('rg');
+      if (S.toggles.fly6) flyTick('lt'); else flyLt = false;
+      if (S.toggles.jetpack) flyTick('rg'); else flyRg = false;
       if (S.toggles.grapple && !(S.toggles.fly6 && held('lt'))) tickGrapple();
       if (S.toggles.portals) tickPortals();
     } else {
@@ -5379,6 +5393,8 @@
     try { clearInterval(S.tick); } catch (e) {}
     try { panic(); } catch (e) {}
     try { clearTracked(); } catch (e) {}
+    for (const f of FONTS.values()) { try { G.callSafe(m.destroy, null, [f]); } catch (e) {} }
+    FONTS.clear();
     try { if (S.bg) kill1(S.bg); } catch (e) {}
     try { if (S.panel) kill1(S.panel); } catch (e) {}
     S.panel = null; S.bg = null; S.content = null; S.statusTop = null;

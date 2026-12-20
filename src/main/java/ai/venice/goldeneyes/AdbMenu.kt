@@ -3,6 +3,7 @@ package ai.venice.goldeneyes
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.provider.Settings
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -236,7 +237,7 @@ object AdbMenu {
             propOn(t, D_LATELATCH, "Late Latch Pose", "lowest input lag.", "debug.oculus.twPoseLateLatch"),
             propOn(t, D_GPU5, "Allow GPU Level 5", "unlocks the top GPU step.", "debug.oculus.allowGPU5"),
             sec(t, "PROXIMITY"),
-            shellAct(t, D_PROX_OFF, "Disable Proximity Sensor", "keeps the screen awake while the headset is off your head (ADB broadcast).",
+            shellAct(t, D_PROX_OFF, "Disable Proximity Sensor", "keeps the screen awake while the headset is off your head.",
                 "am broadcast -a com.oculus.vrpowermanager.prox_close"),
             shellAct(t, D_PROX_ON, "Enable Proximity Sensor", "turns the normal proximity sensor back on.",
                 "am broadcast -a com.oculus.vrpowermanager.automation_disable")
@@ -247,23 +248,23 @@ object AdbMenu {
         val t = 5
         return listOf(
             sec(t, "STATUS"),
-            info(t, "st_i_conn", "ADB shell"),
+            info(t, "st_i_conn", "Connection"),
             info(t, "st_i_ocular", "Ocular Migraine"),
             info(t, "st_i_game", "Game link"),
-            info(t, "st_i_attach", "In-game script"),
+            info(t, "st_i_attach", "Game menu"),
             info(t, "st_i_config", "Config"),
             info(t, "st_i_count", "Features"),
             info(t, "st_i_build", "Build"),
             sec(t, "OCULAR MIGRAINE"),
-            shellAct(t, ST_OCULAR, "Connect Ocular Migraine ADB", "uses the localhost:5555 port Ocular Migraine opens. open Ocular Migraine, tap here, and accept the USB debugging prompt in the headset once."),
+            shellAct(t, ST_OCULAR, "Connect Ocular Migraine", "uses the connection that Ocular Migraine opens. Open Ocular Migraine, tap here, and accept the headset prompt once."),
             sec(t, "RESET"),
-            shellAct(t, ST_FIX_HEADLOCK, "Fix Stuck Headlock", "clears every headlock and scale prop in case an old menu left your view locked."),
-            shellAct(t, ST_RESET_PROPS, "Reset All Props", "turns display, vision and guardian props back to normal."),
-            shellAct(t, ST_RESET_ALL, "Full Reset", "turns every switch off, resets props and pushes a clean config to the game."),
-            sec(t, "SHELL"),
-            shellAct(t, ST_RECONNECT, "Reconnect Shell", "re-opens the root, wireless or Ocular Migraine shell."),
-            shellAct(t, ST_ATTACH, "Attach Menu Now", "injects the menu into the running game now, even if root came up while the game was already open."),
-            shellAct(t, ST_OVERLAY_OFF, "Turn Off Menu", "stops the Goldeneyes game menu and unloads the injected script.")
+            shellAct(t, ST_FIX_HEADLOCK, "Fix Stuck Headlock", "clears old headlock and scale settings in case an old menu left your view locked."),
+            shellAct(t, ST_RESET_PROPS, "Reset All Settings", "turns display, vision and boundary settings back to normal."),
+            shellAct(t, ST_RESET_ALL, "Full Reset", "turns every switch off, resets settings, and sends a clean setup to the game."),
+            sec(t, "CONNECTION"),
+            shellAct(t, ST_RECONNECT, "Reconnect", "reconnects the root, wireless debugging, or Ocular Migraine link."),
+            shellAct(t, ST_ATTACH, "Attach Menu Now", "adds the game menu to the running game now, even if root turned on after the game opened."),
+            shellAct(t, ST_OVERLAY_OFF, "Turn Off Menu", "stops the Goldeneyes game menu and removes it from the game.")
         )
     }
 
@@ -280,6 +281,7 @@ object AdbMenu {
     val enabledFlow = MutableStateFlow(false)
     val overlayVisible = MutableStateFlow(false)
     val notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val badNotices = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
     @Volatile private var lastGamePkg = ""
     @Volatile private var lastPushedJson = ""
@@ -293,6 +295,7 @@ object AdbMenu {
     @Volatile private var lastSyncAt = 0L
     @Volatile private var rootSeenReady = false
     @Volatile private var preRootPid = ""
+    @Volatile private var sawRootOff = false
     @Volatile private var shuttingDown = false
     private val syncing = AtomicBoolean(false)
     private val syncGate = Mutex()
@@ -304,6 +307,7 @@ object AdbMenu {
     private fun prefs() = prefs(appCtx)
     private fun bump() { prefRev.value = prefRev.value + 1 }
     fun notice(msg: String) { notices.tryEmit(msg) }
+    fun noticeBad(msg: String) { badNotices.tryEmit(msg) }
 
     val openKey: Int get() = prefs()?.getInt("open_key", AdbInput.A) ?: AdbInput.A
     val autoAttach: Boolean get() = prefs()?.getBoolean("auto_attach", true) ?: true
@@ -319,6 +323,7 @@ object AdbMenu {
         AdbSh.listener = { st -> onShell(st.connected) }
         rootSeenReady = false
         preRootPid = ""
+        sawRootOff = false
         bump()
     }
 
@@ -336,8 +341,17 @@ object AdbMenu {
         if (ok) {
             AdbSh.exec(HEADLOCK_OFF)
             kickSync()
-        } else notice(AdbSh.state.value.note)
+        } else noticeBad(AdbSh.state.value.note)
         return ok
+    }
+
+    /** Clears the on state when the foreground service cannot start. */
+    fun markServiceFailed(ctx: Context) {
+        val c = ctx.applicationContext
+        enabled = false
+        enabledFlow.value = false
+        shuttingDown = true
+        prefs(c)?.edit()?.putBoolean("enabled", false)?.apply()
     }
 
     fun disable(ctx: Context) {
@@ -611,6 +625,7 @@ object AdbMenu {
         // coming up inside a running game never auto injects a script into it.
         if (!Root.ready()) {
             rootSeenReady = false
+            sawRootOff = true
             val rp = runningPidViaAdb(pkg)
             if (rp.isNotBlank()) preRootPid = "$pkg:$rp"
         }
@@ -623,14 +638,15 @@ object AdbMenu {
         if (gameFg && autoAttach) runCatching { autoAttach(c, pkg) }
     }
 
-    private suspend fun autoAttach(ctx: Context, pkg: String) {
+    private suspend fun autoAttach(ctx: Context, pkg: String, manual: Boolean = false) {
         if (!Root.ready()) runCatching { TempRoot.refresh(ctx) }
         val gt = isGorillaTagPkg(pkg)
         if (!Root.ready()) {
             rootSeenReady = false
+            sawRootOff = true
             if (attachNote.isBlank()) attachNote = if (gt)
-                "auto attach needs root. for Gorilla Tag, turn root on so the Gorilla Tag menu can load, or patch the game with this build."
-            else "auto attach needs root. patch a game with the game menu, or attach live."
+                "Auto menu needs root. For Gorilla Tag, turn root on so the Gorilla Tag menu can load, or build the game with this menu."
+            else "Auto menu needs root. Build the game with the game menu, or tap Attach Menu Now."
             return
         }
         val pid = Runtime.pidOf(pkg)
@@ -644,12 +660,13 @@ object AdbMenu {
         val key = "$pkg:$pid"
         if (!rootSeenReady) {
             rootSeenReady = true
-            if (preRootPid.isBlank()) preRootPid = key
+            // Only treat the game as pre-existing when root was off before.
+            if (preRootPid.isBlank() && sawRootOff) preRootPid = key
         }
         if (preRootPid == key) {
             // Root came up while this game was already running. Do not inject
             // a script into it; wait for a fresh launch or an explicit tap.
-            attachNote = "root came up while $pkg was already running. no script was injected; tap attach menu now, or restart the game."
+            attachNote = "Root turned on while $pkg was already open. Nothing was added; tap Attach Menu Now, or restart the game."
             return
         }
         if (preRootPid.isNotBlank()) preRootPid = ""
@@ -664,14 +681,39 @@ object AdbMenu {
         if (now() - attachTryAt < 15000) return
         if (patchedInstalled(ctx, pkg)) {
             if (attachNote.isBlank()) attachNote = if (gt)
-                "patched Gorilla Tag: patch again with this build for GT mode (wrist fly velocity, no transform flight, long arms)"
-            else "patched copy: if it was patched with goldeneyes.js the menu runs inside it, otherwise patch it with the menu"
+                "This is a modded Gorilla Tag. Build it again with this menu to get the Gorilla Tag menu (wrist fly, long arms)."
+            else "This is a modded copy. If it was built with goldeneyes.js, the menu loads inside it. If not, build it again with the game menu."
             return
         }
         attachTryAt = now()
         if (attachedPid.isNotBlank() && attachedPid != pid) {
             attachedPid = ""
             attachedPkg = ""
+        }
+        // Only games get the game menu. Injecting a script and the guard into a
+        // normal app while it starts can make that app crash or fail to open.
+        val ai = runCatching { ctx.packageManager.getApplicationInfo(pkg, 0) }.getOrNull()
+        val appLabel = runCatching {
+            if (ai != null) ctx.packageManager.getApplicationLabel(ai).toString() else ""
+        }.getOrDefault("")
+        val gtPkg = isGorillaTagPkg(pkg)
+        val presetGame = gtPkg || gameModFor(ctx, pkg, appLabel) != null
+        val isGame = presetGame || (ai != null && ai.category == ApplicationInfo.CATEGORY_GAME)
+        if (!isGame) {
+            attachedPid = ""
+            attachedPkg = ""
+            if (attachNote.isBlank()) attachNote = "$pkg is not a game, so the game menu was not attached"
+            return
+        }
+        // Only games with a matching menu are attached automatically, so a normal
+        // game launch is never injected while it starts. Manual attach still works
+        // for any other game. Gilla is left to the stock guard.
+        val autoOk = gtPkg || (presetGame && pkg != StockGuard.FORCE_SPAWN_PKG)
+        if (!manual && !autoOk) {
+            attachedPid = ""
+            attachedPkg = ""
+            if (attachNote.isBlank()) attachNote = "$pkg has no automatic menu; tap attach menu now to load the game menu"
+            return
         }
         val maps = runCatching {
             Root.exec("grep -q libil2cpp.so /proc/$pid/maps && echo y || echo n").out.contains("y")
@@ -682,23 +724,23 @@ object AdbMenu {
         }
         val scriptName = if (gt) "gtagmenu.js" else "goldeneyes.js"
         val js = if (gt) gtagScript(ctx) else goldScript(ctx)
-        if (js.isBlank()) { attachNote = "$scriptName is missing from this build"; return }
+        if (js.isBlank()) { attachNote = "The menu file $scriptName is missing from this build."; return }
         val ready = Runtime.ensure(ctx)
         if (!ready.startsWith("ready")) { attachNote = ready; return }
         val body = guardFor(ctx, pkg, apkPath(ctx, pkg), js, Prefs.delay(ctx), Prefs.stealth(ctx), true)
         val res = Runtime.attach(pid, withJavaBridge(ctx, body), protectStockGuard = true, pkg = pkg)
         attachNote = res
-        if (res.contains("stock guard is active")) {
+        if (res.contains("Protection is already on")) {
             attachNote = "$res. patch the game or turn stock guard off to use the auto menu."
         }
         if (res.startsWith("attached")) {
             attachedPid = pid
             attachedPkg = pkg
             if (gt) {
-                attachNote = "Gorilla Tag menu attached - X/Start opens its panel; use the game menu switches for wrist fly and long arms"
-                notice("Gorilla Tag menu attached (wrist fly + long arms)")
+                attachNote = "The Gorilla Tag menu is on. X or Start opens its panel. Use the switches here for wrist fly and long arms."
+                notice("Gorilla Tag menu is on (wrist fly + long arms)")
             } else {
-                notice("Goldeneyes game menu attached to $pkg")
+                notice("Goldeneyes game menu is on $pkg")
             }
             // Push again now that the script is running in the game.
             val json = configJson()
@@ -712,7 +754,7 @@ object AdbMenu {
 
     fun toggleOverlay() {
         val c = appCtx ?: return
-        if (!Settings.canDrawOverlays(c)) { notice("grant overlay permission in the app"); return }
+        if (!Settings.canDrawOverlays(c)) { noticeBad("grant overlay permission in the app"); return }
         overlayVisible.value = !overlayVisible.value
     }
 
@@ -726,41 +768,41 @@ object AdbMenu {
         kickSync()
     }
 
-    fun action(ctx: Context, id: String) {
-        val f = byId[id] ?: return
+    fun action(ctx: Context, id: String): Boolean {
+        val f = byId[id] ?: return false
         when {
             f.inGame -> {
                 gameCommand(ctx, id, f.title)
-                return
+                return true
             }
             id == ST_OCULAR -> {
-                notice("connecting to Ocular Migraine ADB...")
+                notice("Connecting to Ocular Migraine...")
                 Thread({
                     AdbSh.disconnect()
                     runBlocking { AdbSh.connect(ctx.applicationContext, false, 45000) }
                 }, "ge-adb-ocular").apply { isDaemon = true }.start()
-                return
+                return true
             }
             id == ST_RECONNECT -> {
-                notice("Reconnecting shell")
+                notice("Reconnecting...")
                 Thread({
                     AdbSh.disconnect()
                     runBlocking { AdbSh.connect(ctx.applicationContext, false, 8000) }
                 }, "ge-adb-reconnect").apply { isDaemon = true }.start()
-                return
+                return true
             }
             id == ST_ATTACH -> {
-                if (!enabled) { notice("turn Goldeneyes game menu on first"); return }
-                if (!AdbSh.state.value.connected) { notice("shell is offline; tap reconnect first"); return }
+                if (!enabled) { noticeBad("turn Goldeneyes game menu on first"); return false }
+                if (!AdbSh.state.value.connected) { noticeBad("Not connected. Tap Reconnect first."); return false }
                 val startPkg = lastGamePkg
-                if (startPkg.isBlank()) { notice("start a game first"); return }
+                if (startPkg.isBlank()) { noticeBad("start a game first"); return false }
                 rootSeenReady = true
                 preRootPid = ""
                 attachedPid = ""
                 attachedPkg = ""
                 attachTryAt = 0
                 attachNote = ""
-                notice("Attaching the menu to the running game")
+                notice("Adding the game menu to the running game")
                 Thread({
                     try {
                         runBlocking {
@@ -768,19 +810,19 @@ object AdbMenu {
                             val fg = foregroundPackage(c)
                             val pkg = if (fg.isNotBlank()) fg else startPkg
                             if (fg.isNotBlank()) lastGamePkg = pkg
-                            autoAttach(c, pkg)
+                            autoAttach(c, pkg, manual = true)
                         }
                     } catch (_: Throwable) {
                     } finally {
                         bump()
                     }
                 }, "ge-adb-attach").apply { isDaemon = true }.start()
-                return
+                return true
             }
             id == ST_FIX_HEADLOCK -> {
                 AdbSh.exec(HEADLOCK_OFF + ";" + SCALE_NEUTRAL)
                 notice("Headlock and scale props cleared")
-                return
+                return true
             }
             id == ST_RESET_PROPS -> {
                 val cmds = neutralProps()
@@ -788,28 +830,29 @@ object AdbMenu {
                 resetPropPrefs()
                 notice("Props reset")
                 bump()
-                return
+                return true
             }
             id == ST_RESET_ALL -> {
                 val cleanup = synchronized(this) { cleanupAll() }
                 AdbSh.exec(cleanup)
                 notice("Full reset")
                 bump(); kickSync()
-                return
+                return true
             }
             id == ST_OVERLAY_OFF -> {
                 disable(ctx)
                 notice("Goldeneyes game menu off")
-                return
+                return true
             }
             f.cmd.isNotBlank() -> {
                 AdbSh.exec(f.cmd)
                 applyDisplayPreset(id)
                 notice(f.title)
                 bump()
-                return
+                return true
             }
         }
+        return false
     }
 
     private fun applyDisplayPreset(id: String) {
@@ -883,11 +926,11 @@ object AdbMenu {
     }
 
     fun shellModeLabel(): String = when (AdbSh.state.value.mode) {
-        AdbSh.Mode.SU -> "root shell"
+        AdbSh.Mode.SU -> "root"
         AdbSh.Mode.WIRELESS -> "wireless debugging"
-        AdbSh.Mode.OCULAR -> "Ocular Migraine ADB"
-        AdbSh.Mode.SLOW -> "one shot root"
-        AdbSh.Mode.NONE -> "offline"
+        AdbSh.Mode.OCULAR -> "Ocular Migraine link"
+        AdbSh.Mode.SLOW -> "root (one try)"
+        AdbSh.Mode.NONE -> "not connected"
     }
 
     fun infoValue(id: String): String = when (id) {
@@ -904,9 +947,9 @@ object AdbMenu {
         }
         "st_i_attach" -> when {
             attachNote.isNotBlank() -> attachNote.take(120)
-            attachedPid.isNotBlank() -> "attached to $attachedPkg (pid $attachedPid)"
-            autoAttach -> "auto attach on: game menu for supported games, Gorilla Tag menu for Gorilla Tag. it waits when root comes up inside a running game; tap attach menu now or restart the game (needs root or patch)"
-            else -> "auto attach off: patch a game with the game menu (Gorilla Tag loads its menu automatically when on)"
+            attachedPid.isNotBlank() -> "The menu is on $attachedPkg."
+            autoAttach -> "Auto menu is on: it adds the game menu to supported games while they run. On Gorilla Tag it loads the Gorilla Tag menu. If root turns on while a game is already open, tap Attach Menu Now or restart the game."
+            else -> "Auto menu is off: use Mod a game to add the game menu to a copy. Gorilla Tag loads its menu by itself when on."
         }
         "st_i_config" -> configNote.ifBlank { "not sent yet" }
         "st_i_count" -> "$featureCount features"

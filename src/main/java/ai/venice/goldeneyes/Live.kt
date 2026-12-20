@@ -70,31 +70,31 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
         ?.sortedBy { it.name.lowercase() } ?: emptyList()
 
     fun rootWhy(): String = when (Root.status.value) {
-        Root.St.READY -> "app root is off. Open root headset and tap Turn on app root, then try again"
-        Root.St.DENIED -> "root was denied; allow this app in your root manager, then try again"
-        Root.St.ABSENT -> "no root found; live attach needs root. patch a game works without root"
-        else -> "root is not ready; try again"
+        Root.St.READY -> "App root is off. Open the root page and tap Turn on app root, then try again."
+        Root.St.DENIED -> "Root was denied. Allow Goldeneyes in your root app, then try again."
+        Root.St.ABSENT -> "No root found. Adding mods to a running game needs root. Mod a game works without root."
+        else -> "Root is not ready yet. Try again in a moment."
     }
 
-    // Says why live attach cannot run without root, and what else can be tried.
+    // Says why adding mods cannot run without root, and what else can be tried.
     fun rootMessage(): String = when (Root.status.value) {
-        Root.St.READY -> "app root is off. Open root headset and tap Turn on app root, then try again"
-        Root.St.DENIED -> "root was denied; allow this app in your root manager, then try again, or pair wireless debugging with the chain link icon at the top"
-        Root.St.UNKNOWN -> "root is not ready yet; try again in a moment, or pair wireless debugging with the chain link icon at the top"
-        else -> "wireless debugging is not linked. tap the chain link icon at the top to pair it, or use build patched copy (no root)."
+        Root.St.READY -> "App root is off. Open the root page and tap Turn on app root, then try again."
+        Root.St.DENIED -> "Root was denied. Allow Goldeneyes in your root app, then try again, or pair wireless debugging with the chain link icon at the top."
+        Root.St.UNKNOWN -> "Root is not ready yet. Try again in a moment, or pair wireless debugging with the chain link icon at the top."
+        else -> "Wireless debugging is not linked. Tap the chain link icon at the top to pair it, or tap Build modded copy (no root needed)."
     }
 
     fun grant() {
         if (arming) return
         arming = true
         failed = false
-        status = "asking the root manager"
+        status = "Checking root access..."
         scope.launch {
             try {
                 val ok = withContext(Dispatchers.IO) { runCatching { Root.check(ctx) }.getOrDefault(false) }
                 if (ok) {
                     failed = false
-                    status = "root ready, tap arm to start"
+                    status = "Root is ready."
                     fire(SoundKind.OK)
                 } else {
                     failed = true
@@ -112,7 +112,7 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
         failed = false
         try {
             if (Root.status.value != Root.St.READY) {
-                status = "checking your connection. allow Goldeneyes if a root prompt appears."
+                status = "Checking your connection. Allow Goldeneyes if a root prompt appears."
                 val ok = withContext(Dispatchers.IO) { runCatching { Root.check(ctx) }.getOrDefault(false) }
                 if (!ok) {
                     val live = withContext(Dispatchers.IO) { runCatching { Runtime.wirelessOnly(ctx) }.getOrDefault(false) }
@@ -128,7 +128,7 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
                     return
                 }
             }
-            status = "checking root access"
+            status = "Checking root access..."
             val res = Runtime.ensure(ctx)
             if (res.startsWith("ready")) {
                 failed = false
@@ -150,11 +150,23 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
         failed = false
         runningPkg = null
         try {
+            // Open the game first with its own launcher entry. That needs no root
+            // or wireless shell, so a root problem cannot stop the game opening.
+            status = "Opening ${t.label}..."
+            val launched = Runtime.launch(t.pkg)
+            Log.d("launch said: ${launched.take(160)}")
+            val launchOk = launched.startsWith("started")
+            if (!launchOk) {
+                failed = true
+                status = "Could not open ${t.label}: ${launched.take(160)}"
+                fire(SoundKind.BAD)
+                return
+            }
             if (Root.status.value == Root.St.READY) {
                 val why = withContext(Dispatchers.IO) { Runtime.prepare(ctx) }
                 if (why != null) {
                     failed = true
-                    status = why
+                    status = "${t.label} was opened, but mods cannot be added: $why"
                     fire(SoundKind.BAD)
                     return
                 }
@@ -162,15 +174,10 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
                 val live = withContext(Dispatchers.IO) { runCatching { Runtime.wirelessOnly(ctx) }.getOrDefault(false) }
                 if (!live) {
                     failed = true
-                    status = rootMessage()
+                    status = "${t.label} was opened. Mods need root or wireless debugging: " + rootMessage()
                     fire(SoundKind.BAD)
                     return
                 }
-            }
-            status = "Opening ${t.label}..."
-            val launched = Runtime.launch(t.pkg)
-            if (!launched.contains("Events injected") && !launched.contains(":Monkey")) {
-                Log.d("launch said: ${launched.take(160)}")
             }
             var pid = ""
             var n = 0
@@ -276,7 +283,7 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
             val res = Runtime.attach(pid, guarded, protectStockGuard = true, pkg = t.pkg)
             failed = !res.startsWith("attached")
             status = if (failed) "Could not add mods: $res" else "Mods are on ${t.label}. Close the game to stop them."
-            LastRun.save(ctx, "live", t.label + if (lastPreset.isNotBlank()) "  ·  $lastPreset" else "", !failed, res)
+            LastRun.save(ctx, "live", t.label + if (lastPreset.isNotBlank()) "  ·  $lastPreset" else "", !failed, status)
             fire(if (failed) SoundKind.BAD else SoundKind.OK)
         } finally {
             sending = false
@@ -545,7 +552,7 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
                             }
                             if (!Runtime.linked()) {
                                 failed = true
-                                status = "not linked: nothing to stop"
+                                status = "The headset is not linked, so there is nothing to stop."
                                 fire(SoundKind.BAD)
                                 return@launch
                             }

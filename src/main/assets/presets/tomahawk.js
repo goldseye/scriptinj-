@@ -172,8 +172,9 @@
     for (var f = 1; f < w.length; f++) {
       if ((w[f] === 'free' || w[f] === 'less') && (has(NEG, w[f - 1]) || has(COUNT, w[f - 1]))) return 1;
     }
-    // NoBans, NoStrikes, IsNotBanned and IsUnbanned must answer true.
-    if (negated(prev) && (has(NEG, last) || has(COUNT, last) || has(POS, last))) return has(POS, last) ? 0 : 1;
+    // NoBans, NoStrikes, NoActiveBan, IsNotPlayerBanned and IsUnbanned must answer true.
+    var negNear = negated(prev) || (w.length > 2 && negated(w[w.length - 3]));
+    if (negNear && (has(NEG, last) || has(COUNT, last) || has(POS, last))) return has(POS, last) ? 0 : 1;
     if (has(COUNT, last)) return 0;
     if (last === 'count' || last === 'total' || last === 'score' || last === 'level' || last === 'points') {
       for (var c = 0; c < w.length - 1; c++) if (has(COUNT, w[c]) || has(NEG, w[c])) return 0;
@@ -496,13 +497,17 @@
         const ex = Runtime.exec.overload('java.lang.String');
         ex.implementation = function (cmd) {
           if (typeof cmd === 'string' && (rootCmd.test(cmd) || rootProbe.test(cmd) || rootTokens.test(cmd))) return Runtime.getRuntime().exec(['sh', '-c', 'exit 1']);
-          if (typeof cmd !== 'string' || !/\b(ps|top|pidof|ls|find|which)\b/.test(cmd)) return ex.call(this, cmd);
+          if (typeof cmd !== 'string' || !/\b(ps|pidof|ls|find|which)\b/.test(cmd)) return ex.call(this, cmd);
           const p = ex.call(this, cmd);
           try {
             const r = BR.$new(ISR.$new(p.getInputStream()));
             let line, all = '';
-            while ((line = r.readLine()) !== null) all += line + '\n';
-            r.close();
+            while ((line = r.readLine()) !== null) {
+              all += line + '\n';
+              // Never block forever on a streaming or huge command.
+              if (all.length > 262144) { try { p.destroy(); } catch (e) {} break; }
+            }
+            try { r.close(); } catch (e) {}
             const tmp = JFile.createTempFile('.gps', '.tmp');
             const fo = FOS.$new(tmp);
             fo.write(toBytes(scrub(all)));
@@ -562,7 +567,7 @@
       mFrom: nf('il2cpp_class_get_method_from_name', 'pointer', ['pointer', 'pointer', 'int']),
       clsFromName: nf('il2cpp_class_from_name', 'pointer', ['pointer', 'pointer', 'pointer'])
     };
-    if (!F.domGet || !F.domAsm || !F.imgCount || !F.imgClass || !F.clsName || !F.meths || !F.mName) return null;
+    if (!F.domGet || !F.domAsm || !F.asmImg || !F.imgCount || !F.imgClass || !F.clsName || !F.meths || !F.mName) return null;
     return F;
   }
   function readC(p) {
@@ -895,9 +900,13 @@
         try { scan(F, images, seen); } catch (e) { log('scan error: ' + e); }
       }
     }
+    if (images.length === 0 && tries >= 160) {
+      if (!T.noImgLogged) { T.noImgLogged = true; log('no il2cpp assemblies found, stopping'); }
+      return;
+    }
     try { hookTomahawkNative(); } catch (e) { if (T.seenTomahawk) log('native error: ' + e); }
     // Keep watching: anti-cheat assemblies can load late or on join.
-    if (tries < 80 || images.length === 0) {
+    if (tries < 80 || (images.length === 0 && tries < 160)) {
       setTimeout(step, 2000);
     } else {
       if (!T.doneLogged) {

@@ -52,16 +52,30 @@ class AdbMenuService : Service() {
             .setContentIntent(open)
             .setOngoing(true)
             .build()
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(2, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(2, notif)
+        val started = try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(2, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(2, notif)
+            }
+            true
+        } catch (_: Throwable) { false }
+        if (!started) {
+            runCatching { AdbMenu.markServiceFailed(applicationContext) }
+            Toast.makeText(applicationContext, "Could not start the game menu service", Toast.LENGTH_LONG).show()
+            stopSelf()
+            return
         }
         AdbMenu.restore(applicationContext)
 
         scope.launch {
             AdbMenu.notices.collect { msg ->
                 Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+        scope.launch {
+            AdbMenu.badNotices.collect { msg ->
+                Toast.makeText(applicationContext, msg, Toast.LENGTH_LONG).show()
             }
         }
         scope.launch {

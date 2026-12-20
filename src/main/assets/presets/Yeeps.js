@@ -1,5 +1,5 @@
 // ============================================================================
-//  YEETWORK 2.9  —  Yeeps Hide and Seek 2.33.4 wrist menu
+//  YEETWORK 3.3  —  Yeeps Hide and Seek 2.33.4 wrist menu
 //  loader: goldseye/scriptinj-    install: src/main/assets/presets/Yeeps.js
 // ============================================================================
 //  v3.3 — Yeeps 2.33.4 metadata names: MasterPlayer.AttemptKill, glider, grapple, bomb and decoy spawns,
@@ -173,8 +173,9 @@
     for (var f = 1; f < w.length; f++) {
       if ((w[f] === 'free' || w[f] === 'less') && (has(NEG, w[f - 1]) || has(COUNT, w[f - 1]))) return 1;
     }
-    // NoBans, NoStrikes, IsNotBanned and IsUnbanned must answer true.
-    if (negated(prev) && (has(NEG, last) || has(COUNT, last) || has(POS, last))) return has(POS, last) ? 0 : 1;
+    // NoBans, NoStrikes, NoActiveBan, IsNotPlayerBanned and IsUnbanned must answer true.
+    var negNear = negated(prev) || (w.length > 2 && negated(w[w.length - 3]));
+    if (negNear && (has(NEG, last) || has(COUNT, last) || has(POS, last))) return has(POS, last) ? 0 : 1;
     if (has(COUNT, last)) return 0;
     if (last === 'count' || last === 'total' || last === 'score' || last === 'level' || last === 'points') {
       for (var c = 0; c < w.length - 1; c++) if (has(COUNT, w[c]) || has(NEG, w[c])) return 0;
@@ -778,7 +779,7 @@
     scroll: 0, maxScroll: 0, viewTop: 0, viewBot: 0, rows: [], tracked: [],
     content: null, panel: null, bg: null, hover: -1, clickAt: 0, hold: false, dragKey: null,
     toggles: {}, query: '', kind: 'all', amount: 1, status: '', statusAt: 0,
-    speed: 1, jump: 1, arms: 1, scale: 1, lastSpeed: 1, lastArms: 1, lastScale: 1, speedKey: '', scaleKey: '',
+    speed: 1, jump: 1, arms: 1, scale: 1, lastSpeed: 1, speedOut: null, speedApplied: 1, lastArms: 1, lastScale: 1, speedKey: '', scaleKey: '',
     localPtr: null, target: null, pCache: [], pAt: 0, cd: {}, memo: {}, grav: {},
     aimLatch: false, aimAt: 0, cAt: 0, burstQ: [], burstT: 0, tick: null, keys: {},
     kb: null, kbAt: 0, rigNodes: [], ghostOwner: '', ghostAt: 0, platAt: 0, panelScale: 1,
@@ -956,8 +957,19 @@
     if (OVR && m.oGet) BSRC = 'ovr';
   }
   const OVR_MASKS = [-2147483648, -1, 3];
+  let heldAt = 0, heldMap = new Map();
   function held(k) {
+    const t = Date.now();
+    if (t !== heldAt) { heldAt = t; heldMap.clear(); }
+    if (heldMap.has(k)) return heldMap.get(k);
+    const v = heldRaw(k);
+    heldMap.set(k, v);
+    return v;
+  }
+  function heldRaw(k) {
     const bit = B[k];
+    if (!bit) return false;
+
     if (m.oGet) {
       for (let i = 0; i < OVR_MASKS.length; i++) {
         const mask = OVR_MASKS[i];
@@ -971,6 +983,10 @@
     if (IN && m.key && LEGACY[k] !== undefined) {
       const r = G.callSafe(m.key, null, [G.i32(LEGACY[k])]);
       if (r && !r.isNull() && !LAST_THREW && G.bool(r)) return true;
+      if (k === 'menu') {
+        const rx = G.callSafe(m.key, null, [G.i32(352)]);
+        if (rx && !rx.isNull() && !LAST_THREW && G.bool(rx)) return true;
+      }
     }
     return false;
   }
@@ -1067,7 +1083,7 @@
       const off = G.off(f);
       if (off > 0) for (const p of all) { try { if (p.add(off).readU8()) return p; } catch (e) {} }
     }
-    const c = camT(); if (!c) return all[0];
+    const c = camT(); if (!c) return all.length === 1 ? all[0] : null;
     const hp = G.v3(G.callSafe(m.pos, c, []));
     let best = null, bd = 1e9;
     for (const p of all) {
@@ -1189,6 +1205,16 @@
     if (!quiet) bad('kill');
     return false;
   }
+  function rbOf(t) {
+    if (!t) return null;
+    const rb = G.callSafe(m.compC, t, [G.type(RB)]);
+    if (rb && !rb.isNull() && !LAST_THREW) return rb;
+    const tr = tfAny(t); if (!tr) return null;
+    const go = G.callSafe(m.go, tr, []);
+    if (!go || go.isNull() || LAST_THREW) return null;
+    const r2 = G.callSafe(m.comp, go, [G.type(RB)]);
+    return r2 && !r2.isNull() && !LAST_THREW ? r2 : null;
+  }
   function fling(t, quiet) {
     if (!t) { if (!quiet) bad('fling'); return false; }
     const b = body(); if (!b) { if (!quiet) bad('fling'); return false; }
@@ -1197,8 +1223,8 @@
     const l = Math.hypot(dx, dz) || 1;
     dx /= l; dz /= l;
     const dy = Math.max(0, c.y - a.y);
-    const rb = G.callSafe(m.compC, t, [G.type(RB)]);
-    if (!rb || rb.isNull()) { if (!quiet) bad('fling'); return false; }
+    const rb = rbOf(t);
+    if (!rb) { if (!quiet) bad('fling'); return false; }
     G.callSafe(m.kin, rb, [G.b8(false)]);
     G.callSafe(m.vel, rb, [G.vec(dx * 13, 7 + dy * 4, dz * 13)]);
     if (LAST_THREW) { if (!quiet) bad('fling'); return false; }
@@ -1220,8 +1246,8 @@
   }
   function gravOff(t, on) {
     if (!t) return false;
-    const rb = G.callSafe(m.compC, t, [G.type(RB)]);
-    if (!rb || rb.isNull()) return false;
+    const rb = rbOf(t);
+    if (!rb) return false;
     G.callSafe(m.grav, rb, [G.b8(!on)]);
     if (LAST_THREW) return false;
     if (on) {
@@ -1308,7 +1334,7 @@ flail flail_golden pumaShoe_pumpkinGrenade pumaShoeBola flag pumaClaw wristCape 
 minionController minionCapsule wristWebShooter blankGun blankHelmet blankWrist blankPalm blankWand jetpack laserGun wristLaserTagGun transformerGun magnet
 laserSword_basic laserSword_doubleSided laserSword_crossGuard laserSword_short laserSword_curved crewTaskList portalGun tronDisc tronDisc_RGB
 tradingCard tradingCardBinder tradingCardPack throwableCake wristTradingCardDisplay puzzlePiece puzzlePiece_horror2 paintGun paintBomb sprayCan paintJar meleePaintBrush
-wearableBackpack_medium wearableBackpack_small wearableBackpack_large holster_medium holster_small bowAndArrow explosiveArrow fireArrow freezeArrow dumbbell taser detonator_gameMaker pinGrenade package securityHeadset
+wearableBackpack_medium wearableBackpack_small wearableBackpack_large holster_medium holster_small bowAndArrow explosiveArrow fireArrow freezeArrow dumbbell taser detonator_gameMaker package securityHeadset
 candyBag wristGhostGoo plushCountdownBox_YP11 plushCountdownBox_YP12 plushCountdownBox_YP13 trickOrTreatCandyPiece candyBasket_big candyBasket_small voodooDoll voodooPin birdCage sodaRocket ninjaStar ninjaStarBunch nunchucks throwingRope
 potion_speed potion_slowness potion_regen potion_poison potion_strength potion_weakness potion_levitation potion_slowFalling potion_big potion_small potion_nightVision potion_blindness potion_love potion_haste potion_invisibility potion_visibility potion_neutralizer potion_partialInvisibility potion_legs
 record_suburbTheme record_snowTheme record_oceanTheme record_fantasyTheme record_desertTheme record_spaceTheme record_halloweenTheme record_holidayTheme record_8BitsOfBoogie record_afterglow record_anotherWorld record_aquaParadise record_boogieDown record_cyberConquest record_voidStorm record_yeepsBreakcore record_tag record_run record_tomb record_saturn
@@ -1393,21 +1419,60 @@ mobSpawnEgg_grazingYak mobSpawnEgg_wasp mobSpawnEgg_bitingBat mobSpawnEgg_grazin
 
   // --------------------------------------------------------------------- mods
   function speed() {
-    if (S.speed === 1 && S.lastSpeed === 1) { S.speedKey = ''; return; }
-    const b = body(); if (!b || !b.rb) return;
-    const key = b.rb.toString();
-    if (S.speedKey !== key) {
-      // New or respawned body: apply the chosen speed ratio once to its velocity.
-      S.speedKey = key;
-      S.lastSpeed = 1;
-    }
-    if (S.speed === S.lastSpeed) return;
-    const rv = G.callSafe(m.getVel, b.rb, []);
-    if (!rv || rv.isNull()) return;
+    if (!m.getVel || !m.vel) return;
+    if (S.speed <= 1.001 && S.speedApplied <= 1.001) { S.speedOut = null; return; }
+    const b = body();
+    if (!b || !b.rb) { S.speedKey = ''; S.speedOut = null; S.speedApplied = 1; return; }
+    const rb = b.rb;
+    const key = rb.toString();
+    if (S.speedKey !== key) { S.speedKey = key; S.speedOut = null; S.speedApplied = 1; }
+    const rv = G.callSafe(m.getVel, rb, []);
+    if (!rv || rv.isNull() || LAST_THREW) return;
     const v = G.v3(rv);
-    const ratio = S.speed / (S.lastSpeed || 1);
-    S.lastSpeed = S.speed;
-    G.callSafe(m.vel, b.rb, [G.vec(v.x * ratio, v.y, v.z * ratio)]);
+    const out = S.speedOut;
+    const tol = out ? Math.max(0.05, 0.05 * Math.max(Math.hypot(v.x, v.z), Math.hypot(out.x, out.z))) : 0;
+    const same = !!out && Math.hypot(v.x - out.x, v.z - out.z) <= tol;
+    // The game wrote a new speed (or stopped us): scale that new value once.
+    // If the value is still the one we wrote (small drift only), just follow it
+    // so the boost is not applied again and again.
+    let nx, nz;
+    if (same) {
+      if (S.speedApplied === S.speed) { S.speedOut = { x: v.x, z: v.z }; return; }
+      const ratio = S.speed / (S.speedApplied || 1);
+      nx = v.x * ratio; nz = v.z * ratio;
+    } else {
+      if (S.speed <= 1.001) { S.speedOut = { x: v.x, z: v.z }; S.speedApplied = 1; return; }
+      nx = v.x * S.speed; nz = v.z * S.speed;
+    }
+    if (Math.abs(nx) < 0.01 && Math.abs(nz) < 0.01) {
+      S.speedOut = { x: 0, z: 0 };
+      S.speedApplied = S.speed;
+      return;
+    }
+    if (!isFinite(nx) || !isFinite(nz)) return;
+    G.callSafe(m.vel, rb, [G.vec(nx, v.y, nz)]);
+    if (LAST_THREW) return;
+    S.speedOut = { x: nx, z: nz };
+    S.speedApplied = S.speed;
+  }
+  // Take the speed boost back out of the current velocity before clearing it.
+  function resetSpeed() {
+    if (S.speedApplied > 1.001 && S.speedOut && m.getVel && m.vel) {
+      const b = body();
+      if (b && b.rb) {
+        const rv = G.callSafe(m.getVel, b.rb, []);
+        if (rv && !rv.isNull() && !LAST_THREW) {
+          const v = G.v3(rv);
+          const tol = Math.max(0.05, 0.05 * Math.hypot(S.speedOut.x, S.speedOut.z));
+          if (Math.hypot(v.x - S.speedOut.x, v.z - S.speedOut.z) <= tol) {
+            const inv = 1 / S.speedApplied;
+            const nx = v.x * inv, nz = v.z * inv;
+            if (isFinite(nx) && isFinite(nz)) G.callSafe(m.vel, b.rb, [G.vec(nx, v.y, nz)]);
+          }
+        }
+      }
+    }
+    S.speed = 1; S.lastSpeed = 1; S.speedOut = null; S.speedApplied = 1; S.speedKey = '';
   }
   function scaleBody() {
     if (S.scale === 1 && S.arms === 1 && S.lastScale === 1 && S.lastArms === 1) { S.scaleKey = ''; return; }
@@ -1419,10 +1484,10 @@ mobSpawnEgg_grazingYak mobSpawnEgg_wasp mobSpawnEgg_bitingBat mobSpawnEgg_grazin
       S.lastScale = 1;
       S.lastArms = -1;
     }
-    if (S.scale === S.lastScale && S.arms === S.lastArms) return;
     S.lastScale = S.scale;
     S.lastArms = S.arms;
     const s = S.scale * S.arms;
+    // Apply every tick while changed so a respawn or animation cannot reset it.
     G.callSafe(m.scale, t, [G.vec(s, s, s)]);
   }
   function camChainSet() {
@@ -1544,7 +1609,7 @@ mobSpawnEgg_grazingYak mobSpawnEgg_wasp mobSpawnEgg_bitingBat mobSpawnEgg_grazin
   function dropPlatforms() { while (PLAT.length) kill1(PLAT.pop()); }
 
   function modsOn() {
-    if (S.speed !== 1 || S.lastSpeed !== 1 || S.scale !== 1 || S.arms !== 1 || S.burstQ.length) return true;
+    if (S.speed !== 1 || S.speedApplied !== 1 || S.scale !== 1 || S.arms !== 1 || S.burstQ.length) return true;
     for (const k in S.toggles) if (S.toggles[k]) return true;
     return false;
   }
@@ -1553,7 +1618,7 @@ mobSpawnEgg_grazingYak mobSpawnEgg_wasp mobSpawnEgg_bitingBat mobSpawnEgg_grazin
       const b = body();
       if (b && b.rb) {
         if (S.toggles.noclip) G.callSafe(m.kin, b.rb, [G.b8(true)]);
-        if (S.toggles.fly) {
+        if (S.toggles.fly && !S.open) {
           const c = camT();
           const f = c ? fwdOf(c) : { x: 0, y: 0, z: 1 };
           G.callSafe(m.vel, b.rb, [G.vec(f.x * 3, f.y * 3 + 1.2, f.z * 3)]);
@@ -1864,7 +1929,7 @@ mobSpawnEgg_grazingYak mobSpawnEgg_wasp mobSpawnEgg_bitingBat mobSpawnEgg_grazin
       { label: 'SPAWN GRAPPLE HOOK', act: () => (spawnId('grapplingHook') ? say('grapple') : bad('spawn')) },
       { label: 'SPAWN BOMB', act: () => (spawnId('throwingBasicBomb') ? say('bomb') : bad('spawn')) },
       { label: 'SPAWN DECOY', act: () => (spawnId('throwingDecoy') ? say('decoy') : bad('spawn')) },
-      { label: 'RESET SLIDERS', act: () => { S.speed = 1; S.jump = 1; S.arms = 1; S.scale = 1; refresh(); } }
+      { label: 'RESET SLIDERS', act: () => { try { resetSpeed(); } catch (e) {} S.jump = 1; S.arms = 1; S.scale = 1; refresh(); } }
     ]);
     arrows();
   }
@@ -2097,14 +2162,15 @@ mobSpawnEgg_grazingYak mobSpawnEgg_wasp mobSpawnEgg_bitingBat mobSpawnEgg_grazin
         if (!e || !e.p) continue;
         const cur = live.find((p) => p.equals(e.p));
         if (!cur) continue;
-        const rb = G.callSafe(m.compC, cur, [G.type(RB)]);
-        if (rb && !rb.isNull()) G.callSafe(m.grav, rb, [G.b8(true)]);
+        const rb = rbOf(cur) || (e.rb && !e.rb.isNull() ? e.rb : null);
+        if (rb) G.callSafe(m.grav, rb, [G.b8(true)]);
       }
     } catch (e) {}
     S.grav = {}; S.rigNodes = []; S.ghostOwner = ''; S.ghostAt = 0;
     S.target = null; S.pCache = []; S.pAt = 0; S.cd = {};
     S.burstQ = [];
-    S.speed = 1; S.jump = 1; S.arms = 1; S.scale = 1;
+    try { resetSpeed(); } catch (e) {}
+    S.jump = 1; S.arms = 1; S.scale = 1;
     S.lastScale = 1; S.lastArms = -1; S.scaleKey = '';
     try { G.callSafe(m.ts, null, [G.f32(1)]); } catch (e) {}
     try { scaleBody(); } catch (e) {}
@@ -2128,6 +2194,7 @@ mobSpawnEgg_grazingYak mobSpawnEgg_wasp mobSpawnEgg_bitingBat mobSpawnEgg_grazin
           S.open = false; S.hold = false; S.dragKey = null;
           say('panel not ready');
         } else {
+          if (S.toggles.fly) { try { const b = body(); if (b && b.rb) G.callSafe(m.vel, b.rb, [G.vec(0, 0, 0)]); } catch (e) {} }
           S.hold = true; S.dragKey = null; setActive(S.panel, true); placePanel(); render();
         }
       } else { S.hold = false; S.dragKey = null; clearTracked(); setActive(S.panel, false); }
@@ -2195,6 +2262,7 @@ mobSpawnEgg_grazingYak mobSpawnEgg_wasp mobSpawnEgg_bitingBat mobSpawnEgg_grazin
 
   // -------------------------------------------------------------------- boot
   function dispose() {
+    if (S.dead) return;
     S.dead = true;
     try { clearInterval(S.tick); } catch (e) {}
     try { kbClose(); } catch (e) {}

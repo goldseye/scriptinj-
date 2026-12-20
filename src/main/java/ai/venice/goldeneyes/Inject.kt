@@ -219,14 +219,14 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
             status = "Pick at least one mod."
             return@withLock "Pick at least one mod."
         }
-        status = "Checking the mod loader..."
+        status = "Checking the mods..."
         val armed = Runtime.ensure(ctx)
         if (!armed.startsWith("ready")) {
             failed = true
             status = "Could not add mods: $armed"
             return@withLock armed
         }
-        status = "Attaching mods to ${gameName()}..."
+        status = "Adding mods to ${gameName()}..."
         val rawTarget = target.trim()
         val attachPkg = if (Wireless.validPackageName(rawTarget)) rawTarget else ""
         val out = Runtime.attach(pid, body, protectStockGuard = true, pkg = attachPkg)
@@ -275,7 +275,7 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
             failed = true
             status = when (Root.status.value) {
                 Root.St.DENIED -> "Root was denied. Allow Goldeneyes in your root app, then try again."
-                Root.St.ABSENT -> "Keep mods on needs root. Start the game and tap Add mods instead, or build a patched copy."
+                Root.St.ABSENT -> "Keep mods on needs root. Start the game and tap Add mods instead, or build a modded copy."
                 else -> "Root is not ready yet. Wait a moment and try again."
             }
             fire(SoundKind.BAD)
@@ -389,7 +389,7 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
                 val t = resolveTarget()
                 if (t == null) {
                     failed = true
-                    status = "Pick the game from the list first. A patched copy needs the installed game."
+                    status = "Pick the game from the list first. A modded copy needs the installed game."
                     fire(SoundKind.BAD)
                     return@launch
                 }
@@ -533,7 +533,7 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
                         status = when (Root.status.value) {
                             Root.St.READY -> "App root is off. Open Root and tap Turn on app root."
                             Root.St.DENIED -> "Root was denied. Allow Goldeneyes in your root app."
-                            else -> "No root found. You can still build a patched copy under More options."
+                            else -> "No root found. You can still build a modded copy under More options."
                         }
                         fire(SoundKind.BAD)
                     }
@@ -792,7 +792,7 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
 
             if (dlls.isNotEmpty()) {
                 Spacer(Modifier.height(12.dp))
-                Text("DLL mods (patched games only)", color = pal.muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text("DLL mods (modded copies only)", color = pal.muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(5.dp))
                 FlowRow(
                     Modifier.fillMaxWidth(),

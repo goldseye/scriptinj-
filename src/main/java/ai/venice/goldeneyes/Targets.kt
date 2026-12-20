@@ -144,7 +144,7 @@ internal suspend fun checkSpawned(pkg: String, label: String, logPath: String, g
     }
     if (pid.isBlank()) {
         val why = runCatching { Runtime.logOf(logPath) }.getOrDefault("").replace('\n', ' ').trim()
-        return SpawnCheck(false, "", "the game did not start" + (if (why.isBlank()) "" else ": ${why.take(240)}"))
+        return SpawnCheck(false, "", "The game did not start" + (if (why.isBlank()) "" else ": ${why.take(240)}"))
     }
     var alive = true
     var front = false
@@ -177,18 +177,18 @@ internal suspend fun checkSpawned(pkg: String, label: String, logPath: String, g
     val stillAlive = alive && Runtime.pidAlive(pid)
     if (!stillAlive) {
         val why = runCatching { Runtime.logOf(logPath) }.getOrDefault("").replace('\n', ' ').trim()
-        return SpawnCheck(false, pid, "the game closed right after start" + (if (why.isBlank()) "" else ": ${why.take(240)}"))
+        return SpawnCheck(false, pid, "The game closed right after it started" + (if (why.isBlank()) "" else ": ${why.take(240)}"))
     }
     if (!guardAlive) {
         val why = runCatching { Runtime.logOf(logPath) }.getOrDefault("").replace('\n', ' ').trim()
-        return SpawnCheck(false, pid, "the guard did not stay attached" + (if (why.isBlank()) "" else ": ${why.take(240)}"))
+        return SpawnCheck(false, pid, "The hiding guard did not stay on" + (if (why.isBlank()) "" else ": ${why.take(240)}"))
     }
     if (!front && other.isNotBlank() && !isShellPkg(other)) {
         val why = runCatching { Runtime.logOf(logPath) }.getOrDefault("").replace('\n', ' ').trim()
-        return SpawnCheck(false, pid, "the game is running in the background but did not open (screen shows $other)" +
+        return SpawnCheck(false, pid, "The game is running, but it did not come to the front. The screen still shows $other" +
             (if (why.isBlank()) "" else ": ${why.take(240)}"))
     }
-    return SpawnCheck(true, pid, "attached to $label before its first check (pid $pid)")
+    return SpawnCheck(true, pid, "Mods are on $label. Hiding was loaded before the game's first check.")
 }
 
 /**
@@ -200,7 +200,7 @@ internal suspend fun checkSpawned(pkg: String, label: String, logPath: String, g
  */
 suspend fun spawnAndHide(ctx: Context, t: Target, script: String, stealth: Int, delay: Int): String =
     withContext(Dispatchers.IO) {
-        if (!Wireless.validPackageName(t.pkg)) return@withContext "invalid package name"
+        if (!Wireless.validPackageName(t.pkg)) return@withContext "That app name is not valid"
         val armed = Runtime.ensure(ctx)
         if (!armed.startsWith("ready")) return@withContext armed
 
@@ -215,7 +215,7 @@ suspend fun spawnAndHide(ctx: Context, t: Target, script: String, stealth: Int, 
                 old = Runtime.userInjectorPid()
                 wait++
             }
-            if (old.isNotBlank()) return@withLock "the old injector did not stop"
+            if (old.isNotBlank()) return@withLock "The old mod did not stop"
 
             val body = guardFor(ctx, t.pkg, t.apk, script, delay, stealth, true)
             val pushed = Runtime.pushText(ctx, SP_SCRIPT, withJavaBridge(ctx, body))
@@ -235,7 +235,7 @@ suspend fun spawnAndHide(ctx: Context, t: Target, script: String, stealth: Int, 
                     w2++
                 }
                 if (Runtime.injectorPidForPkg(t.pkg).isNotBlank()) {
-                    return@withLock "the old guard did not stop"
+                    return@withLock "The old hiding guard did not stop"
                 }
             }
             Runtime.spawnWithScript(t.pkg, SP_SCRIPT, SP_LOG)
@@ -249,13 +249,27 @@ suspend fun spawnAndHide(ctx: Context, t: Target, script: String, stealth: Int, 
             }
             val log = Runtime.logOf(SP_LOG).replace('\n', ' ').trim()
             if (alive.isBlank()) {
-                return@withLock "injector failed" + if (log.isBlank()) "" else ": ${log.take(240)}" +
-                    " (without root use patch a game instead)"
+                val base = "Could not start ${t.label} with the hiding guard" + if (log.isBlank()) "" else ": ${log.take(240)}"
+                // A failed Frida spawn can leave the app stopped before it opens.
+                // Clear the spawn injector and frozen process, then open the app
+                // normally, so a guard problem never makes the game fail to launch.
+                val openPid = Runtime.recoverLaunch(t.pkg, SP_SCRIPT)
+                return@withLock if (openPid.isNotBlank())
+                    "$base. ${t.label} opened without the hiding guard."
+                else "$base. ${t.label} did not open. Without root, use Mod a game instead."
             }
             val spawnedPid = Runtime.pidOf(t.pkg)
             if (spawnedPid.isNotBlank()) StockGuard.markJavaHooked(ctx, t.pkg, spawnedPid)
             val check = checkSpawned(t.pkg, t.label, SP_LOG, alive)
-            if (!check.ok) return@withLock check.msg
+            if (!check.ok) {
+                if (Runtime.pidOf(t.pkg).isBlank() || (check.pid.isNotBlank() && !Runtime.pidAlive(check.pid))) {
+                    val openPid = Runtime.recoverLaunch(t.pkg, SP_SCRIPT, alive)
+                    if (openPid.isNotBlank()) {
+                        return@withLock "${check.msg} ${t.label} was opened again without the hiding guard."
+                    }
+                }
+                return@withLock check.msg
+            }
             val nowLog = Runtime.logOf(SP_LOG).replace('\n', ' ').trim()
             check.msg + if (nowLog.isBlank()) "" else " (${nowLog.take(160)})"
         }

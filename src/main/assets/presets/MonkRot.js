@@ -170,8 +170,9 @@
     for (var f = 1; f < w.length; f++) {
       if ((w[f] === 'free' || w[f] === 'less') && (has(NEG, w[f - 1]) || has(COUNT, w[f - 1]))) return 1;
     }
-    // NoBans, NoStrikes, IsNotBanned and IsUnbanned must answer true.
-    if (negated(prev) && (has(NEG, last) || has(COUNT, last) || has(POS, last))) return has(POS, last) ? 0 : 1;
+    // NoBans, NoStrikes, NoActiveBan, IsNotPlayerBanned and IsUnbanned must answer true.
+    var negNear = negated(prev) || (w.length > 2 && negated(w[w.length - 3]));
+    if (negNear && (has(NEG, last) || has(COUNT, last) || has(POS, last))) return has(POS, last) ? 0 : 1;
     if (has(COUNT, last)) return 0;
     if (last === 'count' || last === 'total' || last === 'score' || last === 'level' || last === 'points') {
       for (var c = 0; c < w.length - 1; c++) if (has(COUNT, w[c]) || has(NEG, w[c])) return 0;
@@ -476,7 +477,7 @@
     }
     if (!ready) {
       bootTries++;
-      if (bootTries > 240) throw new Error('il2cpp missing');
+      if (bootTries > 240) { try { send('[ge] il2cpp missing after 120s'); } catch (e2) {} return; }
       setTimeout(boot, 500);
       return;
     }
@@ -668,6 +669,8 @@
   // ------------------------------------------------------------- game classes
   // Find the player / creature classes of this game at runtime from the
   // loaded game. No fixed classes are assumed.
+  const NOISE_NS = /^(UnityEngine|Unity|System|mscorlib|Mono|Microsoft|Windows|Photon|Fusion|Oculus|OVR|Meta|XR|TMPro|TextMeshPro|DOTween|Newtonsoft|Il2Cpp|Interop|Firebase|Google|PlayFab|Pico|OpenXR|Mirror|FishNet|Steamworks|Cinemachine|Spatial|Nakama|BepInEx|MelonLoader|MelonCoroutines|JetBrains|Sirenix|DG|Cysharp|UniTask|Audio|Render|UI)/i;
+  const BAD_NAME = /rigidbody|ragdoll|rigbuilder|rigging|rigsettings|config|setting|button|menu|canvas|input|handler|spawn|damage|health|animator|animation|locomotion|movement|audio|sound|hud|networkrunner|networkobject|networkbehaviour|networktransform|networkinput|playerref|playerloop|charactercontroller|monobehaviour|manager|director|catalog|factory|factories|cache|save|steam|playfab|auth|gameobject|collider|renderer|material|shader|texture|mesh|bone|skeleton|footstep|voice|chat|microphone|inventory|shop|quest|cosmetic|leaderboard|server|session|login|account|title|screen|panel|frame|fade|loading|effect|particle|flare|spawner|board|door|glass|corpse|sonar|wound|pickup|item|weapon|gun|tool|grab|rigid|structure|layout|style|property|event|data|info|zone|area|trigger|label|text|icon|slot|preview|template|dummy/i;
   const CAND_RE = /player|character|avatar|creature|monk|monster|hunter|survivor|rig|pawn/i;
   const GAME_TOKS = ['monk', 'monks', 'survivor', 'survivors'];
   const GAME_RE = /\bmonkrot|\bmonk|\bsurvivor/i;
@@ -886,7 +889,16 @@
   // Active is the normal mask. All / Touch are fallbacks for builds that do
   // not report the active controller. The mask that works is tried first.
   const OVR_MASKS = [-2147483648, -1, 3];
+  let heldAt = 0, heldMap = new Map();
   function held(k) {
+    const t = Date.now();
+    if (t !== heldAt) { heldAt = t; heldMap.clear(); }
+    if (heldMap.has(k)) return heldMap.get(k);
+    const v = heldRaw(k);
+    heldMap.set(k, v);
+    return v;
+  }
+  function heldRaw(k) {
     const bit = B[k];
     if (!bit) return false;
     if (m.oGet) {
@@ -1152,7 +1164,7 @@
     let n = 0;
     try { n = arr.add(ARRLEN).readU32(); } catch (e) { return null; }
     const saved = [];
-    for (let i = 0; i < n && i < 48; i++) {
+    for (let i = 0; i < n && i < 160; i++) {
       let c = null;
       try { c = arr.add(ARR0 + i * Process.pointerSize).readPointer(); } catch (e) { c = null; }
       if (!c || c.isNull()) continue;
@@ -1171,13 +1183,13 @@
     S.noclipCols = [];
     S.noclipKey = '';
   }
-  function applyNoclip(on) {
+  function applyNoclip(on, force) {
     if (!on) { restoreNoclip(); return true; }
     if (!m.collOn) return false;
     const root = ensureRoot(true);
     if (!root) return false;
     const key = root.toString();
-    if (S.noclipKey === key && S.noclipCols.length) return true;
+    if (!force && S.noclipKey === key && S.noclipCols.length) return true;
     restoreNoclip();
     const saved = disableColliders(root);
     if (!saved) return false;
@@ -1192,7 +1204,10 @@
     }
     const root = ensureRoot();
     if (!root) return;
-    if (S.noclipKey !== root.toString()) { applyNoclip(true); return; }
+    const now = Date.now();
+    if (S.noclipKey !== root.toString()) { S.noclipAt = now; applyNoclip(true); return; }
+    // Pick up colliders that spawn later (doors, items, ragdoll parts).
+    if (now - (S.noclipAt || 0) > 1500) { S.noclipAt = now; applyNoclip(true, true); return; }
     // The game can turn colliders back on (respawn, ragdoll reset).
     if (m.collEnabled) {
       for (const s of S.noclipCols) {
@@ -1342,10 +1357,20 @@
     while (S.plats.length) kill1(S.plats.pop());
     S.platAt = 0;
   }
+  function livePos(t) {
+    const tr = t && t.t ? t.t : t;
+    if (!tr) return null;
+    const rv = G.callSafe(m.pos, tr, []);
+    if (!rv || rv.isNull() || LAST_THREW) return null;
+    const p = G.v3(rv);
+    if (!isFinite(p.x) || !isFinite(p.y) || !isFinite(p.z)) return null;
+    return p;
+  }
   function setCheckpoint() {
-    const root = ensureRoot();
+    const root = ensureRoot(true);
     if (!root) { bad('checkpoint'); return; }
-    const p = posOfT(root);
+    const p = livePos(root);
+    if (!p) { bad('checkpoint'); return; }
     S.checkpoint = { x: p.x, y: p.y, z: p.z };
     say('checkpoint set');
   }
@@ -1355,9 +1380,10 @@
     say('checkpoint');
   }
   function tpSelected() {
-    const it = selected();
+    const it = S.sel ? targets(true).find((x) => x.p.toString() === S.sel) : null;
     if (!it) { bad('target'); return; }
-    const p = posOfT(it.t);
+    const p = livePos(it.t);
+    if (!p) { bad('target'); return; }
     if (!moveRootTo(p.x, p.y + 0.2, p.z)) { bad('player'); return; }
     say('tp ' + it.name);
   }
@@ -1633,7 +1659,7 @@
       f = G.callSafe(m.font, null, [js, G.i32(size)]);
       if (f && !f.isNull() && !LAST_THREW) break;
     }
-    if (!f || f.isNull()) f = null;
+    if (!f || f.isNull() || LAST_THREW) return null;
     FONTS.set(size, f);
     return f;
   }
@@ -1880,11 +1906,19 @@
     if (!ps.length) rows.push({ label: 'no targets found', act: () => {} });
     rows.push({ label: 'TP TO SELECTED', act: () => tpSelected() });
     rows.push({ label: 'TP TO NEAREST', act: () => {
-      const it = ps[0];
-      if (!it) { bad('target'); return; }
-      const p = posOfT(it.t);
-      if (!moveRootTo(p.x, p.y + 0.2, p.z)) { bad('player'); return; }
-      say('tp ' + it.name);
+      const root = ensureRoot(true);
+      const rp = root ? livePos(root) : null;
+      if (!rp) { bad('player'); return; }
+      let best = null, bestP = null, bd = Infinity;
+      for (const x of targets(true)) {
+        const p = livePos(x.t);
+        if (!p) continue;
+        const d = Math.hypot(p.x - rp.x, p.y - rp.y, p.z - rp.z);
+        if (d < bd) { bd = d; best = x; bestP = p; }
+      }
+      if (!best) { bad('target'); return; }
+      if (!moveRootTo(bestP.x, bestP.y + 0.2, bestP.z)) { bad('player'); return; }
+      say('tp ' + best.name);
     } });
     rows.push({ label: 'INFO: ' + (selected() ? selected().cn : 'none'), act: () => {
       const t = selected();
@@ -2050,7 +2084,7 @@
     try { clearTags(); } catch (e) {}
     try { resetSpeed(); } catch (e) {}
     S.jump = 1;
-    S.sel = ''; S.checkpoint = null; S.noclipKey = ''; S.noclipCols = []; S.platAt = 0; S.tgtAt = 0;
+    S.sel = ''; S.checkpoint = null; S.noclipKey = ''; S.noclipCols = []; S.noclipAt = 0; S.platAt = 0; S.tgtAt = 0;
     say('panic');
     if (S.open) refresh();
   }
@@ -2087,6 +2121,15 @@
     }
     S.keys.menu = menu;
 
+    if (S.open && !panelAlive()) {
+      try { dropPanel(); } catch (e) {}
+      if (ensurePanel()) {
+        try { setActive(S.panel, true); placePanel(); render(); } catch (e) { reportErr(e); }
+      } else {
+        S.open = false; S.hold = false; S.dragKey = null;
+        say('panel not ready');
+      }
+    }
     if (S.open) {
       const p = pick();
       if (p.i !== S.hover) { S.hover = p.i; hoverPaint(); }
@@ -2171,6 +2214,8 @@
     try { clearInterval(S.tick); } catch (e) {}
     try { panic(); } catch (e) {}
     try { clearTracked(); } catch (e) {}
+    for (const f of FONTS.values()) { try { G.callSafe(m.destroy, null, [f]); } catch (e) {} }
+    FONTS.clear();
     try { if (S.bg) kill1(S.bg); } catch (e) {}
     try { if (S.panel) kill1(S.panel); } catch (e) {}
     S.panel = null; S.bg = null; S.content = null; S.footTx = null;
@@ -2178,8 +2223,25 @@
     send('[monkrot] unloaded');
   }
 
+  function panelAlive() {
+    try {
+      if (!S.panel || !S.panel.o || !m.name) return false;
+      const nm = G.callSafe(m.name, S.panel.o, []);
+      return !LAST_THREW && !!nm && !nm.isNull();
+    } catch (e) { return false; }
+  }
+  function dropPanel() {
+    try { clearTracked(); } catch (e) {}
+    try { if (S.bg) kill1(S.bg); } catch (e) {}
+    try { if (S.panel) kill1(S.panel); } catch (e) {}
+    S.panel = null; S.bg = null; S.content = null; S.footTx = null; S.footShown = '';
+  }
   function ensurePanel() {
-    if (S.panel && S.bg) return true;
+    if (S.panel && S.bg) {
+      if (panelAlive()) return true;
+      // The scene changed and the old panel is gone. Build a fresh one.
+      dropPanel();
+    }
     try {
       if (!S.panel) S.panel = empty('monkrot_root');
       if (!S.panel) return false;

@@ -162,8 +162,9 @@
     for (var f = 1; f < w.length; f++) {
       if ((w[f] === 'free' || w[f] === 'less') && (has(NEG, w[f - 1]) || has(COUNT, w[f - 1]))) return 1;
     }
-    // NoBans, NoStrikes, IsNotBanned and IsUnbanned must answer true.
-    if (negated(prev) && (has(NEG, last) || has(COUNT, last) || has(POS, last))) return has(POS, last) ? 0 : 1;
+    // NoBans, NoStrikes, NoActiveBan, IsNotPlayerBanned and IsUnbanned must answer true.
+    var negNear = negated(prev) || (w.length > 2 && negated(w[w.length - 3]));
+    if (negNear && (has(NEG, last) || has(COUNT, last) || has(POS, last))) return has(POS, last) ? 0 : 1;
     if (has(COUNT, last)) return 0;
     if (last === 'count' || last === 'total' || last === 'score' || last === 'level' || last === 'points') {
       for (var c = 0; c < w.length - 1; c++) if (has(COUNT, w[c]) || has(NEG, w[c])) return 0;

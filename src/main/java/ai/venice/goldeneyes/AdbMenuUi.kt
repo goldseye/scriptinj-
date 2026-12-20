@@ -83,10 +83,20 @@ fun AdbMenuPage(
 
     LaunchedEffect(Unit) {
         AdbMenu.restore(ctx)
-        AdbMenu.notices.collect { msg ->
-            if (msg.isNotBlank() && msg != status) {
-                status = msg
-                statusBad = false
+        launch {
+            AdbMenu.notices.collect { msg ->
+                if (msg.isNotBlank() && msg != status) {
+                    status = msg
+                    statusBad = false
+                }
+            }
+        }
+        launch {
+            AdbMenu.badNotices.collect { msg ->
+                if (msg.isNotBlank()) {
+                    status = msg
+                    statusBad = true
+                }
             }
         }
     }
@@ -107,10 +117,11 @@ fun AdbMenuPage(
             if (Build.VERSION.SDK_INT >= 33) {
                 runCatching { notifPerm.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
             }
-            setStatus("starting shell...")
+            setStatus("Connecting...")
             scope.launch {
                 val ok = AdbMenu.enable(ctx, true)
-                setStatus(if (ok) "on: " + AdbSh.state.value.note else AdbSh.state.value.note, !ok)
+                val note = AdbSh.state.value.note.ifBlank { if (ok) "connected" else "could not connect" }
+                setStatus(if (ok) "on: " + note else note, !ok)
             }
         }
     }
@@ -175,7 +186,7 @@ fun AdbMenuPage(
         Box2 {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("shell  ·  " + AdbMenu.shellModeLabel(), color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text("connection  ·  " + AdbMenu.shellModeLabel(), color = pal.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     Spacer(Modifier.width(8.dp))
                     Text(
                         if (shState.connected) "connected" else "offline",
@@ -189,19 +200,17 @@ fun AdbMenuPage(
                 Spacer(Modifier.height(3.dp))
                 Text(AdbMenu.activeSummary() + "  ·  " + AdbMenu.linkLabel(), color = pal.gold, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                 Spacer(Modifier.height(3.dp))
-                Text("attached: " + AdbMenu.infoValue("st_i_attach"), color = pal.muted, fontSize = 10.sp)
+                Text("menu: " + AdbMenu.infoValue("st_i_attach"), color = pal.muted, fontSize = 10.sp)
                 Spacer(Modifier.height(8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Pill("reconnect", false, onClick = { AdbMenu.action(ctx, AdbMenu.ST_RECONNECT) })
                     Pill("attach menu now", false, onClick = {
                         AdbMenu.action(ctx, AdbMenu.ST_ATTACH)
-                        setStatus("attaching the menu to the running game...")
                     })
-                    Pill("Ocular Migraine ADB", shState.mode == AdbSh.Mode.OCULAR) {
+                    Pill("Ocular Migraine link", shState.mode == AdbSh.Mode.OCULAR) {
                         AdbMenu.action(ctx, AdbMenu.ST_OCULAR)
-                        setStatus("connecting to Ocular Migraine on port 5555...")
                     }
-                    Pill("patch a game", false) { onPatch() }
+                    Pill("Mod a game", false) { onPatch() }
                 }
             }
         }
@@ -249,7 +258,7 @@ fun AdbMenuPage(
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "default is A. in the game it opens the in-game Goldeneyes panel. on Gorilla Tag the game menu injects gtagmenu.js instead: open it with X or Start (WRIST FLY + LONG ARMS). headlock props are cleared on connect and when Gorilla Tag opens; Fix Stuck Headlock clears them again.",
+                    "Default is A. In the game it opens the Goldeneyes panel. On Gorilla Tag the game menu loads the Gorilla Tag menu instead: open it with X or Start (WRIST FLY + LONG ARMS). Headlock settings are cleared when you connect and when Gorilla Tag opens. Fix Stuck Headlock clears them again.",
                     color = pal.muted,
                     fontSize = 10.sp,
                     lineHeight = 15.sp
@@ -299,29 +308,29 @@ fun AdbMenuPage(
                 Spacer(Modifier.height(8.dp))
                 AboutBlock(
                     "no headlock",
-                    "nothing in this menu sets a headlock. stale headlock props are cleared when the shell connects and when Gorilla Tag comes to the front. Fix Stuck Headlock in the Settings tab clears them again."
+                    "Nothing in this menu locks your view (a headlock). Old headlock settings are cleared when the connection starts and when Gorilla Tag opens. Fix Stuck Headlock in the Settings tab clears them again."
                 )
                 AboutBlock(
                     "Gorilla Tag",
-                    "the game menu injects gtagmenu.js instead of goldeneyes.js. WRIST FLY pushes your body with velocity (no transform flight, head free), and LONG ARMS stretches the real controllers. The Long Arms, Velocity Flight and Noclip switches on this page drive gtagmenu.js too; open its own panel with X or Start for the rest. Orbit, teleport, flips and chaos spin are turned off on Gorilla Tag, so nothing there fights head tracking."
+                    "The game menu loads the Gorilla Tag menu (gtagmenu.js) instead of the general menu (goldeneyes.js). WRIST FLY moves your body with speed, and LONG ARMS stretches the real controllers. The Long Arms, Velocity Flight and Noclip switches on this page control the Gorilla Tag menu too. Open its own panel with X or Start for the rest. Orbit, teleport, flips and chaos spin are turned off on Gorilla Tag, so nothing there fights your head tracking."
                 )
                 AboutBlock(
                     "other Unity games",
-                    "Flight moves the player rig, not the camera. Long arms tries the game's own arm length method (PlayerArms), then the real controller transforms (Gorilla Tag / gtagmenu way, frame synced), then hand stretch. Pull is best effort: a server controlled player can snap back."
+                    "Flight moves your player, not the camera. Long arms first tries the game's own arm length method (called PlayerArms), then stretches the real controllers, then stretches the hands. Pull is best effort: the game server can pull a player back."
                 )
                 AboutBlock(
-                    "how the script loads",
-                    "the menu is an injected script, not just ADB shell props. with root it injects the script by itself when a Unity game comes to the front (gtagmenu.js for Gorilla Tag, goldeneyes.js for the rest), or you can patch a game with goldeneyes.js from patch a game above. You can also patch Gorilla Tag from its Scripts list entry with gtagmenu.js. Without root, patch the game with this menu. Live attach is skipped for patched copies that lack goldeneyes.js: patch them again with this menu."
+                    "how the menu loads",
+                    "The menu is added to the game while it runs, not just settings. With root, Goldeneyes adds it by itself when a Unity game comes to the front (gtagmenu.js for Gorilla Tag, goldeneyes.js for other games). Or use Mod a game above to build a modded copy with goldeneyes.js. For Gorilla Tag you can also build it from its mods list with gtagmenu.js. Without root, build the game with this menu. Modded copies that do not have goldeneyes.js skip live mods: build them again with this menu."
                 )
                 AboutBlock(
                     "Ocular Migraine",
-                    "opens ADB on port 5555: open Ocular Migraine, tap Ocular Migraine ADB, and accept the headset prompt once."
+                    "Ocular Migraine opens a connection for this app. Open Ocular Migraine, tap Ocular Migraine link here, and accept the headset prompt once."
                 )
                 Column {
                     Text("60 Hz", color = pal.gold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        "on Quest 1 or 2 tap 60 Hz Display. on Quest 3 or Pro tap 60 Hz Split (Swap x2): 120 Hz with swap interval 2 records and runs at 60, the same trick as Ocular Migraine's swap interval. Recording FPS and eye are on the Display tab too.",
+                        "On Quest 1 or 2 tap 60 Hz Display. On Quest 3 or Pro tap 60 Hz Split (Swap x2): the game runs at 60 Hz by showing each frame twice, the same trick Ocular Migraine uses. Recording FPS and eye are on the Display tab too.",
                         color = pal.muted,
                         fontSize = 10.sp,
                         lineHeight = 15.sp
@@ -500,8 +509,7 @@ private fun AdbFeatureCard(
                         }
                         Spacer(Modifier.width(7.dp))
                         Pill("run", false, onClick = {
-                            AdbMenu.action(ctx, f.id)
-                            onAction(f.title, false)
+                            if (AdbMenu.action(ctx, f.id)) onAction(f.title, false)
                         })
                     }
                     if (f.inGame && keyEdit == f.id) {

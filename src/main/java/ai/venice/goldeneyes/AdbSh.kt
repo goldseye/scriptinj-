@@ -154,7 +154,7 @@ object AdbSh {
                             { runCatching { p.destroy() } }
                         )
                         mode = Mode.SU
-                        setState(St(true, Mode.SU, "root shell"))
+                        setState(St(true, Mode.SU, "connected with root"))
                         return@withContext true
                     } else {
                         runCatching { p.destroy() }
@@ -172,7 +172,7 @@ object AdbSh {
                         { runCatching { raw.close() } }
                     )
                     mode = Mode.WIRELESS
-                    setState(St(true, Mode.WIRELESS, "wireless debugging shell"))
+                    setState(St(true, Mode.WIRELESS, "connected with wireless debugging"))
                     return@withContext true
                 }
             }
@@ -200,7 +200,7 @@ object AdbSh {
                         )
                         mode = Mode.OCULAR
                         ctx.getSharedPreferences("ge_adb_shell", Context.MODE_PRIVATE).edit().putBoolean("ocular_ok", true).apply()
-                        setState(St(true, Mode.OCULAR, "ocular migraine adb (localhost:5555)"))
+                        setState(St(true, Mode.OCULAR, "connected with Ocular Migraine"))
                         return@withContext true
                     }
                     runCatching { link.close() }
@@ -211,7 +211,7 @@ object AdbSh {
             // 4. One shot root (temp root, or su without a persistent sh).
             if (rootOk || Root.suReady()) {
                 mode = Mode.SLOW
-                setState(St(true, Mode.SLOW, "one shot root: props work, keybinds need root or wireless debugging"))
+                setState(St(true, Mode.SLOW, "root is on for one try: settings work, in-game keys need root or wireless debugging"))
                 return@withContext true
             }
 

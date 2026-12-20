@@ -57,7 +57,7 @@ private fun saveToDownloads(ctx: Context, name: String, from: File) {
 // tripping the flow context check.
 fun pipeline(ctx: Context, o: Options): Flow<Progress> = channelFlow {
     val pkg = o.target.pkg
-    if (!Wireless.validPackageName(pkg)) throw IllegalStateException("invalid package name")
+    if (!Wireless.validPackageName(pkg)) throw IllegalStateException("That app name is not valid")
     val src = File(o.target.apk)
     val work = File(ctx.cacheDir, "ge-run-${System.nanoTime()}")
     work.mkdirs()

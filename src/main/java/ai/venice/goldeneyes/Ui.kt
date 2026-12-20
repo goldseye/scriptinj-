@@ -599,7 +599,7 @@ fun App(ctx: Context) {
                                                     if (root == Root.St.READY || link.connected) {
                                                         openPicker(2, listOf(defaultName), emptyList(), true, install = true)
                                                     } else {
-                                                        say("live attach needs root, opening live", false)
+                                                        say("Starting a game with mods needs root or wireless debugging. Opening live mods.", false)
                                                         openLive()
                                                     }
                                                 }
@@ -689,7 +689,7 @@ fun App(ctx: Context) {
                                                 try {
                                                     val modsForPatch = modsToRun
                                                     if (scriptsToRun.isEmpty() && modsForPatch.isEmpty()) {
-                                                        note = if (mode == 1) "pick at least one script or dll mod" else "pick at least one script"
+                                                        note = if (mode == 1) "Pick at least one mod or DLL mod." else "Pick at least one mod."
                                                         resultOk = false
                                                         Log.d(note)
                                                         return@launch
@@ -698,13 +698,13 @@ fun App(ctx: Context) {
                                                     for (n in scriptsToRun) {
                                                         val scriptFile = File(presetDir(ctx), n)
                                                         if (!scriptFile.isFile) {
-                                                            note = "the picked script $n is missing, pick one again"
+                                                            note = "The mod $n is missing. Pick it again."
                                                             resultOk = false
                                                             Log.d(note)
                                                             return@launch
                                                         }
                                                         val body = runCatching { scriptFile.readText() }.getOrElse {
-                                                            note = "could not read $n: ${it.message}"
+                                                            note = "Could not read $n: ${it.message}"
                                                             resultOk = false
                                                             Log.d(note)
                                                             return@launch
@@ -712,14 +712,14 @@ fun App(ctx: Context) {
                                                         if (body.isNotBlank()) parts += "// ---- $n ----\n" + body
                                                     }
                                                     if (parts.isEmpty() && modsForPatch.isEmpty()) {
-                                                        note = "the picked scripts have no code"
+                                                        note = "The picked mods are empty."
                                                         resultOk = false
                                                         Log.d(note)
                                                         return@launch
                                                     }
                                                     for (m in modsForPatch) {
                                                         if (!File(Mods.dir(ctx), m).isFile) {
-                                                            note = "the picked dll $m is missing, pick it again"
+                                                            note = "The picked DLL mod $m is missing. Pick it again."
                                                             resultOk = false
                                                             Log.d(note)
                                                             return@launch
@@ -746,16 +746,16 @@ fun App(ctx: Context) {
                                                             Log.d(note)
                                                         }
                                                     } else {
-                                                        note = "Starting ${t.label} under the guard..."
+                                                        note = "Starting ${t.label} with the hiding guard..."
                                                         val res = try {
                                                             spawnAndHide(ctx, t, script, stealth, armDelay)
                                                         } catch (e: CancellationException) {
                                                             throw e
                                                         } catch (e: Throwable) {
-                                                            "spawn failed: ${e.message ?: e.javaClass.simpleName}"
+                                                            "Could not start the game: ${e.message ?: e.javaClass.simpleName}"
                                                         }
                                                         note = res
-                                                        resultOk = res.startsWith("attached")
+                                                        resultOk = res.startsWith("attached") || res.startsWith("Mods are on")
                                                         if (!resultOk) Log.d(res)
                                                     }
                                                 } catch (e: CancellationException) {
@@ -805,7 +805,7 @@ fun App(ctx: Context) {
                                                     if (root == Root.St.READY || link.connected) {
                                                         openPicker(2, listOf(name), emptyList(), false, true)
                                                     } else {
-                                                        say("live attach needs root, opening live", false)
+                                                        say("Starting a game with mods needs root or wireless debugging. Opening live mods.", false)
                                                         openLive()
                                                     }
                                                 }
@@ -971,9 +971,9 @@ fun App(ctx: Context) {
                                     val n = withContext(Dispatchers.IO) { restorePresets(ctx) }
                                     if (n > 0) {
                                         presetsRev++
-                                        say("restored $n shipped scripts")
+                                        say("Restored $n built-in mods")
                                     } else {
-                                        say("could not restore the shipped scripts", false)
+                                        say("Could not restore the built-in mods", false)
                                     }
                                 }
                             },
@@ -1000,7 +1000,7 @@ fun App(ctx: Context) {
                                     armNote = "asking the root manager"
                                     armBad = false
                                     val ok = runCatching { Root.check(ctx) }.getOrDefault(false)
-                                    val msg = if (ok) "Root ready. Live attach works without wireless."
+                                    val msg = if (ok) "Root is ready. Adding mods works without wireless debugging."
                                     else when (Root.status.value) {
                                         Root.St.READY -> "App root is off. Open root headset and tap Turn on app root."
                                         Root.St.DENIED -> "Root was denied. Allow Goldeneyes in your root manager, then check again."
@@ -1400,11 +1400,11 @@ fun RootBanner(root: Root.St, onGrant: () -> Unit, onOpenRoot: (() -> Unit)? = n
         Root.St.UNKNOWN -> "Checking root"
     }
     val sub = when {
-        off -> "app root is off. Open root headset and tap Turn on app root to use live attach and root tools."
-        root == Root.St.READY -> "live attach and root tools work now"
-        root == Root.St.DENIED -> "allow Goldeneyes in your root app, then tap check root"
-        root == Root.St.ABSENT -> "live attach needs root. patch a game works without root, or get temporary root"
-        else -> "asking the root manager"
+        off -> "App root is off. Open the root page and tap Turn on app root to add mods and use root tools."
+        root == Root.St.READY -> "Adding mods to games and root tools work now"
+        root == Root.St.DENIED -> "Allow Goldeneyes in your root app, then tap check root"
+        root == Root.St.ABSENT -> "Adding mods to a running game needs root. Mod a game works without root, or get temporary root"
+        else -> "Checking root access"
     }
     val edge by animateColorAsState(
         when {
@@ -1473,7 +1473,7 @@ private fun TopBar(connected: Boolean, root: Root.St, note: String, onRoot: () -
         root == Root.St.READY -> "root ready"
         connected -> "linked"
         root == Root.St.DENIED -> "root denied - open live to retry"
-        root == Root.St.ABSENT -> "no root - patch only"
+        root == Root.St.ABSENT -> "no root - modded copies only"
         else -> note.ifBlank { "checking root" }
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1725,8 +1725,8 @@ private fun Home(
         )
         Spacer(Modifier.height(9.dp))
         Tile(
-            2, Ic.LINK, "Send mods to a patched game while you play",
-            "Swap mods in a modded copy without restarting it. Needs root or a wireless link.",
+            2, Ic.LINK, "Send mods to a game while you play",
+            "Open a game from here, then tap a mod to send it while the game runs. Needs root, or wireless debugging for a modded copy.",
             true, appear, 80, onTile
         )
         Spacer(Modifier.height(9.dp))
@@ -1741,7 +1741,7 @@ private fun Home(
         Spacer(Modifier.height(8.dp))
         Tile(
             11, Ic.GEAR, "Open Android settings",
-            "Open the Quest Settings panel. Turn on Developer mode and Wireless debugging, check software updates, or change headset settings here.",
+            "Open the real Android Settings app on your headset, not the Quest Settings panel. Use it for Developer options and Wireless debugging.",
             true, appear, 140, onTile
         )
         Spacer(Modifier.height(9.dp))
@@ -1759,7 +1759,7 @@ private fun Home(
         Spacer(Modifier.height(9.dp))
         Tile(
             8, Ic.BOX, "DLL mods",
-            "Load extra mod files when a patched game starts. Import DLL mods, pick them, then pick a game.",
+            "Load extra mod files when a modded copy of a game starts. Import DLL mods, pick them, then pick a game.",
             true, appear, 180, onTile
         )
 
@@ -1769,10 +1769,10 @@ private fun Home(
             Spacer(Modifier.height(8.dp))
             Tile(3, Ic.CODE, "My mods", "See your mod files, add new ones, or change one. You can read and edit the code here too.", true, appear, 0, onTile)
             Spacer(Modifier.height(9.dp))
-            Tile(5, Ic.GHOST, "Choose the starting mod", "The mod picked for you when you mod, start or inject into a game.", true, appear, 0, onTile)
+            Tile(5, Ic.GHOST, "Choose the starting mod", "The mod picked for you when you add mods to a game.", true, appear, 0, onTile)
             Spacer(Modifier.height(9.dp))
             if (!hideRoot) {
-                Tile(4, Ic.PLAY, "Start a game with protection", "Start a stock game already hidden from checks before it opens. Needs root.", liveReady, appear, 0, onTile)
+                Tile(4, Ic.PLAY, "Start a game with mods", "Open a game with your starting mod and root hiding loaded before it starts. Needs root or wireless debugging.", liveReady, appear, 0, onTile)
                 Spacer(Modifier.height(9.dp))
             }
             Tile(9, Ic.TARGET, "Goldeneyes game menu", "A mod menu for supported games with buttons and keys for flight, long arms, teleport and more.", true, appear, 0, onTile)
@@ -3004,39 +3004,41 @@ private fun Help(onClose: () -> Unit) {
             "start here" to ("New here? Use the big cards on the Home page. Each card says in plain words what it does.\n\n" +
                 "• Mod a game makes a separate modded copy of a game. Works without root. Pick the game, keep your mod, and tap install.\n" +
                 "• Add mods to a running game finds a game that is already open, adds your mods while it plays, and stops them when you quit the game. Needs root.\n" +
-                "• Send mods to a patched game while you play changes mods in a game that was already modded. Needs root or a wireless link.\n" +
-                "• Turn on root gives the headset temporary root until the next restart. The Root page guides you step by step.\n\n" +
-                "Wireless debugging pairing is under the chain link icon at the top of the app. Tap the link icon for a step-by-step tutorial, a How Do I Get The Code? button, and a button that opens Android settings. No other launcher is needed.\n\n" +
+                "• Send mods to a game while you play opens a game and lets you add or change mods while it runs. Needs root, or wireless debugging for a modded copy.\n" +
+                "• Turn on root gives the headset temporary root until the next restart. The root page guides you step by step.\n\n" +
+                "Wireless debugging pairing is under the chain link icon at the top of the app. Tap the link icon for a step-by-step tutorial, a How Do I Get The Code? button, and a button that opens the real Android Settings app (not the Quest Settings panel). No other app is needed.\n\n" +
                 "When you close a game or open another app, Goldeneyes stops that game's mods for you. That keeps the next game safe to start. The bar at the bottom is always there: Home, Mods, Root, Help and Settings. More tools on the Home page holds extra tools for advanced users. The Starting mod is the mod picked for you by default."),
-            "patch a game" to ("a copy of the game is rebuilt with a hidden mod loader inside. pick one or more scripts to put in it, or turn install off to save the patched copy in Downloads only. search the game list, and look for the patched mark on copies made here.\n\n" +
-                "the copy is signed with a new key. in the copy, the guard (the app's hiding layer) answers the game's signature checks with the original signature, read from the installed game before the rebuild. the private signing key is not inside the game file and cannot be read.\n\n" +
-                "the app deletes the old copy first, waits until it is gone, then installs the patched copy, so the old copy's app data goes too. with root or wireless debugging on, it also clears the old copy on other accounts. if this app may not install apps, the system installer opens and you tap install there. this path needs no root and no wireless link."),
-            "live" to ("the game is left alone and the mod script is added to the game while it runs. the first time, allow the superuser prompt on screen, or get temporary root on the root headset screen. after that, Goldeneyes can add mods straight from root, so no wireless link is needed. scripts can be sent, swapped and stopped while the game plays.\n\n" +
-                "without root, link wireless debugging and use a patched copy: picking a script swaps it in the running game. hide root features in settings hides the root-only buttons while no root is found."),
-            "running game" to ("open Mod a running game from the Home page. Goldeneyes looks for games that are open and picks the first one, and your starting mod is picked for you. If the game is not open, start it and tap Scan again. Tap one big button to add the mods. It needs root; allow the prompt once.\n\n" +
+            "patch a game" to ("Mod a game builds a second copy of a game with your mods inside. Pick one or more mods to put in it, or pick save only to keep the modded copy in Downloads. Search the game list and look for the modded mark on copies made here.\n\n" +
+                "Android needs a different app signature for a changed copy, so Goldeneyes gives the copy its own signature. Inside the copy, the hiding guard (the app's hiding layer) lets the game's signature check see the original signature. The new signing key stays in this app and is never put in the game file.\n\n" +
+                "The app removes the old copy first, waits until it is gone, then installs the modded copy. The old copy's saved data is removed too. With root or wireless debugging on, it also removes the old copy on other accounts on the headset. If this app may not install apps, the headset installer opens and you tap install there. This works without root or wireless debugging."),
+            "live" to ("Live mods adds mods to a game that is already open, without changing the game. The first time, allow the root prompt on screen, or turn on temporary root on the root page. After that, Goldeneyes can add mods straight from root, so no wireless debugging link is needed. You can send, swap and stop mods while the game plays.\n\n" +
+                "Without root, link wireless debugging and use a modded copy: tap a mod to swap it in the running game. The Hide root features setting hides the root-only buttons while no root is found."),
+            "running game" to ("Open Mod a running game from the Home page. Goldeneyes looks for games that are open and picks the first one. Your starting mod is picked for you. If the game is not open, start it and tap Scan again. Tap the big button to add the mods. This needs root; allow the root prompt once.\n\n" +
                 "Keep mods on adds the mods again if the game restarts. Stop mods removes them right now. When you close the game or open another app, Goldeneyes stops all mods for that game by itself, so the next game starts clean.\n\n" +
-                "Build modded copy under More options is the no-root path. It needs the installed game. If the Files app says the app conflicts with an existing package, the old copy is still on another account of the headset: remove it for all accounts in settings, or link wireless debugging and install from here."),
+                "Build modded copy under More options is the no-root path. It needs the installed game. If the Files app says the app conflicts with an existing app, the old copy is still on another account of the headset. Remove it for all accounts in Settings, or link wireless debugging and install from here."),
             "mods" to ("open My mods from the bottom bar. The list shows each mod by name, with simple buttons. Use to mod a game and Use on a running game jump straight to that flow with the mod picked. Make starting mod picks the mod Goldeneyes uses for you by default. Add mod files adds mod files from this headset.\n\n" +
-                "The code editor is under the Advanced buttons. Tap Advanced: edit code on a mod to change its code, rename it, duplicate it, share it, copy its code or delete it. Tap Advanced: new mod with code to start a blank mod. Save writes the file. Delete asks for a second tap. Restore shipped scripts in settings puts the stock copies back; your own mods stay."),
-            "dll mods" to ("dll mods are extra mods that load when a patched game starts. open DLL mods on the Home page, tap import dll, and pick mod files made for Quest (.dll or .so).\n\n" +
-                "tap mods in the order they should load. the first one loads first. then tap patch a game and pick the game. if one mod fails, the other mods still load.\n\n" +
-                "this screen only loads dll mods and never attaches to a game that is already open. dll mods only work in a patched copy. pick them in the patch screen. mods made for PC games do not work on Quest and are skipped with a message. Goldeneyes hides the mods from anti-cheat checks."),
-            "game menu" to ("the Goldeneyes game menu is the in-game panel for supported games. turn menu power on to start it and find the game. on Gorilla Tag it loads the Gorilla Tag menu (wrist fly with body velocity, long arms) and X or Start opens its panel; in other supported games it loads goldeneyes.js.\n\n" +
-                "the gameplay mods run inside the game, so head tracking and hands stay normal. no headlock is used (headlock locks your view in place): old headlock settings are cleared on connect and when Gorilla Tag comes to the front. the overlay is optional. the page drives every feature and keybind, and the Settings tab has diagnostics, the headlock fix and full reset. the connection comes from root, wireless debugging, or the localhost:5555 port Ocular Migraine opens."),
-            "pairing" to ("wireless debugging is optional when the app has root. it lets the app reach the headset without a cable. tap the chain link icon at the top of the app to open the pairing page.\n\n" +
-                "first time only: turn on developer mode (dev mode) with the Meta Horizon app on your phone. tap your headset, then Headset Settings, then Developer Mode and turn it on. you need a free Meta developer account. if Developer is not in headset Settings yet, restart the headset and look again.\n\n" +
-                "then put on the headset and open Settings > System (or Advanced on some versions) > Developer. turn on Wireless debugging and tap Pair device with pairing code. keep the small window open. it shows a 6-digit code and a pairing port. type both on the pairing page and tap Pair and connect. leave the connect port empty and the app finds it. the page has a How Do I Get The Code? button and an Open Android settings button.\n\n" +
-                "if pairing fails, close the small window and open Pair device with pairing code again for a new code and port. a headset reboot can clear its trusted keys; pair again when the headset rejects the key. once paired it reconnects on its own."),
-            "root headset" to ("gives the headset temporary root until it restarts. open root headset and follow the three steps: connect the headset, check the headset, then tap start temporary root twice. the page says in plain words what passed and what to fix. Quest 3 (eureka) build 53145330037100520 and Quest 3S (panther) build 4183210024500610 use the ReLapse one.sh method on the known 5.10.252 kernels. Quest 2 (hollywood) uses Kugel on the builds in its table up to ${RootTool.Q2_MAX_BUILD}, each with its matching 4.19.325 kernel. any other maker, device, build or kernel is refused.\n\n" +
-                "before it starts, the app checks that the battery is at least ${RootTool.MIN_BATTERY}% and the headset is below ${RootTool.MAX_TEMP_C}°C. if either reading is missing, it refuses to run. close other apps before you start: root does not start while another app is in front, so the kernel race cannot close or crash an open app. each restart allows one root try. nothing is flashed and no boot or system partition is written. when root comes up, app root turns on by itself so live attach, inject, game hiding and update blocking work. keep updates off with the Keep updates off card on the root headset page so the headset stays on a supported build. the Hide root from Gilla card attaches the guard when Gilla opens, without closing or restarting it; use Start a game protected to launch a stock game with the guard loaded before its first check.\n\n" +
-                "never press install or flash in a Magisk app and never add Magisk modules. on Quest 3 and 3S one.sh checks its payload hash after unpacking. on Quest 2 the Kugel process stays in memory until restart and is never killed. a headset restart removes app root, and the last run card says so if the headset restarted during a run. no tool can promise zero risk: a kernel exploit can still crash the headset, but a crash only needs a restart."),
-            "guard and stealth" to ("the hiding guard (the app's hiding layer) always runs. it hides signs that a game could use to detect mods or root, such as open apps, memory maps and system settings. a patched copy loads the guard before the game starts. the stock game guard on the root screen needs no patch. when root is ready, the watcher attaches the guard to Gilla as it opens, without closing or restarting it. the watcher waits while a root run is in progress. a live stock guard stays on its game while the game runs, even when the game leaves the screen. other stock games are not touched automatically, so launching them and adding mods to them does not meet a second agent. use start a game protected on the root screen to launch another stock game under the guard only, with hiding loaded before its first check. spawn and hide does this for supported games too, and live attach is too late for launch checks. stealth picks extra hiding depth. the delay is how long after launch the certificate check waits.\n\n" +
-                "in a patched copy the guard answers the game's signature checks with the original signature, for every game, and the version number stays the store value, so game signature checks see the original certificate. the private signing key is never inside the game file and cannot be read. checks that read the game file directly, checks built into the game, and server checks like Meta sign-in can still refuse a patched copy. live attach leaves the signature alone."),
+                "The code editor is under the Advanced buttons. Tap Advanced: edit code on a mod to change its code, rename it, duplicate it, share it, copy its code or delete it. Tap Advanced: new mod with code to start a blank mod. Save writes the file. Delete asks for a second tap. Restore built-in mods in Settings puts the stock copies back; your own mods stay."),
+            "dll mods" to ("DLL mods are extra mod files that load when a modded copy of a game starts. Open DLL mods on the Home page, tap import dll, and pick mod files made for Quest (.dll or .so).\n\n" +
+                "Tap mods in the order they should load. The first one loads first. Then tap Mod a game and pick the game. If one mod fails, the other mods still load.\n\n" +
+                "This page only loads DLL mods. It never adds anything to a game that is already open, and DLL mods only work in a modded copy. Pick them in the Mod a game page. Mods made for PC games do not work on Quest and are skipped with a message. Goldeneyes hides the mods from checks that look for mods."),
+            "game menu" to ("The Goldeneyes game menu is an in-game panel of buttons for supported games. Turn menu power on to start it and find the game. On Gorilla Tag it loads the Gorilla Tag menu (wrist fly with body velocity, long arms), and X or Start opens its panel. In other supported games it loads goldeneyes.js.\n\n" +
+                "The game mods run inside the game, so your head and hands work as normal. No headlock is used (headlock locks your view in place). Old headlock settings are cleared when you connect and when Gorilla Tag comes to the front. The overlay is optional. The page controls every feature and key bind, and the Settings tab has help tools, the headlock fix and a full reset. The connection comes from root, wireless debugging, or the link that the connection helper app Ocular Migraine opens."),
+            "pairing" to ("Wireless debugging is optional when the app has root. It lets the app reach the headset without a cable. Tap the chain link icon at the top of the app to open the pairing page.\n\n" +
+                "First time only: turn on Developer Mode with the Meta Horizon app on your phone. Tap Devices, tap your headset, then Headset Settings, then Developer Mode, and turn it on. You need a free Meta developer account. If Developer is not in Settings yet, restart the headset and look again.\n\n" +
+                "Then put on the headset and tap Open Android settings on the pairing page. This opens the real Android Settings app, not the Quest Settings panel. Go to System (or Advanced on some versions), then Developer options. Turn on Wireless debugging and tap Pair device with pairing code. Keep the small window open. It shows a 6-digit code and a pairing port. Type both numbers on the pairing page and tap Pair and connect. Leave the connect port empty and the app finds it. The page also has a How Do I Get The Code? button.\n\n" +
+                "If pairing fails, close the small window and tap Pair device with pairing code again for a new code and port. A headset restart can clear its saved pairing. Pair again when the headset rejects the link. Once paired, it reconnects on its own."),
+            "root headset" to ("Root headset gives the headset temporary root until it restarts. Open Root at the bottom, then follow the three steps on the page: connect the headset, check the headset, then tap Start temporary root twice. The page tells you in plain words what passed and what to fix.\n\n" +
+                "Only some headsets and software builds are supported. Quest 3 (also called eureka) on build 53145330037100520 and Quest 3S (panther) on build 4183210024500610 use the ReLapse method (its file is called one.sh) with core software version 5.10.252. Quest 2 (hollywood) uses the Kugel method on the builds listed on the page, up to build ${RootTool.Q2_MAX_BUILD}, with core software version 4.19.325. Any other headset, build or core version is refused on purpose. Open Details for advanced users on the root page to see your own numbers.\n\n" +
+                "Before it starts, the app checks that the battery is at least ${RootTool.MIN_BATTERY}% and the headset is below ${RootTool.MAX_TEMP_C}°C. If either reading is missing, it will not run. Close other apps before you start: root does not start while another app is in front, so the root method cannot close or crash an open app. Each restart allows one root try. Nothing is installed permanently (flashed) and no system files are written. When root comes up, app root turns on by itself, so adding mods, hiding root and stopping updates work. Keep updates off with the Keep updates off card on the root page so the headset stays on a supported build. The Hide root from Gilla card turns on the hiding guard when Gilla opens, without closing or restarting it. Use Start a game protected to open another game with the guard already on, before the game checks anything.\n\n" +
+                "Never press install or flash in a Magisk app (a root tool for other Android devices) and never add Magisk modules. On Quest 3 and 3S the method checks its files are not damaged after it unpacks them. On Quest 2 the Kugel helper stays in memory until restart and is never closed. A headset restart turns root off, and the last run card tells you if the headset restarted during a run. No tool can promise zero risk: the root method can still crash the headset, but a crash only needs a restart."),
+            "hiding guard" to ("The hiding guard (the app's hiding layer) always runs. It hides signs that a game could use to find mods or root, such as other open apps, memory maps and system settings. A modded copy loads the guard before the game starts. The stock game guard on the root page needs no modded copy. When root is ready, the watcher turns the hiding guard on for Gilla as it opens, without closing or restarting it. The watcher waits while a root run is in progress. A guard stays on its game while the game runs, even when the game leaves the screen. Other stock games are not touched automatically, so opening them and adding mods does not put two mod tools in the same game. Use Start a game protected on the root page to open another stock game with hiding already on before its first check. Start a game with mods does this for supported games too. Adding mods to a game that is already open is too late for checks at launch.\n\n" +
+                "In a modded copy, the guard lets the game's signature check see the original signature, so it passes, and the version number stays the store value. The new signing key stays in this app and is never in the game file. Checks that read the game file directly, checks built into the game, and server checks like Meta sign-in can still refuse a modded copy. Adding mods to a game that is already open does not change its signature.\n\n" +
+                "Hiding strength in Settings picks how much extra hiding is used. Game check delay is how long after launch the guard waits before it checks the game. Balanced hiding strength and 0 seconds work for most games."),
             "pins, filters and saved lists" to ("Use Pin on a game, or on a mod in My mods or Starting mod, to keep it at the top of lists. Pinned games show first in the game picker, and pinned mods show first on My mods, the game picker and Starting mod.\n\n" +
                 "In the game picker, Pinned only and Modded copies only filter the game list. Tap Clear filters to see every game again.\n\n" +
                 "Save mod list keeps the mods you picked, in their order. Tap Use saved list to load them again for another game, or Clear saved list to remove them. Share on the Activity log page sends the visible log lines to another app, so you can ask for help."),
-            "anti-ban" to ("every script the app runs gets the anti-ban layer right after the hiding guard and before the main menu script. it makes in-game ban, kick, report and anti-cheat checks answer clean or not banned, zeroes counters like strikes and reports, and keeps watching for new checks that load late. every shipped script also carries the same layer so it works on its own, and loading it twice is safe.\n\n" +
-                "it changes only answers on your headset. it does not change what other players can do, and it cannot overrule a ban decided by the game server.")
+            "anti-ban" to ("Every mod the app runs gets the anti-ban layer right after the hiding guard and before the main mod menu. It makes in-game ban, kick, report and mod checks answer clean or not banned, sets counters like strikes and reports to zero, and keeps watching for new checks that load late. Every built-in mod also has the same layer so it works on its own, and loading it twice is safe.\n\n" +
+                "It changes only answers on your headset. It does not change what other players can do, and it cannot overrule a ban decided by the game server.")
         )
     }
     val q = query.trim()
@@ -3315,7 +3317,7 @@ private fun LinkSheet(
         }
         Spacer(Modifier.height(5.dp))
         Text(
-            "Open Android settings opens your headset Settings. How Do I Get The Code? shows where the code is. New here? The easy setup tutorial is below the pair boxes.",
+            "Open Android settings opens the real Android Settings app on your headset, not the Quest Settings panel. How Do I Get The Code? shows where the code is. New here? Follow the easy steps below the pair boxes.",
             color = pal.muted,
             fontSize = 10.sp,
             lineHeight = 15.sp
@@ -3333,15 +3335,15 @@ private fun LinkSheet(
                 Text("The code is shown on your headset, not in this app.", color = pal.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(7.dp))
                 Text(
-                    "1. Tap Open Android settings.\n" +
-                        "2. Go to System (or Advanced on some versions), then Developer.\n" +
+                    "1. Tap Open Android settings. It opens the real Android Settings app, not the Quest Settings panel.\n" +
+                        "2. In Android Settings, go to System (or Advanced on some versions), then Developer options.\n" +
                         "3. Tap Wireless debugging, then Pair device with pairing code.\n" +
                         "4. A small window opens on your headset. It shows two numbers:\n" +
                         "   Pairing code: 6 digits, like 123456\n" +
                         "   Pairing port: a short number, like 37123\n" +
                         "5. Keep that window open. Type both numbers in the boxes below.\n\n" +
                         "If the window closes, tap Pair device with pairing code again. You will get a new code and a new port. Always use the newest ones.\n\n" +
-                        "Do you not see Developer in Settings? Developer Mode is still off. Do the Developer Mode part of the tutorial below first.",
+                        "Do you not see Developer options? Developer Mode is still off. Do the Developer Mode part of the tutorial below first.",
                     color = pal.muted,
                     fontSize = 11.sp,
                     lineHeight = 17.sp
@@ -3501,8 +3503,8 @@ private fun LinkSheet(
             )
             Spacer(Modifier.height(6.dp))
             LinkStep(
-                1, "Open Settings on your headset",
-                "Tap System (or Advanced on some versions), then Developer. Or tap Open Android settings above."
+                1, "Open Android Settings on your headset",
+                "Tap Open Android settings above. It opens the real Android Settings app, not the Quest Settings panel. Then tap System (or Advanced on some versions), then Developer options."
             )
             LinkStep(
                 2, "Turn on Wireless debugging",
@@ -3600,7 +3602,7 @@ private fun Settings(
     }
     Spacer(Modifier.height(10.dp))
     Text(
-        "Everything here is optional. The app works with the defaults. Tap Open Android settings to change headset options without another app.",
+        "Everything here is optional. The app works with the defaults. Open Android settings opens the real Android Settings app on your headset, not the Quest Settings panel.",
         color = pal.muted,
         fontSize = 11.sp,
         lineHeight = 16.sp
@@ -3620,8 +3622,12 @@ private fun Settings(
         Column(Modifier.weight(1f)) {
             Text("Root buttons", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             Text(
-                if (root == Root.St.READY) "Root is ready, so they are shown."
-                else "Hidden while root is off. They turn on by themselves when root is ready.",
+                when {
+                    root == Root.St.READY && hideRoot -> "Root is ready, but you hid them."
+                    root == Root.St.READY -> "Root is ready, so they are shown."
+                    hideRoot -> "Hidden while root is off. They turn on by themselves when root is ready."
+                    else -> "Shown. They work when root is ready."
+                },
                 color = pal.muted,
                 fontSize = 10.sp,
                 lineHeight = 14.sp
@@ -3656,7 +3662,7 @@ private fun Settings(
     }
     val tempLine = when (temp.st) {
         TempRoot.St.ACTIVE ->
-            "On until the headset restarts — using $rootSource." + (if (temp.pid > 0) "  (pid ${temp.pid})" else "")
+            "On until the headset restarts — using $rootSource."
         TempRoot.St.STARTING -> "Turning on..."
         TempRoot.St.STOPPING -> "Turning off..."
         TempRoot.St.FAILED -> temp.detail.ifBlank { "Could not turn on app root." }
@@ -3677,9 +3683,8 @@ private fun Settings(
     }
     Spacer(Modifier.height(5.dp))
     Text(
-        "Lets Goldeneyes use root without another prompt until the headset restarts. The root headset page sets this up " +
-            "for you in one tap after root is on. Turning it off does not remove temporary root until the next restart; " +
-            "opening a root tool or checking root turns app root back on while temporary root is live.",
+        "Lets Goldeneyes use root without another pop-up until the headset restarts. The root page turns this on for you in one tap after root is on. " +
+            "Turning it off does not turn off temporary root. It turns back on by itself when you open a root tool or check root.",
         color = pal.muted,
         fontSize = 10.sp,
         lineHeight = 15.sp
@@ -3689,14 +3694,15 @@ private fun Settings(
     }
 
     Spacer(Modifier.height(16.dp))
-    Text("old copy on all accounts", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    Text("remove an old copy on all accounts", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(5.dp))
     Text(
-        "if Files says the app conflicts with an existing package after you uninstalled it, another account on the " +
-            "headset still has the old copy. type the game package and remove it for every account. this needs root " +
-            "or wireless debugging.",
+        "If the Files app says an app conflicts with an existing app after you uninstalled it, another account on the " +
+            "headset still has the old copy. Type the game's app ID (also called the package name), then remove the old " +
+            "copy for every account. This needs root or wireless debugging.",
         color = pal.muted,
-        fontSize = 10.sp
+        fontSize = 10.sp,
+        lineHeight = 15.sp
     )
     Spacer(Modifier.height(8.dp))
     OutlinedTextField(
@@ -3705,7 +3711,7 @@ private fun Settings(
             cleanPkg = v.filter { it.isLetterOrDigit() || it == '.' || it == '_' }.take(255)
             cleanArmed = false
         },
-        label = { Text("package name", color = pal.muted, fontSize = 11.sp) },
+        label = { Text("app ID (package name)", color = pal.muted, fontSize = 11.sp) },
         singleLine = true,
         enabled = !locked,
         interactionSource = cleanSrc,
@@ -3717,7 +3723,7 @@ private fun Settings(
     Pill(if (cleanArmed) "tap again to remove for all accounts" else "remove old copy on all accounts", cleanArmed) {
         if (locked) return@Pill
         if (cleanPkg.isBlank()) {
-            onNote("type the package name first")
+            onNote("Type the app ID first")
             return@Pill
         }
         if (cleanArmed) {
@@ -3729,15 +3735,29 @@ private fun Settings(
     }
 
     Spacer(Modifier.height(20.dp))
-    Text("stealth (hiding is always on)", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    Text("hiding strength", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    Spacer(Modifier.height(5.dp))
+    Text(
+        "The hiding guard is always on. It hides signs of root and mods from games. Balanced works for most games.",
+        color = pal.muted,
+        fontSize = 10.sp,
+        lineHeight = 15.sp
+    )
     Spacer(Modifier.height(6.dp))
     WrapRow {
-        Pill("basic", stealth == 0) { onStealth(0) }
+        Pill("light", stealth == 0) { onStealth(0) }
         Pill("balanced", stealth == 1) { onStealth(1) }
-        Pill("max", stealth == 2) { onStealth(2) }
+        Pill("strongest", stealth == 2) { onStealth(2) }
     }
     Spacer(Modifier.height(16.dp))
-    Text("guard delay: " + armDelay + " ms", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    Text("game check delay: " + (armDelay / 1000) + " s", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    Spacer(Modifier.height(5.dp))
+    Text(
+        "How long the hiding guard waits before it checks the game. Leave it at 0 seconds unless a game needs more time to load.",
+        color = pal.muted,
+        fontSize = 10.sp,
+        lineHeight = 15.sp
+    )
     Slider(
         value = armDelay.toFloat(),
         onValueChange = {
@@ -3787,7 +3807,7 @@ private fun Settings(
     }
 
     Spacer(Modifier.height(12.dp))
-    Text("after patch build", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    Text("after building a modded copy", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(6.dp))
     WrapRow {
         Pill("install", installAfter) { onInstallAfter(true) }
@@ -3795,19 +3815,19 @@ private fun Settings(
     }
     Spacer(Modifier.height(5.dp))
     Text(
-                    "install deletes the old game copy first and waits until it is gone, then installs the patched copy. the old " +
-            "copy's app data goes with it. with root or wireless debugging on, it also removes the old copy on other " +
-            "accounts of the headset, which otherwise makes Files say the app conflicts with an existing package. " +
-            "if this app is not allowed to install apps on the headset, the system installer opens and you tap install " +
-            "there. save only keeps the patched copy in Downloads and the cache. you can still change this in the picker for one build.",
+        "install removes the old copy first, then installs the new copy. The old copy's saved data is removed too. " +
+            "With root or wireless debugging on, it also removes old copies on other accounts on the headset. " +
+            "If this app may not install apps, the headset installer opens and you tap install there. " +
+            "save only keeps the new copy in Downloads and the cache. You can change this for one build in the game picker.",
         color = pal.muted,
-        fontSize = 10.sp
+        fontSize = 10.sp,
+        lineHeight = 15.sp
     )
 
     Spacer(Modifier.height(12.dp))
-    Text("shipped scripts", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+    Text("built-in mods", color = pal.gold, fontSize = 13.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(6.dp))
-    Pill(if (restoreArmed) "tap again to overwrite" else "restore shipped scripts", restoreArmed) {
+    Pill(if (restoreArmed) "tap again to overwrite" else "restore built-in mods", restoreArmed) {
         if (restoreArmed) {
             restoreArmed = false
             onRestorePresets()
@@ -3817,7 +3837,7 @@ private fun Settings(
     }
     Spacer(Modifier.height(5.dp))
     Text(
-        "puts the shipped copies back and overwrites edits to them. your own scripts stay.",
+        "Puts the built-in mods back and overwrites changes to them. Your own mods stay.",
         color = pal.muted,
         fontSize = 10.sp
     )
@@ -3832,7 +3852,7 @@ private fun Settings(
     }
     Text("Goldeneyes Script Client $version", color = pal.muted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
     Spacer(Modifier.height(10.dp))
-    Note("the hiding guard is always on. leave stealth on balanced unless the game checks hard.")
+    Note("The hiding guard is always on. Balanced hiding strength works for most games. Use stronger hiding only if a game still finds root or mods.")
     Spacer(Modifier.height(16.dp))
     Pill("close", false, onClick = onClose)
     Spacer(Modifier.height(24.dp))

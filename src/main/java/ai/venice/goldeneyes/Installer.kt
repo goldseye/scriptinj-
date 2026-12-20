@@ -115,7 +115,7 @@ object Installer {
         pkg: String,
         onNote: suspend (String) -> Unit = {}
     ): String {
-        if (!Wireless.validPackageName(pkg)) return "invalid package name"
+        if (!Wireless.validPackageName(pkg)) return "That app name is not valid"
         if (pkg == ctx.packageName) return "refusing to replace this app"
         if (!apk.isFile || !apk.canRead()) return "the patched apk is missing"
         return withContext(Dispatchers.IO) {

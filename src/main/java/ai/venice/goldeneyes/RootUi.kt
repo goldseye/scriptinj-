@@ -290,9 +290,9 @@ fun RootPage(onBack: () -> Unit, onOpenLink: () -> Unit) {
             heroLabel = "ROOTED"
             heroTitle = if (tempOn) "Root is on until restart" else "This headset is rooted"
             heroBody = when {
-                tempOn -> "Everything is ready. Live attach, inject, game hiding and update blocking all work now."
-                temp.st == TempRoot.St.STARTING -> "Starting app root so Goldeneyes can use this root."
-                else -> "Your headset is rooted, but Goldeneyes does not have app root yet. Turn it on so live attach and root tools work."
+                tempOn -> "Everything is ready. Adding mods to games, hiding root and stopping updates all work now."
+                temp.st == TempRoot.St.STARTING -> "Turning on app root so Goldeneyes can use this root."
+                else -> "Your headset is rooted, but Goldeneyes does not have app root yet. Turn it on so adding mods and the root tools work."
             }
             heroTint = pal.good
             heroIcon = Ic.SHIELD
@@ -301,7 +301,7 @@ fun RootPage(onBack: () -> Unit, onOpenLink: () -> Unit) {
         !link.connected -> {
             heroLabel = "STEP 1 OF 3"
             heroTitle = "Connect your headset"
-            heroBody = "Goldeneyes uses wireless debugging to check and root the headset. Tap the chain link icon at the top, turn on Wireless debugging in headset Settings, and pair once. The app remembers it."
+            heroBody = "Goldeneyes uses wireless debugging to check and root the headset. Tap the chain link icon at the top and follow the steps. Turn on Wireless debugging in the real Android Settings app, then pair once. The app remembers it."
             heroTint = pal.gold
             heroIcon = Ic.LINK
             heroHard = false
@@ -396,7 +396,7 @@ fun RootPage(onBack: () -> Unit, onOpenLink: () -> Unit) {
                 Text(heroBody, color = pal.muted, fontSize = 12.sp, lineHeight = 17.sp)
                 if (heroHard && c?.linked == true) {
                     Spacer(Modifier.height(4.dp))
-                    Text("Open Details at the bottom for your build and kernel numbers.", color = pal.muted, fontSize = 11.sp)
+                    Text("Open Details at the bottom to see your software and core version numbers.", color = pal.muted, fontSize = 11.sp)
                 }
 
                 FlowRow(
@@ -522,7 +522,7 @@ fun RootPage(onBack: () -> Unit, onOpenLink: () -> Unit) {
                                 ) { setTemp(true) }
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    "App root lets live attach, inject, game hiding and update blocking work without another prompt. It stays on until restart.",
+                                    "App root lets Goldeneyes add mods, hide root and stop updates without another pop-up. It stays on until restart.",
                                     color = pal.muted,
                                     fontSize = 11.sp,
                                     lineHeight = 16.sp
@@ -697,10 +697,10 @@ fun RootPage(onBack: () -> Unit, onOpenLink: () -> Unit) {
                         c.build
                     )
                     StatusRow(
-                        "Kernel",
-                        if (kernelOk) "Supported kernel" else "Does not match this build",
+                        "Core version",
+                        if (kernelOk) "Supported" else "Does not match this build",
                         kernelOk,
-                        if (c.kernelOk || c.rooted) c.kernel else "Needs ${c.kernelNeed.ifBlank { "a supported kernel" }}"
+                        if (c.kernelOk || c.rooted) c.kernel else "Needs ${c.kernelNeed.ifBlank { "a supported core version" }}"
                     )
                     val batteryText = when {
                         c.batteryLevel < 0 -> "Could not read"
@@ -822,11 +822,11 @@ fun RootPage(onBack: () -> Unit, onOpenLink: () -> Unit) {
                 !rooted -> "Turns on by itself when root is ready."
                 stockGuard.guarded -> "$guardedName is protected" +
                     if (stockGuard.mode == "spawn") " — hiding loaded before the game started."
-                    else " — hiding attached to the running game."
+                    else " — hiding is on for the running game."
                 else -> when (stockGuard.note) {
                     "", "watching for Gilla", "watching for stock games" -> "Watching for Gilla to start."
                     "waiting for root" -> "Waiting for root."
-                    "another injector is running; stock guard waits" -> "A script is running. Protection waits until it stops."
+                    "A mod is running. Protection waits until it stops." -> "A mod is running. Protection waits until it stops."
                     else -> stockGuard.note
                 }
             }
@@ -860,10 +860,9 @@ fun RootPage(onBack: () -> Unit, onOpenLink: () -> Unit) {
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Gilla gets the guard attached when it opens, without closing or restarting it. " +
-                            "The guard stays on Gilla while the game runs. " +
-                            "Other stock games are not touched, so mods and other games keep working. " +
-                            "Use Start a game protected to launch a stock game with hiding loaded before it checks for root. " +
+                        "When Gilla opens, Goldeneyes turns on the hiding guard without closing or restarting the game. " +
+                            "The guard stays on Gilla while the game runs. Other games are not touched, so adding mods and opening other games still works. " +
+                            "Use Start a game protected to open another game with hiding already on before it checks for root. " +
                             "It loads hiding only, never mods.",
                         color = pal.muted,
                         fontSize = 11.sp,
@@ -906,7 +905,7 @@ fun RootPage(onBack: () -> Unit, onOpenLink: () -> Unit) {
                                                 scope.launch {
                                                     val msg = runCatching { StockGuard.launchGuarded(ctx, t) }
                                                         .getOrElse { it.message ?: "Could not start the game." }
-                                                    val ok = msg.contains("is starting under the guard only")
+                                                    val ok = msg.contains("is starting with the hiding guard on")
                                                     if (ok) guardPick = false
                                                     sayRoot(if (ok) "${t.label} is starting with root hidden." else msg, !ok)
                                                 }
@@ -973,12 +972,13 @@ fun RootPage(onBack: () -> Unit, onOpenLink: () -> Unit) {
                         Text("Build rules", color = pal.gold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(3.dp))
                         Text(
-                            "Quest 3 (eureka) build 53145330037100520 and Quest 3S (panther) build 4183210024500610 run the ReLapse one.sh method " +
-                                "on one of the known 5.10.252 kernels. Quest 2 (hollywood) runs the Kugel method on the builds in its table, up to " +
-                                "${RootTool.Q2_MAX_BUILD}, each with its matching 4.19.325 kernel. The maker must be Meta. Any other device, build " +
-                                "or kernel is refused on purpose. Every run also needs battery at least ${RootTool.MIN_BATTERY}%, heat below " +
-                                "${RootTool.MAX_TEMP_C}°C, a finished boot, and an unused one-try marker for this restart. Turning updates off " +
-                                "helps only when the headset is already on a supported build.",
+                            "Quest 3 (also called eureka) on build 53145330037100520 and Quest 3S (panther) on build 4183210024500610 use " +
+                                "the ReLapse method (its file is called one.sh) with core version 5.10.252. Quest 2 (hollywood) uses the Kugel " +
+                                "method on the builds listed here, up to ${RootTool.Q2_MAX_BUILD}, with core version 4.19.325. The headset must be " +
+                                "a Meta headset on one of these builds with the matched core version. Any other headset, build or core " +
+                                "version is refused on purpose. Every run also needs battery at least ${RootTool.MIN_BATTERY}%, heat below " +
+                                "${RootTool.MAX_TEMP_C}°C, a finished start-up, and it must not have used its one try since the last restart. " +
+                                "Turning updates off helps only when the headset is already on a supported build.",
                             color = pal.muted,
                             fontSize = 11.sp,
                             lineHeight = 16.sp
@@ -1011,13 +1011,13 @@ fun RootPage(onBack: () -> Unit, onOpenLink: () -> Unit) {
                         Text("Safety", color = pal.gold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(3.dp))
                         Text(
-                            "Temporary root lives in memory until the headset restarts. Nothing is flashed and no boot or system partition is written. " +
-                                "Each restart allows one root try; after a failure restart the headset before trying again. " +
-                                "Never press Install or Flash in a Magisk app and never add Magisk modules. " +
-                                "Close other apps before you start root, so the kernel race cannot close or crash an open app. " +
-                                "A kernel exploit can still crash the headset; a crash only needs a restart. " +
-                                "On Quest 3 and 3S one.sh checks its payload hash after unpacking. On Quest 2 the Kugel process stays in memory " +
-                                "until restart and is never killed.",
+                            "Temporary root lives in memory until the headset restarts. Nothing is installed permanently (flashed), and no system files are written. " +
+                                "Each restart allows one root try. If a try fails, restart the headset before you try again. " +
+                                "Never press Install or Flash in a Magisk app (a root tool for other Android devices) and never add Magisk modules. " +
+                                "Close other apps before you start root, so the root method cannot close or crash an open app. " +
+                                "The root method can still crash the headset. A crash only needs a restart. " +
+                                "On Quest 3 and 3S the method checks its files are not damaged after it unpacks them. On Quest 2 the Kugel helper " +
+                                "stays in memory until restart and is never closed.",
                             color = pal.muted,
                             fontSize = 11.sp,
                             lineHeight = 16.sp

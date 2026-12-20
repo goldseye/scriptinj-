@@ -50,7 +50,7 @@ object LastRun {
     fun label(kind: String): String = when (kind) {
         "patch" -> "installed modded copy"
         "spawn" -> "started game with mods"
-        "inject" -> "modded running game"
+        "inject" -> "added mods to a running game"
         "live" -> "live mods"
         "root" -> "root"
         else -> kind
@@ -74,9 +74,9 @@ enum class Stage(val label: String) {
     PREPARE("reading the game"),
     MANIFEST("preparing the game"),
     DEX("adding mod support"),
-    LIB("adding the mod loader"),
+    LIB("adding the mods"),
     BUILD("building the copy"),
-    SIGN("signing the copy"),
+    SIGN("finishing the copy"),
     VERIFY("checking the copy"),
     SAVE("saving the copy"),
     DONE("done")
@@ -155,14 +155,20 @@ fun openQuestPanel(ctx: Context, panel: String, uri: String = ""): Boolean {
     return false
 }
 
-/** Opens the Quest Settings panel. Returns an empty string on success. */
+/**
+ * Opens the real Android Settings app (com.android.settings), not the Quest
+ * Settings panel. Returns an empty string on success.
+ */
 fun openAndroidSettings(ctx: Context): String {
-    if (openQuestPanel(ctx, "systemux://settings")) return ""
     val tries = listOf(
-        Intent(Settings.ACTION_SETTINGS),
         Intent().setComponent(ComponentName("com.android.settings", "com.android.settings.Settings")),
-        Intent(Settings.ACTION_WIRELESS_SETTINGS),
-        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName))
+        Intent(Settings.ACTION_SETTINGS).setPackage("com.android.settings"),
+        Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).setPackage("com.android.settings"),
+        Intent(Settings.ACTION_WIRELESS_SETTINGS).setPackage("com.android.settings"),
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName)),
+        Intent(Settings.ACTION_SETTINGS),
+        Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
+        Intent(Settings.ACTION_WIRELESS_SETTINGS)
     )
     for (intent in tries) {
         try {
@@ -172,7 +178,7 @@ fun openAndroidSettings(ctx: Context): String {
         } catch (_: Throwable) {
         }
     }
-    return "Could not open Android settings on this headset."
+    return "Could not open Android Settings on this headset. Try again."
 }
 
 /** Opens the Quest Files app at Downloads. Returns an empty string on success. */

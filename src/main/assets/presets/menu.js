@@ -163,8 +163,9 @@
     for (var f = 1; f < w.length; f++) {
       if ((w[f] === 'free' || w[f] === 'less') && (has(NEG, w[f - 1]) || has(COUNT, w[f - 1]))) return 1;
     }
-    // NoBans, NoStrikes, IsNotBanned and IsUnbanned must answer true.
-    if (negated(prev) && (has(NEG, last) || has(COUNT, last) || has(POS, last))) return has(POS, last) ? 0 : 1;
+    // NoBans, NoStrikes, NoActiveBan, IsNotPlayerBanned and IsUnbanned must answer true.
+    var negNear = negated(prev) || (w.length > 2 && negated(w[w.length - 3]));
+    if (negNear && (has(NEG, last) || has(COUNT, last) || has(POS, last))) return has(POS, last) ? 0 : 1;
     if (has(COUNT, last)) return 0;
     if (last === 'count' || last === 'total' || last === 'score' || last === 'level' || last === 'points') {
       for (var c = 0; c < w.length - 1; c++) if (has(COUNT, w[c]) || has(NEG, w[c])) return 0;
@@ -473,6 +474,8 @@ function boot() {
     };
 
     GE.dump = function () {
+      if (GE._dumpArmed) { send('[menu] dump already armed'); return; }
+      GE._dumpArmed = true;
       const interesting = /player|cheat|network|room|score|ban|auth|session|shop|item|coin/i;
       const seen = new Set();
       Interceptor.attach(exp('il2cpp_class_from_name'), {
@@ -497,11 +500,13 @@ function boot() {
 function hookActivity() {
   Java.perform(() => {
     const Act = Java.use('android.app.Activity');
-    let built = false;
+    const built = new Set();
     Act.onResume.implementation = function () {
       this.onResume();
-      if (built) return;
-      built = true;
+      let key = '';
+      try { key = this.getClass().getName() + '#' + this.hashCode(); } catch (e) { key = 'a'; }
+      if (built.has(key)) return;
+      built.add(key);
       const act = this;
       Java.scheduleOnMainThread(() => {
         try { ui(act); } catch (e) { send('[menu] ui ' + e); }
@@ -532,18 +537,23 @@ function ui(act) {
     return C.$new();
   }
 
+  let pendingRun = null, runObj = null;
   function runnable(fn) {
-    const R = Java.use('java.lang.Runnable');
-    const C = Java.registerClass({
-      name: 'ai.venice.goldeneyes.GeRun' + (++runSeq) + '_' + Date.now().toString(36),
-      implements: [R],
-      methods: {
-        run() {
-          try { fn(); } catch (e) { send('[menu] run ' + e); }
+    pendingRun = fn;
+    if (!runObj) {
+      const R = Java.use('java.lang.Runnable');
+      const C = Java.registerClass({
+        name: 'ai.venice.goldeneyes.GeRun_' + (++runSeq) + '_' + Date.now().toString(36),
+        implements: [R],
+        methods: {
+          run() {
+            try { if (pendingRun) pendingRun(); } catch (e) { send('[menu] run ' + e); }
+          }
         }
-      }
-    });
-    return C.$new();
+      });
+      runObj = C.$new();
+    }
+    return runObj;
   }
 
   const box = V.$new(act);

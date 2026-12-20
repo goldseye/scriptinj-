@@ -174,8 +174,9 @@
     for (var f = 1; f < w.length; f++) {
       if ((w[f] === 'free' || w[f] === 'less') && (has(NEG, w[f - 1]) || has(COUNT, w[f - 1]))) return 1;
     }
-    // NoBans, NoStrikes, IsNotBanned and IsUnbanned must answer true.
-    if (negated(prev) && (has(NEG, last) || has(COUNT, last) || has(POS, last))) return has(POS, last) ? 0 : 1;
+    // NoBans, NoStrikes, NoActiveBan, IsNotPlayerBanned and IsUnbanned must answer true.
+    var negNear = negated(prev) || (w.length > 2 && negated(w[w.length - 3]));
+    if (negNear && (has(NEG, last) || has(COUNT, last) || has(POS, last))) return has(POS, last) ? 0 : 1;
     if (has(COUNT, last)) return 0;
     if (last === 'count' || last === 'total' || last === 'score' || last === 'level' || last === 'points') {
       for (var c = 0; c < w.length - 1; c++) if (has(COUNT, w[c]) || has(NEG, w[c])) return 0;
@@ -496,7 +497,8 @@
     } catch (e) { return ''; }
   }
 
-  const IMGS = (() => {
+  let IMGS = [];
+  function loadImages() {
     const out = [];
     try {
       const dom = DOM || F.domGet(); const n = Memory.alloc(8);
@@ -507,8 +509,10 @@
         const im = F.asmImg(a); if (im && !im.isNull()) out.push(im);
       }
     } catch (e) {}
+    IMGS = out;
     return out;
-  })();
+  }
+  loadImages();
 
   const CC = new Map();
   function cls(ns, name) {
@@ -815,7 +819,16 @@
     else BSRC = 'fallback';
   }
   const OVR_MASKS = [-2147483648, -1, 3];
+  let heldAt = 0, heldMap = new Map();
   function held(k) {
+    const t = Date.now();
+    if (t !== heldAt) { heldAt = t; heldMap.clear(); }
+    if (heldMap.has(k)) return heldMap.get(k);
+    const v = heldRaw(k);
+    heldMap.set(k, v);
+    return v;
+  }
+  function heldRaw(k) {
     const bit = B[k];
     if (!bit) return false;
     if (m.oGet) {
@@ -831,6 +844,10 @@
     if (IN && m.key && LEGACY[k] !== undefined) {
       const r = G.callSafe(m.key, null, [G.i32(LEGACY[k])]);
       if (r && !r.isNull() && !LAST_THREW && G.bool(r)) return true;
+      if (k === 'menu') {
+        const rx = G.callSafe(m.key, null, [G.i32(352)]);
+        if (rx && !rx.isNull() && !LAST_THREW && G.bool(rx)) return true;
+      }
     }
     return false;
   }
@@ -852,7 +869,7 @@
     open: false, page: 'home', cursor: 'hand', theme: 'dark', dead: false,
     scroll: 0, maxScroll: 0, viewTop: 0, viewBot: 0, rows: [], tracked: [],
     content: null, panel: null, bg: null, hover: -1, clickAt: 0, hold: false, dragKey: null,
-    toggles: {}, status: '', statusAt: 0, speed: 1, jump: 1, lastSpeed: 1, speedKey: '',
+    toggles: {}, status: '', statusAt: 0, speed: 1, jump: 1, speedOut: null, speedApplied: 1, lastSpeed: 1, speedKey: '',
     rigScale: 1, lastRigScale: 1, rigScaleKey: '', rigBase: null,
     armReach: 1, armOn: false, armMaxOff: -1, armBaseMax: 1, armSync: {}, armHooked: false,
     armHook: null, armTryAt: 0, armFld: null, armHeadT: null,
@@ -1292,21 +1309,60 @@
     return true;
   }
   function speed() {
-    if (S.speed === 1 && S.lastSpeed === 1) { S.speedKey = ''; return; }
-    const b = body(); if (!b || !b.rb) return;
-    const key = b.rb.toString();
-    if (S.speedKey !== key) {
-      // New or respawned body: apply the chosen speed ratio once to its velocity.
-      S.speedKey = key;
-      S.lastSpeed = 1;
-    }
-    if (S.speed === S.lastSpeed) return;
-    const rv = G.callSafe(m.getVel, b.rb, []);
-    if (!rv || rv.isNull()) return;
+    if (!m.getVel || !m.vel) return;
+    if (S.speed <= 1.001 && S.speedApplied <= 1.001) { S.speedOut = null; return; }
+    const b = body();
+    if (!b || !b.rb) { S.speedKey = ''; S.speedOut = null; S.speedApplied = 1; return; }
+    const rb = b.rb;
+    const key = rb.toString();
+    if (S.speedKey !== key) { S.speedKey = key; S.speedOut = null; S.speedApplied = 1; }
+    const rv = G.callSafe(m.getVel, rb, []);
+    if (!rv || rv.isNull() || LAST_THREW) return;
     const v = G.v3(rv);
-    const ratio = S.speed / (S.lastSpeed || 1);
-    S.lastSpeed = S.speed;
-    G.callSafe(m.vel, b.rb, [G.vec(v.x * ratio, v.y, v.z * ratio)]);
+    const out = S.speedOut;
+    const tol = out ? Math.max(0.05, 0.05 * Math.max(Math.hypot(v.x, v.z), Math.hypot(out.x, out.z))) : 0;
+    const same = !!out && Math.hypot(v.x - out.x, v.z - out.z) <= tol;
+    // The game wrote a new speed (or stopped us): scale that new value once.
+    // If the value is still the one we wrote (small drift only), just follow it
+    // so the boost is not applied again and again.
+    let nx, nz;
+    if (same) {
+      if (S.speedApplied === S.speed) { S.speedOut = { x: v.x, z: v.z }; return; }
+      const ratio = S.speed / (S.speedApplied || 1);
+      nx = v.x * ratio; nz = v.z * ratio;
+    } else {
+      if (S.speed <= 1.001) { S.speedOut = { x: v.x, z: v.z }; S.speedApplied = 1; return; }
+      nx = v.x * S.speed; nz = v.z * S.speed;
+    }
+    if (Math.abs(nx) < 0.01 && Math.abs(nz) < 0.01) {
+      S.speedOut = { x: 0, z: 0 };
+      S.speedApplied = S.speed;
+      return;
+    }
+    if (!isFinite(nx) || !isFinite(nz)) return;
+    G.callSafe(m.vel, rb, [G.vec(nx, v.y, nz)]);
+    if (LAST_THREW) return;
+    S.speedOut = { x: nx, z: nz };
+    S.speedApplied = S.speed;
+  }
+  // Take the speed boost back out of the current velocity before clearing it.
+  function resetSpeed() {
+    if (S.speedApplied > 1.001 && S.speedOut && m.getVel && m.vel) {
+      const b = body();
+      if (b && b.rb) {
+        const rv = G.callSafe(m.getVel, b.rb, []);
+        if (rv && !rv.isNull() && !LAST_THREW) {
+          const v = G.v3(rv);
+          const tol = Math.max(0.05, 0.05 * Math.hypot(S.speedOut.x, S.speedOut.z));
+          if (Math.hypot(v.x - S.speedOut.x, v.z - S.speedOut.z) <= tol) {
+            const inv = 1 / S.speedApplied;
+            const nx = v.x * inv, nz = v.z * inv;
+            if (isFinite(nx) && isFinite(nz)) G.callSafe(m.vel, b.rb, [G.vec(nx, v.y, nz)]);
+          }
+        }
+      }
+    }
+    S.speed = 1; S.lastSpeed = 1; S.speedOut = null; S.speedApplied = 1; S.speedKey = '';
   }
   function rigScaleTick(force) {
     const lr = localRigObj(); if (!lr) return false;
@@ -1447,6 +1503,7 @@
     return v;
   }
   function wristFly(b0) {
+    if (S.open) return;
     const b = b0 || body();
     if (!b || !b.rb) return;
     const w = wristDir();
@@ -1510,7 +1567,7 @@
   }
 
   function modsOn() {
-    if (S.speed !== 1 || S.lastSpeed !== 1 || S.rigScale !== 1 || S.armOn) return true;
+    if (S.speed !== 1 || S.speedApplied !== 1 || S.rigScale !== 1 || S.armOn) return true;
     for (const k in S.toggles) if (S.toggles[k]) return true;
     return false;
   }
@@ -1802,7 +1859,8 @@
       { label: 'MEGA JUMP', act: () => megaJump() },
       { label: 'DASH', act: () => dash() },
       { label: 'RESET SLIDERS', act: () => {
-        S.speed = 1; S.jump = 1; refresh();
+        try { resetSpeed(); } catch (e) {}
+        S.jump = 1; refresh();
       } }
     ]);
     arrows();
@@ -1912,6 +1970,7 @@
     say('dumped');
   }
   function rescanHooks() {
+    loadImages();
     resolveAll();
     S.pAt = 0; S.pCache = []; S.target = null; S.localPtr = null; S.ghostAt = 0;
     say('rescanned');
@@ -2039,7 +2098,8 @@
     } catch (e) {}
     S.grav = {}; S.rigNodes = []; S.rigRends = []; S.ghostOwner = ''; S.ghostAt = 0;
     S.target = null; S.pCache = []; S.pAt = 0;
-    S.speed = 1; S.jump = 1;
+    try { resetSpeed(); } catch (e) {}
+    S.jump = 1;
     S.rigScale = 1; S.lastRigScale = -1;
     try { rigScaleTick(true); } catch (e) {}
     S.armReach = 1; S.armSync = {};
@@ -2067,6 +2127,7 @@
           S.open = false; S.hold = false; S.dragKey = null;
           say('panel not ready');
         } else {
+          if (S.toggles.fly) { try { const b = body(); if (b && b.rb) G.callSafe(m.vel, b.rb, [G.vec(0, 0, 0)]); } catch (e) {} }
           S.hold = true; S.dragKey = null; S.pAt = 0; setActive(S.panel, true); placePanel(); render();
         }
       } else { S.hold = false; S.dragKey = null; clearTracked(); setActive(S.panel, false); }

@@ -1,6 +1,7 @@
 package ai.venice.goldeneyes
 
 import android.content.Context
+import android.content.Intent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -91,13 +92,13 @@ object Runtime {
             val ok = out.contains("uid=0")
             setRoot(ctx, ok)
             return if (ok) null
-            else "no root: allow this app in your root manager, or use patch a game (no root)"
+            else "No root access. Allow Goldeneyes in your root app, or use Mod a game (no root needed)."
         }
         return when (Root.status.value) {
-            Root.St.READY -> "app root is off. Open root headset and tap Turn on app root, then try again"
-            Root.St.DENIED -> "root was denied; allow this app in your root manager, then try again (or use patch a game)"
-            Root.St.ABSENT -> "no root found; live attach needs root. use patch a game, it needs no root"
-            else -> "root is not ready; try again"
+            Root.St.READY -> "App root is off. Open the root page and tap Turn on app root, then try again."
+            Root.St.DENIED -> "Root was denied. Allow Goldeneyes in your root app, then try again, or use Mod a game."
+            Root.St.ABSENT -> "No root found. Adding mods to a running game needs root. Use Mod a game; it needs no root."
+            else -> "Root is not ready yet. Try again in a moment."
         }
     }
 
@@ -188,9 +189,9 @@ object Runtime {
                     else "$asset could not be copied to $dest"
                 } else {
                     val r = Wireless.pushFile(tmp, dest)
-                    if (!r.startsWith("pushed")) return@withContext "$asset $r"
+                    if (!r.startsWith("pushed")) return@withContext "Could not copy a helper file to the headset: $r"
                     val chmod = sh("chmod 755 '$dest' >/dev/null 2>&1 && echo y || echo n")
-                    if (chmod != "y") "$asset uploaded but could not be made executable"
+                    if (chmod != "y") "A helper file could not be prepared. Try again."
                     else "$asset $r"
                 }
             } catch (e: CancellationException) {
@@ -217,11 +218,11 @@ object Runtime {
             )
             val ok = r.out.trim().lines().lastOrNull { it.isNotBlank() }?.trim() == "y"
             if (ok) "pushed ${bytes.size} bytes (root)"
-            else "push failed: the file could not be copied to $remote"
+            else "Could not copy a file to the headset. Try again."
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            "push failed: ${e.message ?: "unknown error"}"
+            "Could not copy a file to the headset: ${e.message ?: "unknown error"}"
         } finally {
             runCatching { tmp?.delete() }
         }
@@ -246,8 +247,8 @@ object Runtime {
      */
     suspend fun pushLive(ctx: Context, pkg: String, text: String): String = withContext(Dispatchers.IO) {
         appCtx = ctx.applicationContext
-        if (!Wireless.validPackageName(pkg)) return@withContext "invalid package name"
-        if (!Wireless.live()) return@withContext "wireless debugging is not linked; tap the chain link icon and pair it"
+        if (!Wireless.validPackageName(pkg)) return@withContext "That app name is not valid"
+        if (!Wireless.live()) return@withContext "Wireless debugging is not linked. Tap the chain link icon at the top and pair it."
         val dir = liveDir(pkg)
         val stopping = text.trimStart().startsWith("// ge-live-stop")
         // A script sent while the game is closed is staged for its next start.
@@ -263,7 +264,7 @@ object Runtime {
             } else {
                 GameCleanup.stageLive(ctx, pkg)
             }
-            "sent to the patched game (live swap)"
+            "sent to the modded copy"
         } else sent
     }
 
@@ -280,7 +281,7 @@ object Runtime {
             val r = pushAsset(ctx, "frida-inject", INJECT)
             if (!r.contains("pushed")) return@withContext r
         }
-        "ready, root shell is up"
+        "ready, root access is on"
     }
 
     suspend fun pidOf(pkg: String): String {
@@ -305,22 +306,120 @@ object Runtime {
         return sh("test -d /proc/$pid && echo y || echo n") == "y"
     }
 
+    private fun monkeyStarted(out: String): Boolean =
+        Regex("Events injected:\\s*[1-9][0-9]*").containsMatchIn(out)
+
+    private fun amStarted(out: String): Boolean =
+        (out.contains("Starting:") || out.contains("Warning: Activity not started")) &&
+            !out.contains("Error type") &&
+            !out.contains("Error: Activity not started") &&
+            !out.contains("Permission Denial")
+
+    /** Waits for the launched app process to show up, so a launch command that
+     *  reported success while the app failed to start is noticed and retried. */
+    private suspend fun waitForPid(pkg: String, timeoutMs: Long): Boolean {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            if (pidOf(pkg).isNotBlank()) return true
+            if (System.currentTimeMillis() >= end) return false
+            delay(500)
+        }
+    }
+
+    /**
+     * Opens an app. The app's own launcher entry is used first, because it needs
+     * no root or wireless shell and cannot be broken by a root backend. The
+     * shell launchers stay as a fallback when the intent gives no running app.
+     * A success answer starts with "started".
+     */
     suspend fun launch(pkg: String): String {
-        if (!Wireless.validPackageName(pkg)) return "invalid package name"
+        if (!Wireless.validPackageName(pkg)) return "That app name is not valid"
+        val shellUp = linked()
+        val already = if (shellUp) pidOf(pkg).isNotBlank() else false
+        var direct = false
+        val ctx = appCtx
+        if (ctx != null) {
+            direct = runCatching {
+                val intent = ctx.packageManager.getLaunchIntentForPackage(pkg) ?: return@runCatching false
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                ctx.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (direct && (!shellUp || already || waitForPid(pkg, 3500L))) {
+                return "started $pkg from its launcher entry"
+            }
+        }
+        if (!shellUp) return if (direct) "started $pkg (still loading)" else "no launcher entry for $pkg"
         val q = sq(pkg)
         val m = sh("monkey -p $q -c android.intent.category.LAUNCHER 1 2>&1")
-        if (m.contains("Events injected") || m.contains(":Monkey")) return m
+        if (monkeyStarted(m) && (already || waitForPid(pkg, 3500L))) return "started $pkg via monkey"
         val comp = sh(
             "cmd package resolve-activity --brief -a android.intent.action.MAIN " +
                 "-c android.intent.category.LAUNCHER $q 2>/dev/null | tail -n 1"
         ).trim()
+        var a = ""
         if (comp.contains("/") && !comp.contains(" ")) {
-            val a = sh("am start -n " + sq(comp) + " 2>&1")
-            if (a.contains("Starting:") || a.contains("Warning: Activity not started") || a.contains("Error: Activity not started")) {
-                return a
-            }
+            a = sh("am start -n " + sq(comp) + " 2>&1")
+            if (amStarted(a) && (already || waitForPid(pkg, 3000L))) return "started $pkg via am start"
         }
-        return m
+        if (direct) return "started $pkg from its launcher entry"
+        if (monkeyStarted(m)) return "started $pkg via monkey"
+        if (amStarted(a)) return "started $pkg via am start"
+        return listOf(m, a).map { it.trim() }.firstOrNull { it.isNotEmpty() }?.take(200)
+            ?: "the launch command gave no answer"
+    }
+
+    /**
+     * After a failed Frida spawn, removes the injector and any frozen process
+     * for the package, then opens the app normally. Returns the new pid, or ""
+     * when it did not come up.
+     */
+    internal suspend fun recoverLaunch(pkg: String, scriptPath: String, oldPid: String = ""): String {
+        if (!Wireless.validPackageName(pkg)) return ""
+        val gillaPid = if (pkg == StockGuard.FORCE_SPAWN_PKG) pidOf(StockGuard.FORCE_SPAWN_PKG) else ""
+        val list = injectorList().filter { fi ->
+            fi.cmd.contains(scriptPath) &&
+                (fiArg(fi.cmd, "-f") == pkg || (oldPid.isNotBlank() && fiArg(fi.cmd, "-p") == oldPid))
+        }
+        for (fi in list) {
+            val fPkg = fiArg(fi.cmd, "-f")
+            val fPid = fiArg(fi.cmd, "-p")
+            if (gillaPid.isNotBlank() && (fPkg == StockGuard.FORCE_SPAWN_PKG || fPid == gillaPid)) continue
+            killVerified(fi.pid, scriptPath)
+        }
+        val dying = pidOf(pkg)
+        stopFailedSpawn(pkg)
+        // Wait for the killed process to vanish, so the new launch is seen as a
+        // fresh start instead of the process that is still shutting down.
+        var w = 0
+        while (w < 20 && pidOf(pkg).isNotBlank()) {
+            delay(100)
+            w++
+        }
+        launch(pkg)
+        var n = 0
+        while (n < 20) {
+            val now = pidOf(pkg)
+            if (now.isNotBlank() && now != dying) return now
+            delay(300)
+            n++
+        }
+        return ""
+    }
+
+    /**
+     * Stops one package's processes after a failed spawn left it frozen before
+     * its first frame. Only processes whose command line names the package are
+     * touched.
+     */
+    internal suspend fun stopFailedSpawn(pkg: String) {
+        if (!Wireless.validPackageName(pkg)) return
+        val q = sq(pkg)
+        sh(
+            "for P in \$(pidof $q 2>/dev/null); do " +
+                "tr '\\0' ' ' < /proc/\$P/cmdline 2>/dev/null | grep -q $q && " +
+                "kill -9 \$P 2>/dev/null; done; echo"
+        )
     }
 
     private suspend fun stockGuardOwnsLocked(pid: String, pkg: String): Boolean {
@@ -345,12 +444,12 @@ object Runtime {
         protectStockGuard: Boolean = false,
         pkg: String = ""
     ): String = launchGate.withLock {
-        if (!linked()) return@withLock "no link to the device"
-        if (!pid.matches(Regex("[0-9]{1,7}")) || (pid.toIntOrNull() ?: 0) <= 0) return@withLock "invalid process id"
-        val ctx = appCtx ?: return@withLock "the app is not ready"
-        if (!executable(INJECT)) return@withLock "the injector is not on the device, tap arm first"
+        if (!linked()) return@withLock "No connection to the headset."
+        if (!pid.matches(Regex("[0-9]{1,7}")) || (pid.toIntOrNull() ?: 0) <= 0) return@withLock "That game is not open."
+        val ctx = appCtx ?: return@withLock "The app is not ready yet. Try again."
+        if (!executable(INJECT)) return@withLock "A helper file is missing. Close and open Goldeneyes, then try again."
         if (protectStockGuard && stockGuardOwnsLocked(pid, pkg)) {
-            return@withLock "stock guard is active on ${pkg.ifBlank { "pid $pid" }}; no second script was injected"
+            return@withLock "Protection is already on for ${pkg.ifBlank { "this game" }}. No second mod tool was added."
         }
         detach()
         var old = userInjectorPid()
@@ -362,8 +461,8 @@ object Runtime {
         }
         if (old.isNotBlank()) {
             return@withLock if (pkg == StockGuard.FORCE_SPAWN_PKG)
-                "Gilla already has an injector attached; close Gilla to stop it"
-            else "the old injector did not stop"
+                "Mods are already on Gilla. Close Gilla to stop them."
+            else "The old mod did not stop. Try again."
         }
         // Give the target time to unload the old script before a new agent attaches.
         if (wait > 0) delay(300)
@@ -379,10 +478,10 @@ object Runtime {
         }
         val out = logOf(LOG).trim()
         if (alive.isBlank()) {
-            return@withLock "injector exited after ${n * 400}ms: ${out.ifBlank { "no output" }}"
+            return@withLock "Mods did not start: ${out.ifBlank { "no answer from the headset" }}"
         }
-        return@withLock if (out.isBlank()) "attached to pid $pid, injector $alive"
-        else "attached to pid $pid, injector $alive: ${out.take(200)}"
+        return@withLock if (out.isBlank()) "attached to the game"
+        else "attached to the game: ${out.take(200)}"
     }
 
     /** Starts the injector on a script already on the device. */

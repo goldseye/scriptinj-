@@ -192,8 +192,9 @@
     for (var f = 1; f < w.length; f++) {
       if ((w[f] === 'free' || w[f] === 'less') && (has(NEG, w[f - 1]) || has(COUNT, w[f - 1]))) return 1;
     }
-    // NoBans, NoStrikes, IsNotBanned and IsUnbanned must answer true.
-    if (negated(prev) && (has(NEG, last) || has(COUNT, last) || has(POS, last))) return has(POS, last) ? 0 : 1;
+    // NoBans, NoStrikes, NoActiveBan, IsNotPlayerBanned and IsUnbanned must answer true.
+    var negNear = negated(prev) || (w.length > 2 && negated(w[w.length - 3]));
+    if (negNear && (has(NEG, last) || has(COUNT, last) || has(POS, last))) return has(POS, last) ? 0 : 1;
     if (has(COUNT, last)) return 0;
     if (last === 'count' || last === 'total' || last === 'score' || last === 'level' || last === 'points') {
       for (var c = 0; c < w.length - 1; c++) if (has(COUNT, w[c]) || has(NEG, w[c])) return 0;
@@ -866,7 +867,16 @@
       else if (IN && m.key) S.input = 'legacy';
       else S.input = 'none';
     }
+    let heldAt = 0, heldMap = new Map();
     function held(k) {
+      const t = Date.now();
+      if (t !== heldAt) { heldAt = t; heldMap.clear(); }
+      if (heldMap.has(k)) return heldMap.get(k);
+      const v = heldRaw(k);
+      heldMap.set(k, v);
+      return v;
+    }
+    function heldRaw(k) {
       const bit = B[k];
       if (!bit) return false;
       if (m.oGet) {
@@ -2300,7 +2310,21 @@
     function ensurePrefs(force) {
       const now = Date.now();
       if (!force && S.spy.prefsAt && now - S.spy.prefsAt < 4000) return S.spy.prefs || [];
-      S.spy.prefs = prefsScan();
+      const prev = S.spy.prefs || [];
+      const next = prefsScan();
+      // While the lock is on, disk holds the locked values, not the originals.
+      // Keep the original values already saved so restore writes the real ones.
+      if (S.spy.prefsDirty && prev.length) {
+        for (let i = 0; i < next.length; i++) {
+          for (let j = 0; j < prev.length; j++) {
+            if (prev[j].file === next[i].file && prev[j].key === next[i].key) {
+              next[i].orig = prev[j].orig;
+              break;
+            }
+          }
+        }
+      }
+      S.spy.prefs = next;
       S.spy.prefsAt = now;
       return S.spy.prefs;
     }
