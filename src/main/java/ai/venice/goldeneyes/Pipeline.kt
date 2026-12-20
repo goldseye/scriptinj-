@@ -86,12 +86,12 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = channelFlow {
         val orig = if (srcPatched) cachedCert ?: embeddedStoreCert(src)
         else originalCert(src) ?: cachedCert
         if (orig == null) {
-            send(Progress(Stage.PREPARE, 0.04f, "no original signature found; in-app signature checks cannot be answered"))
+            send(Progress(Stage.PREPARE, 0.04f, "original game signature not found; some game checks may fail"))
         } else {
             if (cachedCert == null || !orig.contentEquals(cachedCert)) {
                 runCatching { certFile(ctx, pkg).writeText(orig.joinToString("") { "%02x".format(it) }) }
             }
-            send(Progress(Stage.PREPARE, 0.05f, "kept the original signature"))
+            send(Progress(Stage.PREPARE, 0.05f, "kept the game's original signature"))
         }
         if (patchedInstalled(ctx, pkg)) {
             send(Progress(Stage.PREPARE, 0.06f, "the installed copy is already patched, rebuilding anyway"))
@@ -134,7 +134,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = channelFlow {
         val manifestOut = File(work, "AndroidManifest.out.xml")
         manifestOut.writeBytes(patched.bytes)
 
-        send(Progress(Stage.DEX, 0.14f, "adding the mod loader"))
+        send(Progress(Stage.DEX, 0.14f, "preparing the game files"))
         val dexOut = HashMap<String, File>()
         val allSupers = Dex.superMap(dexIn.map { it.second })
         var hits = 0
@@ -149,12 +149,12 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = channelFlow {
             hits += st.loaderHits
             talsecOff += st.talsecOff
             val step = 0.14f + 0.10f * (idx + 1).toFloat() / dexIn.size.coerceAtLeast(1).toFloat()
-            send(Progress(Stage.DEX, step, "$name: ${st.loaderHits}"))
+            send(Progress(Stage.DEX, step, "preparing game files (${idx + 1} of ${dexIn.size})"))
         }
         if (hits == 0) throw IllegalStateException("the mod loader could not be added to this game.")
         if (talsecOff > 0) {
             Log.d("turned off $talsecOff Talsec start method(s)")
-            send(Progress(Stage.DEX, 0.25f, "turned off the app's Talsec tamper check"))
+            send(Progress(Stage.DEX, 0.25f, "turned off a game safety check"))
         }
 
         // Native dll mods: each picked file goes into the apk as a library, so
@@ -167,7 +167,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = channelFlow {
             }
             val mf = File(Mods.dir(ctx), raw)
             if (!mf.isFile) throw IllegalStateException("the picked dll mod $raw cannot be found. pick it again on the dll loader screen.")
-            if (!Mods.isElf(mf)) throw IllegalStateException("$raw is not a Quest dll mod. pick a .dll or .so file made for Quest (64-bit arm64).")
+            if (!Mods.isElf(mf)) throw IllegalStateException("$raw is not a Quest mod. pick a .dll or .so file made for Quest.")
             if (mf.length() > Mods.MAX_BYTES) throw IllegalStateException("$raw is too large. the limit is 128 MB.")
             val base = Mods.libName(raw)
             var lib = base
@@ -188,7 +188,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = channelFlow {
         libDir.mkdirs()
         val gadget = File(libDir, "lib$GADGET.so")
         val asset = runCatching { ctx.assets.open("unityext.so") }.getOrElse {
-            throw IllegalStateException("this app build is missing the mod loader file (unityext.so).")
+            throw IllegalStateException("this app is missing a file it needs to load mods. reinstall Goldeneyes.")
         }
         asset.use { i -> gadget.outputStream().use { w -> i.copyTo(w) } }
         val cfg = File(libDir, "lib$GADGET.config.so")
@@ -285,7 +285,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = channelFlow {
                 .sign()
         }.isSuccess
         if (!okSign) {
-            send(Progress(Stage.SIGN, 0.66f, "the full signer refused it, using the fallback"))
+            send(Progress(Stage.SIGN, 0.66f, "using the backup signing method"))
             built.copyTo(signed, overwrite = true)
             V2.sign(signed, priv, certBytes, pub)
         }
@@ -313,7 +313,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = channelFlow {
                 send(Progress(Stage.SAVE, 0.86f, "saved to Downloads"))
             }
             .onFailure {
-                downloadFail = it.message ?: "unknown reason"
+                downloadFail = it.message ?: "no reason given"
                 Log.d("download copy failed: $downloadFail")
                 send(Progress(Stage.SAVE, 0.86f, "download save failed: $downloadFail"))
             }

@@ -105,9 +105,10 @@ fun Dlls(
                         if (why == null && err != null) why = err
                     }
                 }
+                val modWord = if (good == 1) "mod" else "mods"
                 when {
                     good > 0 && bad == 0 -> onSay(if (good == 1) "imported $first" else "imported $good dll mods", true)
-                    good > 0 -> onSay("imported $good, skipped $bad: ${why ?: "not a Quest dll mod"}", false)
+                    good > 0 -> onSay("imported $good $modWord, skipped $bad: ${why ?: "not a Quest mod"}", false)
                     else -> onSay(why ?: "the dll mod could not be imported", false)
                 }
             }
@@ -132,12 +133,12 @@ fun Dlls(
         Spacer(Modifier.height(10.dp))
         Text(
             "dll mods are extra mods that load when a patched game starts. " +
-                "tap import dll and pick mod files made for Quest (.dll or .so, 64-bit arm64). " +
+                "tap import dll and pick mod files made for Quest (.dll or .so). " +
                 "tap each mod in the order it should load. the first pick loads first. " +
                 "then tap patch a game and pick the game to make a patched copy. " +
                 "if one mod fails, the other mods still load. the app log (logcat) shows '[ge] dll loaded' or '[ge] dll failed' for each mod. " +
-                "the guard hides them from anti-cheat checks. " +
-                "this screen does not attach to a game that is already open, and PC .NET mods are skipped with a message.",
+                "Goldeneyes hides them from anti-cheat checks. " +
+                "this screen does not attach to a game that is already open, and mods made for PC games are skipped with a message.",
             color = pal.muted,
             fontSize = 11.sp
         )
