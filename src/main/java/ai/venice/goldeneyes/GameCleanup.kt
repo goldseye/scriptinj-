@@ -369,7 +369,10 @@ internal class CleanupEngine(private val appCtx: Context) {
         try {
             while (currentCoroutineContext().isActive) {
                 val active = runCatching { step(ctx, spawnMissingSince, spawnFirstSeen, spawnVisibleSeen, miss, stopFails) }.getOrDefault(false)
-                if (active) idle = 0 else idle++
+                // A shell read can fail for a moment while a session is still open.
+                // Keep watching tracked or staged games instead of dropping cleanup.
+                val waiting = GameCleanup.livePackages(ctx).isNotEmpty() || GameCleanup.pendingPackages(ctx).isNotEmpty()
+                if (active || waiting) idle = 0 else idle++
                 if (idle >= 3) break
                 delay(1000)
             }

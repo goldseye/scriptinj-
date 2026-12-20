@@ -197,7 +197,7 @@ fun AdbMenuPage(
                         AdbMenu.action(ctx, AdbMenu.ST_ATTACH)
                         setStatus("attaching the menu to the running game...")
                     })
-                    Pill("Ocular Migraine ADB", AdbSh.state.value.mode == AdbSh.Mode.OCULAR) {
+                    Pill("Ocular Migraine ADB", shState.mode == AdbSh.Mode.OCULAR) {
                         AdbMenu.action(ctx, AdbMenu.ST_OCULAR)
                         setStatus("connecting to Ocular Migraine on port 5555...")
                     }

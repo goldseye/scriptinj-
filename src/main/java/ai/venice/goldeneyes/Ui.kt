@@ -427,6 +427,7 @@ fun App(ctx: Context) {
 
     fun leaveLive(clearLog: Boolean = true) {
         val job = scope.launch {
+            val self = coroutineContext[Job]
             // Finish the cleanup even if the screen goes away while it runs.
             withContext(NonCancellable) {
                 try {
@@ -440,7 +441,7 @@ fun App(ctx: Context) {
                     runCatching { LiveService.stop(ctx) }
                     if (clearLog) Log.clear()
                 } finally {
-                    if (teardown === coroutineContext[Job]) teardown = null
+                    if (teardown === self) teardown = null
                 }
             }
         }
@@ -2098,14 +2099,14 @@ private fun Picker(
                         Spacer(Modifier.width(6.dp))
                         Box(
                             Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (isPinned) pal.gold.copy(alpha = 0.16f) else pal.panel)
-                                .border(1.dp, if (isPinned) pal.gold else pal.line, RoundedCornerShape(8.dp))
-                                .padding(horizontal = 9.dp, vertical = 6.dp)
                                 .tap(SoundKind.TOGGLE) {
                                     Prefs.togglePinnedGame(ctx, t.pkg)
                                     pinnedGames = Prefs.pinnedGames(ctx)
                                 }
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isPinned) pal.gold.copy(alpha = 0.16f) else pal.panel)
+                                .border(1.dp, if (isPinned) pal.gold else pal.line, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 9.dp, vertical = 6.dp)
                         ) {
                             Text(
                                 if (isPinned) "Pinned" else "Pin",
@@ -2661,16 +2662,16 @@ private fun Defaults(current: String, onBack: () -> Unit, onPick: (String) -> Un
                         Spacer(Modifier.width(6.dp))
                         Box(
                             Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (isPinned) pal.gold.copy(alpha = 0.16f) else pal.panel)
-                                .border(1.dp, if (isPinned) pal.gold else pal.line, RoundedCornerShape(8.dp))
-                                .padding(horizontal = 9.dp, vertical = 6.dp)
                                 .tap(SoundKind.TOGGLE) {
                                     Prefs.togglePinnedMod(ctx, f.name)
                                     val fresh = Prefs.pinnedMods(ctx)
                                     pins = fresh
                                     files = pinnedFirstFiles(files, fresh)
                                 }
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isPinned) pal.gold.copy(alpha = 0.16f) else pal.panel)
+                                .border(1.dp, if (isPinned) pal.gold else pal.line, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 9.dp, vertical = 6.dp)
                         ) {
                             Text(
                                 if (isPinned) "Unpin" else "Pin",

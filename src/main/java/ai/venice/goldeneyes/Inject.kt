@@ -117,8 +117,11 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
         }
         if (chosen != pick) {
             chosen = pick
-            status = if (seed != null) "Picked ${modName(seed)} for ${t.label}."
-            else if (pick.isEmpty()) "No mod is built for ${t.label} yet. Tap Change mods to pick one."
+            status = when {
+                seed != null -> "Picked ${modName(seed)} for ${t.label}."
+                pick.isNotEmpty() -> "Picked ${modName(pick.first())} for ${t.label}."
+                else -> "No mod is built for ${t.label} yet. Tap Change mods to pick one."
+            }
         }
         failed = false
     }
