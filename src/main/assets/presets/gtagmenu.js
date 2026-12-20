@@ -1602,6 +1602,7 @@
     if (!rb) { if (!quiet) bad('fling'); return false; }
     G.callSafe(m.kin, rb, [G.b8(false)]);
     G.callSafe(m.vel, rb, [G.vec(dx * 13, 7 + dy * 4, dz * 13)]);
+    if (LAST_THREW) { if (!quiet) bad('fling'); return false; }
     return true;
   }
   function teleTo(it) {
@@ -1609,21 +1610,24 @@
     const b = body(); if (!b || !b.t) return false;
     const c = posOf(it.p);
     G.callSafe(m.setPos, b.t, [G.vec(c.x, c.y + 0.15, c.z)]);
-    return true;
+    return !LAST_THREW;
   }
   function pullTo(it, dest) {
     if (!it || !it.p || !dest) return false;
     const tr = tfAny(it.p); if (!tr) return false;
     G.callSafe(m.setPos, tr, [G.vec(dest.x, dest.y + 0.1, dest.z)]);
-    return true;
+    return !LAST_THREW;
   }
   function gravOff(it, on) {
     if (!it || !it.p) return false;
     const rb = rbOfObj(it.p);
     if (!rb) return false;
-    if (on) S.grav[it.p.toString()] = { p: it.p, rb: rb }; else delete S.grav[it.p.toString()];
     G.callSafe(m.grav, rb, [G.b8(!on)]);
-    if (on) G.callSafe(m.vel, rb, [G.vec(0, 0, 0)]);
+    if (LAST_THREW) return false;
+    if (on) {
+      S.grav[it.p.toString()] = { p: it.p, rb: rb };
+      G.callSafe(m.vel, rb, [G.vec(0, 0, 0)]);
+    } else delete S.grav[it.p.toString()];
     return true;
   }
   const KICK_RE = /^(kick|kickplayer|kicktarget|removeplayer|ban|banplayer|disconnectplayer)$/i;

@@ -1095,15 +1095,22 @@
     B.rstick = B.SecondaryThumbstick || B.rstick;
     if (OVR && m.oGet) BSRC = 'ovr';
   }
+  const OVR_MASKS = [-2147483648, -1, 3];
   function held(k) {
     const bit = B[k];
     if (m.oGet) {
-      const r = G.callSafe(m.oGet, null, [G.i32(bit), G.i32(-2147483648)]);
-      if (r && !r.isNull()) return G.bool(r);
+      for (let i = 0; i < OVR_MASKS.length; i++) {
+        const mask = OVR_MASKS[i];
+        const r = G.callSafe(m.oGet, null, [G.i32(bit), G.i32(mask)]);
+        if (r && !r.isNull() && !LAST_THREW && G.bool(r)) {
+          if (i > 0) { OVR_MASKS.splice(i, 1); OVR_MASKS.unshift(mask); }
+          return true;
+        }
+      }
     }
     if (IN && m.key && LEGACY[k] !== undefined) {
       const r = G.callSafe(m.key, null, [G.i32(LEGACY[k])]);
-      if (r && !r.isNull()) return G.bool(r);
+      if (r && !r.isNull() && !LAST_THREW && G.bool(r)) return true;
     }
     return false;
   }
@@ -1478,6 +1485,7 @@
     const dy = Math.max(0, c.y - a.y);
     G.callSafe(m.kin, rb, [G.b8(false)]);
     G.callSafe(m.vel, rb, [G.vec(dx * 13, 7 + dy * 4, dz * 13)]);
+    if (LAST_THREW) { if (!quiet) bad('fling'); return false; }
     return true;
   }
   function teleTo(t) {
@@ -1486,21 +1494,24 @@
     const c = posOf(t);
     const tr = b.p ? tfAny(b.p) : null; if (!tr) return false;
     G.callSafe(m.setPos, tr, [G.vec(c.x, c.y + 0.15, c.z)]);
-    return true;
+    return !LAST_THREW;
   }
   function pullTo(t, dest) {
     if (!t || !dest) return false;
     const tr = tfAny(t); if (!tr) return false;
     G.callSafe(m.setPos, tr, [G.vec(dest.x, dest.y + 0.1, dest.z)]);
-    return true;
+    return !LAST_THREW;
   }
   function gravOff(t, on) {
     if (!t) return false;
     const rb = componentOnPlayer(t, RB) || G.callSafe(m.compC, t, [G.type(RB)]);
     if (!rb || rb.isNull()) return false;
-    if (on) S.grav[t.toString()] = { p: t, rb: rb }; else delete S.grav[t.toString()];
     G.callSafe(m.grav, rb, [G.b8(!on)]);
-    if (on) G.callSafe(m.vel, rb, [G.vec(0, 0, 0)]);
+    if (LAST_THREW) return false;
+    if (on) {
+      S.grav[t.toString()] = { p: t, rb: rb };
+      G.callSafe(m.vel, rb, [G.vec(0, 0, 0)]);
+    } else delete S.grav[t.toString()];
     return true;
   }
   function verifiedKill(t, quiet) {
@@ -1610,7 +1621,7 @@
     const storeK = vcls('arsenalStore');
     const got = catalogIds();
     const ids = got.ids;
-    let n = 0, applied = false;
+    let n = 0, applied = false, bundles = false;
     if (storeK && ids.length) {
       const apply = G.meth(storeK, 'ApplyServerInventory', 2);
       const arr = makeStringArray(ids);
@@ -1639,9 +1650,9 @@
     const bgK = vcls('bundleGrants');
     if (bgK) {
       const all = G.meth(bgK, 'ApplyAllOwned', 0);
-      if (all) { G.callSafe(all, null, []); if (!LAST_THREW) send('[wd:unlock] BundleGrants.ApplyAllOwned'); }
+      if (all) { G.callSafe(all, null, []); if (!LAST_THREW) { bundles = true; send('[wd:unlock] BundleGrants.ApplyAllOwned'); } }
     }
-    if (n > 0) say('unlock ' + n); else bad('unlock hook');
+    if (n > 0) say('unlock ' + n); else if (bundles) say('unlock bundles'); else bad('unlock hook');
     return n;
   }
 
@@ -2619,7 +2630,7 @@
   function noclip(on) {
     const b = body(); if (!b || !b.rb) return false;
     G.callSafe(m.kin, b.rb, [G.b8(on)]);
-    return true;
+    return !LAST_THREW;
   }
   const PLAT = [];
   function platform() {
@@ -2925,7 +2936,7 @@
     return null;
   }
   function contact(now) {
-    if (!S.toggles.touchKick && !S.toggles.touchFling && !S.toggles.touchKill) return;
+    if (!S.toggles.touchFling && !S.toggles.touchKill) return;
     if (S.open) return;
     if (now - S.cAt < 160) return;
     S.cAt = now;
@@ -2939,13 +2950,12 @@
       if (dx * dx + dy * dy + dz * dz > TOUCH_R * TOUCH_R) continue;
       S.cd[k] = now;
       if (Object.keys(S.cd).length > 64) S.cd = {};
-      if (S.toggles.touchKick) kick(p, true);
       if (S.toggles.touchFling) fling(p, true);
       if (S.toggles.touchKill) kill(p, true);
     }
   }
   function aimFire(now) {
-    if (!S.toggles.aimKick && !S.toggles.aimFling && !S.toggles.aimKill && !S.toggles.aimTele) {
+    if (!S.toggles.aimFling && !S.toggles.aimKill && !S.toggles.aimTele) {
       S.aimLatch = false;
       return;
     }
@@ -2956,8 +2966,7 @@
     if (now - S.aimAt < AIM_CD) return;
     S.aimAt = now;
     const t = aimTarget(); if (!t) return;
-    if (S.toggles.aimTele) { teleTo(t) ? say('tp') : bad('tp'); return; }
-    if (S.toggles.aimKick) kick(t, true);
+    if (S.toggles.aimTele) { teleTo(t) ? say('tp') : bad('tp'); }
     if (S.toggles.aimFling) fling(t, true);
     if (S.toggles.aimKill) kill(t, true);
   }
@@ -3251,8 +3260,6 @@
     off('ammo', D.weaponHooks.ammo.length);
     off('touchKill', D.killHooks.length);
     off('aimKill', D.killHooks.length);
-    off('touchKick', D.kickHooks.length);
-    off('aimKick', D.kickHooks.length);
     // A rescan can change the player class; drop stale fast-path state.
     S.localPtr = null; S.pAt = 0; S.pCache = []; S.target = null; S.ghostAt = 0;
     try { restoreEsp(); } catch (e) {}

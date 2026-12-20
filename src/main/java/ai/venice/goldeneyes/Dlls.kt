@@ -137,7 +137,7 @@ fun Dlls(
                     "1. tap import dll and pick mod files made for Quest (.dll or .so).\n" +
                     "2. tap each mod in the order it should load. the first pick loads first.\n" +
                     "3. tap patch a game and pick the game to make a patched copy.\n\n" +
-                    "if one mod fails, the other mods still load. the app log (logcat) shows '[ge] dll loaded' or '[ge] dll failed' for each mod. " +
+                    "if one mod fails, the other mods still load. the app log (logcat) shows '[ge] dll loading', '[ge] dll loaded' or '[ge] dll failed' for each mod. " +
                     "Goldeneyes hides the mods from anti-cheat checks. " +
                     "this screen does not attach to a game that is already open, and mods made for PC games are skipped with a message.",
                 color = pal.muted,

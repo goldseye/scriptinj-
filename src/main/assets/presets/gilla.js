@@ -1,10 +1,10 @@
 // ============================================================================
-//  GILLA MENU v2.0  —  gilla.js
-//  Built for GILLA (Play Gilla, Meta Quest) only.
+//  GOLDEN CLIENT v3.0  —  gilla.js
+//  WVR mod menu port for GILLA (Play Gilla, Meta Quest).
+//  The panel uses the Golden Eyes app look: top bar, cards and bottom nav.
 //  Uses confirmed Gilla hooks from the decrypted APK metadata. Runtime class
-//  scan stays as a fallback for older or changed builds. OWNER adds dev tools
-//  (coins, bolts, free shop); OWNER/DIAG dump gameplay hooks and copy them.
-//  World panel: look at a button and press RT / A. Both sticks panic.
+//  scan stays as a fallback for older or changed builds.
+//  World panel: point at a card and press RT / A. Both sticks panic.
 // ============================================================================
 
 // GE-ANTIBAN-START
@@ -378,35 +378,39 @@
   'use strict';
   if (globalThis.__GILLAMENU) { try { globalThis.__GILLAMENU.dispose(); } catch (e) {} }
 
-  const PW = 0.40, PH = 0.30, ROW_H = 0.026, ROW_GAP = 0.002;
-  const ROWS = 5, VIEW_H = ROWS * ROW_H + (ROWS - 1) * ROW_GAP;
-  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v2.0';
+  const PW = 0.58, PH = 0.46, ROW_H = 0.042, ROW_GAP = 0.004;
+  const ROWS = 6;
+  const STEP = ROW_H + ROW_GAP, CLICK_MS = 130, VERSION = 'v3.0';
   const ESP_COLS = [
     { name: 'PINK', hex: '#FF1AD9', r: 1, g: 0.1, b: 0.85 },
     { name: 'CYAN', hex: '#00F0FF', r: 0, g: 0.94, b: 1 },
     { name: 'LIME', hex: '#7CFF00', r: 0.49, g: 1, b: 0 },
     { name: 'GOLD', hex: '#FFD400', r: 1, g: 0.83, b: 0 }
   ];
-  const CHAR_SIZE = 0.0028, LIST_W = PW - 0.06;
+  const CHAR_SIZE = 0.0028, LIST_W = PW - 0.060;
   const PTR64 = Process.pointerSize === 8;
   const BOX = PTR64 ? 0x10 : 0x8;
   const STRLEN = PTR64 ? 0x10 : 0x8, STRCH = STRLEN + 4;
   const ARRLEN = PTR64 ? 0x18 : 0xc, ARR0 = PTR64 ? 0x20 : 0x10;
-  const FLY_SPEED = 5.5;
   const GRAV = {
     normal: { x: 0, y: -9.81, z: 0 },
     low: { x: 0, y: -2.5, z: 0 },
-    high: { x: 0, y: -30, z: 0 },
     zero: { x: 0, y: 0, z: 0 }
   };
   const LEGACY = { menu: 357, a: 350, b: 351, lg: 354, rg: 355, lstick: 358, rstick: 359 };
 
-  const THEMES = {
-    dark: { bg: '#141414', card: '#242424', hot: '#333333', line: '#3A3A3A',
-            ink: '#F2F2F2', dim: '#8A8A8A', accent: '#D4AF37', danger: '#8E2B2B' },
-    light: { bg: '#EDEAE3', card: '#DCD7CC', hot: '#CFC8B9', line: '#BDB6A6',
-             ink: '#16130E', dim: '#6B6357', accent: '#8A6D1F', danger: '#A33B3B' }
-  };
+  // Golden Eyes app look: same colours as Theme.kt.
+  const APP_DARK = { bg: '#0B0B0C', panel: '#15151A', line: '#26262C', hot: '#23232B',
+                     ink: '#F4EFE4', muted: '#8B8678', bad: '#C1553F', good: '#5FA36F' };
+  const APP_LIGHT = { bg: '#F7F3EA', panel: '#FFFDF7', line: '#E2D9C6', hot: '#EFE8D9',
+                      ink: '#1A1712', muted: '#6E6759', bad: '#A8452F', good: '#3F7D4E' };
+  const ACCENTS = [
+    { name: 'GOLD', dark: '#E8B44A', light: '#A9791F' },
+    { name: 'ICE', dark: '#5CC8FF', light: '#0D6EA8' },
+    { name: 'JADE', dark: '#78D98A', light: '#2B7A3D' },
+    { name: 'ROSE', dark: '#F58BA6', light: '#AD2A50' },
+    { name: 'VIOLET', dark: '#B79CFF', light: '#5B3BB5' }
+  ];
 
   // ------------------------------------------------------------------- il2cpp
   function gexp(n) {
@@ -451,7 +455,8 @@
     fGet: nf('il2cpp_field_get_value', 'void', ['pointer', 'pointer', 'pointer']),
     fSet: nf('il2cpp_field_set_value', 'void', ['pointer', 'pointer', 'pointer']),
     fSGet: nf('il2cpp_field_static_get_value', 'void', ['pointer', 'pointer']),
-    fSSet: nf('il2cpp_field_static_set_value', 'void', ['pointer', 'pointer'])
+    fSSet: nf('il2cpp_field_static_set_value', 'void', ['pointer', 'pointer']),
+    oClass: nf('il2cpp_object_get_class', 'pointer', ['pointer'])
   };
   if (!F.clsName || !F.invoke || !F.strNew || !F.clsType || !F.typeObj || !F.threadAttach || !F.objNew) return null;
   return F;
@@ -571,10 +576,6 @@
     if (r) CC.set(k, r);
     return r;
   }
-  function clsIn(pairs) {
-    for (const p of pairs) { const k = cls(p[0], p[1]); if (k) return k; }
-    return null;
-  }
   function clsLabel(k) {
     try { const n = k && F.kName ? F.kName(k) : null; return n && !n.isNull() ? n.readUtf8String() : '?'; }
     catch (e) { return '?'; }
@@ -594,6 +595,7 @@
   G.f64 = (v) => { const p = slot(); p.writeDouble(v); return p; };
   G.i32 = (v) => { const p = slot(); p.writeS64(0); p.writeS32(v); return p; };
   G.vec = (x, y, z) => { const p = slot(); p.writeFloat(x); p.add(4).writeFloat(y); p.add(8).writeFloat(z); return p; };
+  G.quat = (x, y, z, w) => { const p = slot(); p.writeFloat(x || 0); p.add(4).writeFloat(y || 0); p.add(8).writeFloat(z || 0); p.add(12).writeFloat(w === undefined ? 1 : w); return p; };
   G.meth = (k, n, argc) => {
     if (!k || !F.mFrom) return null;
     const key = k.toString() + '|' + n + '|' + argc;
@@ -642,6 +644,7 @@
     if (!r || r.isNull()) return { x: 0, y: 0, z: 0 };
     return { x: r.add(BOX).readFloat(), y: r.add(BOX + 4).readFloat(), z: r.add(BOX + 8).readFloat() };
   };
+  G.col = (r, g, b, a) => { const p = slot(); p.writeFloat(r); p.add(4).writeFloat(g); p.add(8).writeFloat(b); p.add(12).writeFloat(a === undefined ? 1 : a); return p; };
 
   function lastReturnType(mm) {
     const key = mm.toString();
@@ -666,6 +669,23 @@
       const k = p && !p.isNull() && F.tClass ? F.tClass(p) : null;
       return k && !k.isNull() ? k : null;
     } catch (e) { return null; }
+  }
+  function paramTypeName(mm, i) {
+    try {
+      const p = F.mParam ? F.mParam(mm, i) : null;
+      if (!p || p.isNull() || !F.tName) return '';
+      const sp = F.tName(p);
+      return sp && !sp.isNull() ? (sp.readUtf8String() || '') : '';
+    } catch (e) { return ''; }
+  }
+  function objClassName(o) {
+    try {
+      if (!o || !F.oClass || !F.kName) return '';
+      const k = F.oClass(o);
+      if (!k || k.isNull()) return '';
+      const sp = F.kName(k);
+      return sp && !sp.isNull() ? (sp.readUtf8String() || '') : '';
+    } catch (e) { return ''; }
   }
   function scanMethod(k, name, argc, check) {
     if (!k || !F.meths || !F.mName || !F.mPar) return null;
@@ -800,7 +820,8 @@
         TM = cls('UnityEngine', 'TextMesh'), TI = cls('UnityEngine', 'Time'),
         IN = cls('UnityEngine', 'Input'), PHY = cls('UnityEngine', 'Physics'),
         OVR = cls('', 'OVRInput') || cls('OVR', 'OVRInput') || cls('Oculus', 'OVRInput') ||
-              cls('Oculus.VR', 'OVRInput') || cls('Meta', 'OVRInput');
+              cls('Oculus.VR', 'OVRInput') || cls('Meta', 'OVRInput'),
+        LIGHT = cls('UnityEngine', 'Light'), RS = cls('UnityEngine', 'RenderSettings');
   if (!TR || !GO || !UO) throw new Error('unity missing');
 
   const M = {
@@ -827,6 +848,7 @@
     parent: G.meth(TR, 'get_parent', 0),
     setParent: G.meth(TR, 'SetParent', 2),
     scale: G.meth(TR, 'set_localScale', 1),
+    lscale: G.meth(TR, 'get_localScale', 0),
     prim: G.meth(GO, 'CreatePrimitive', 1),
     active: G.meth(GO, 'SetActive', 1),
     addComp: G.meth(GO, 'AddComponent', 1),
@@ -862,6 +884,7 @@
     oGet: G.meth(OVR, 'Get', 2)
   };
   const m = M;
+  m.rotate3 = scanMethod(TR, 'Rotate', 3, (mm) => paramType(mm, 0) === 0x0c && paramType(mm, 1) === 0x0c && paramType(mm, 2) === 0x0c);
   // InputDevice / OVRInput.Get(RawButton, Controller) returns bool with a
   // RawButton first parameter. Keep the probe optional.
   function ovrRawGet() {
@@ -925,25 +948,50 @@
 
   // -------------------------------------------------------------------- state
   const S = {
-    open: false, page: 'home', theme: 'dark', dead: false,
+    open: false, page: 'home', theme: 'dark', accent: 0, tsize: 0, dead: false,
     scroll: 0, maxScroll: 0, viewTop: 0, viewBot: 0, rows: [], tracked: [],
     content: null, panel: null, bg: null, hover: -1, clickAt: 0, hold: false, dragKey: null,
-    toggles: {}, status: '', statusAt: 0, keys: {}, errAt: 0,
+    toggles: { antioom: true }, status: '', statusAt: 0, keys: {}, errAt: 0,
     root: null, rootAt: 0, rootRb: null, rootRbAt: 0,
-    speed: 1, jump: 1, speedKey: '', speedOut: null, speedApplied: 1,
+    speed: 1, flySpeed: 11, armReach: 2.5, speedKey: '', speedOut: null, speedApplied: 1,
     gravMode: 'normal', gravApplied: '', gravAt: 0,
     noclipKey: '', noclipCols: [], platAt: 0, plats: [],
-    tgts: [], tgtAt: 0, sel: '', espAt: 0, espCol: 0, tinted: new Map(), itRends: new Map(), tags: new Map(),
-    checkpoint: null, panelScale: 1, footTx: null, footShown: '', footDefault: '',
-    lastHooks: '', lastHooksAt: 0
+    tgts: [], tgtAt: 0, espAt: 0, espCol: 0, tinted: new Map(), itRends: new Map(), tags: new Map(),
+    checkpoint: null, panelScale: 1, aimPitch: 0, aimYaw: 0, itemSel: 0, propSel: -1,
+    lastHooks: '', lastHooksAt: 0,
+    portal: null, supermode: false,
+    hands: null, handsKey: '', handsAt: 0, armSync: {}, armOn: false, armKey: '', armAt: 0, armWarned: false,
+    apeBase: null,
+    antiPos: null, antiAt: 0,
+    rsBase: null, rsM: null, lightOn: false, lightAt: 0,
+    lampSaved: new Map(), lampAt: 0, lightFindAt: 0,
+    frozen: new Map(), freezeAt: 0,
+    orbitAt: 0, spinAt: 0,
+    lines: { mon: [], rig: [], ore: [], sonar: [] }, linesAt: {}, pillars: [], pillarsAt: 0,
+    fxAt: 0, oreAt: 0, orePts: [], sonarNext: 0, sonarUntil: 0,
+    dynField: null, dynSaved: new Map(), dynAt: 0,
+    oneHitFd: null, oneHitAt: 0, oneHitSave: new Map(), grabSave: new Map(),
+    pvpSave: null, voiceSave: null, spawned: [], gunHold: null, swimAt: 0, sjSave: null,
+    punchWas: undefined, freecam: false, reAt: 0,
+    scrollAt: 0, statusTickAt: 0,
+    statusTop: null, statusShown: '', statusCol: ''
   };
-  const T = () => THEMES[S.theme];
+  const T = () => {
+    const base = S.theme === 'light' ? APP_LIGHT : APP_DARK;
+    const a = ACCENTS[S.accent] || ACCENTS[0];
+    return {
+      bg: base.bg, panel: base.panel, line: base.line, hot: base.hot,
+      ink: base.ink, muted: base.muted, bad: base.bad, good: base.good,
+      accent: S.theme === 'light' ? a.light : a.dark,
+      card: base.panel, dim: base.muted, danger: base.bad
+    };
+  };
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 
   function say(msg) {
-    S.status = String(msg).slice(0, 56);
+    S.status = String(msg).slice(0, 72);
     S.statusAt = Date.now();
-    if (S.open) footText(S.status);
+    if (S.open) { try { topStatusNow(); } catch (e) {} }
     send('[gilla] ' + msg);
   }
   function bad(msg) { say('n/a ' + msg); }
@@ -1071,14 +1119,6 @@
     if (k === 'Double') return G.f64(val);
     return G.i32(val);
   }
-  function footText(txt) {
-    if (!S.footTx || !S.footTx.tm) return;
-    const t = String(txt);
-    if (S.footShown === t) return;
-    S.footShown = t;
-    G.callSafe(m.tText, S.footTx.tm, [jstr(t)]);
-  }
-
   // ------------------------------------------------------------------ objects
   let camFindAt = 0, camFindT = null;
   function camT() {
@@ -1122,7 +1162,6 @@
     return null;
   }
   function posOfT(t) { return t ? G.v3(G.callSafe(m.pos, t, [])) : { x: 0, y: 0, z: 0 }; }
-  function posOf(o) { const t = tfAny(o); return posOfT(t); }
   function fwdOf(t) { return t ? G.v3(G.callSafe(m.fwd, t, [])) : { x: 0, y: 0, z: 1 }; }
   function isUnder(t, anc) {
     if (!t || !anc) return false;
@@ -1283,13 +1322,6 @@
     S.tgts = out;
     return out;
   }
-  function selected() {
-    if (!S.sel) return null;
-    const list = S.tgts || [];
-    for (const it of list) if (it.p.toString() === S.sel) return it;
-    return null;
-  }
-
   // --------------------------------------------------------- confirmed hooks
   // Names, argument counts and fields confirmed in the decrypted Gilla
   // metadata. Optional hooks still resolve at runtime so an older build does
@@ -1336,7 +1368,7 @@
       fields: [] }
   ];
   const OWN = { saved: null, doors: new Map(), prefs: new Map(), doorAt: 0, applyAt: 0, openAt: 0, opened: false };
-  const FS = { was: undefined };
+  const FS = { was: undefined, god: undefined };
   const FBUF = Memory.alloc(16);
   const GRANT_PROPS = [
     ['GillaOwnerTools', 'IsOwner'], ['GillaOwnerTools', 'IsModerator'], ['GillaOwnerTools', 'IsAdmin'],
@@ -1409,12 +1441,11 @@
     } catch (e) { return null; }
   }
   function doorFields(k) {
-    if (DOOR_F !== undefined) return DOOR_F;
-    DOOR_F = null;
-    if (!k || !F.fFrom) return DOOR_F;
+    if (DOOR_F) return DOOR_F;
+    if (!k || !F.fFrom) return null;
     const modF = fieldDesc(k, 'moderatorsOnly');
-    if (!modF || !modF.off) return DOOR_F;
-    if (modF.tn && !/Boolean$/i.test(modF.tn)) return DOOR_F;
+    if (!modF || !modF.off) return null;
+    if (modF.tn && !/Boolean$/i.test(modF.tn)) return null;
     let youF = fieldDesc(k, 'YouModerate');
     if (youF && (!youF.off || !/Boolean$/i.test(youF.tn))) youF = null;
     DOOR_F = { modF: modF, youF: youF };
@@ -1566,7 +1597,7 @@
     let has = false;
     for (let i = 0; i < ws.length; i++) {
       if (want.test(ws[i])) has = true;
-      if (/^(max|min|maximum|minimum|price|cost|bonus|mult|multiplier|rate|spent|earned|lifetime|daily|last|owed|free|limit|cap|tier|level|xp|text|shown|icon|per|pct|percent|claimed|purchased|bought|fee|tax|goal|target|required|needed|best|record)$/.test(ws[i])) return false;
+      if (/^(max|min|maximum|minimum|price|cost|bonus|mult|multiplier|rate|spent|earned|lifetime|daily|last|owed|free|limit|cap|tier|level|xp|text|shown|icon|per|pct|percent|claimed|purchased|bought|fee|tax|goal|target|required|needed|best|record|total|starting|initial|current|balance|base|default|highest|lowest|debt|pending|anim\w*|popup|toast|sprite|ui|hud|label|format|display|visible|enabled|active|bank|purse|pack|bundle|offer|sale|deal|sound|vfx|sfx)$/.test(ws[i])) return false;
     }
     return has;
   }
@@ -1761,11 +1792,11 @@
     }
     return n;
   }
-  function grantDev(method, label) {
+  function grantDev(method, label, amount) {
     const kd = kcls('GillaDevTools');
     const mm = kd ? G.meth(kd, method, 1) : null;
     if (!mm) { say(label + ' hook missing'); return false; }
-    const amt = 1000000000;
+    const amt = (Number(amount) > 0) ? Math.trunc(Number(amount)) : 1000000000;
     G.callSafe(mm, null, [numArg(mm, 0, amt)]);
     if (LAST_THREW) {
       const ins = instancesOf(kd);
@@ -1795,8 +1826,11 @@
     S.toggles.ownmenu = false;
     S.toggles.ownroom = false;
     S.toggles.freeshop = false;
-    if (FS.was !== undefined) ssetBool(kcls('GillaDevTools'), 'FreeShop', !!FS.was);
+    const kdR = kcls('GillaDevTools');
+    if (FS.was !== undefined) ssetBool(kdR, 'FreeShop', !!FS.was);
     FS.was = undefined;
+    if (FS.god !== undefined) ssetBool(kdR, 'GodMode', !!FS.god);
+    FS.god = undefined;
     restoreDoors();
     restoreOwnerGrants();
     let pn = 0;
@@ -2039,18 +2073,10 @@
     if (!force && S.gravApplied === S.gravMode && now - S.gravAt < 900) return true;
     const g = GRAV[S.gravMode] || GRAV.normal;
     G.callSafe(m.physGrav, null, [G.vec(g.x, g.y, g.z)]);
+    if (LAST_THREW) return false;
     S.gravApplied = S.gravMode;
     S.gravAt = now;
     return true;
-  }
-  function cycleGravity() {
-    if (!m.physGrav) { bad('gravity'); return; }
-    const seq = ['normal', 'low', 'high', 'zero'];
-    const i = seq.indexOf(S.gravMode);
-    S.gravMode = seq[(i + 1) % seq.length];
-    applyGravity(true);
-    say('gravity ' + S.gravMode);
-    refresh();
   }
   function disableColliders(root) {
     if (!root || !m.collOn || !CO || !m.compsInChild) return null;
@@ -2152,7 +2178,7 @@
     }
   }
   function tickGlide() {
-    if (!S.toggles.glide || S.toggles.fly || S.toggles.noclip) return;
+    if (!S.toggles.glide || S.open || S.toggles.jetpack || S.toggles.fly6 || S.toggles.noclip) return;
     const rb = playerRb();
     if (!rb || !m.getVel || !m.vel) return;
     const rv = G.callSafe(m.getVel, rb, []);
@@ -2160,26 +2186,6 @@
     const v = G.v3(rv);
     if (v.y >= -1.6) return;
     G.callSafe(m.vel, rb, [G.vec(v.x, -1.6, v.z)]);
-  }
-  function dash() {
-    const rb = playerRb();
-    const cam = camT();
-    if (rb && m.vel && cam) {
-      const f = fwdOf(cam);
-      const fl = Math.hypot(f.x, f.z) || 1;
-      const sp = Math.max(1, S.speed || 1);
-      const vx = (f.x / fl) * 11 * sp, vz = (f.z / fl) * 11 * sp;
-      G.callSafe(m.vel, rb, [G.vec(vx, 3.5 * (S.jump || 1), vz)]);
-      if (!LAST_THREW) { S.speedKey = rb.toString(); S.speedOut = { x: vx, z: vz }; S.speedApplied = sp; say('dash'); return true; }
-    }
-    const root = ensureRoot();
-    if (root && cam && m.setPos) {
-      const p = posOfT(root), f = fwdOf(cam);
-      const fl = Math.hypot(f.x, f.z) || 1;
-      if (moveRootTo(p.x + (f.x / fl) * 1.5, p.y + 0.15, p.z + (f.z / fl) * 1.5)) { say('dash'); return true; }
-    }
-    bad('dash');
-    return false;
   }
   // Take the speed boost back out of the current velocity before clearing it.
   function resetSpeed() {
@@ -2207,30 +2213,6 @@
     if (LAST_THREW) return false;
     zeroPlayerVelocity();
     return true;
-  }
-  function jump() {
-    const rb = playerRb();
-    if (rb && m.vel) {
-      let vx = 0, vz = 0;
-      if (m.getVel) {
-        const rv = G.callSafe(m.getVel, rb, []);
-        if (rv && !rv.isNull() && !LAST_THREW) { const v = G.v3(rv); vx = v.x; vz = v.z; }
-      }
-      G.callSafe(m.vel, rb, [G.vec(vx, 7.5 * S.jump, vz)]);
-      if (!LAST_THREW) S.speedOut = null;
-      say('jump');
-      return true;
-    }
-    const root = ensureRoot();
-    if (root && m.setPos) {
-      const p = posOfT(root);
-      G.callSafe(m.setPos, root, [G.vec(p.x, p.y + 1.2 * S.jump, p.z)]);
-      zeroPlayerVelocity();
-      say('jump');
-      return true;
-    }
-    bad('jump');
-    return false;
   }
   function platformTick(now) {
     if (now - (S.platAt || 0) < 400) return;
@@ -2261,13 +2243,6 @@
     if (!moveRootTo(S.checkpoint.x, S.checkpoint.y, S.checkpoint.z)) { bad('checkpoint'); return; }
     say('checkpoint');
   }
-  function tpSelected() {
-    const it = selected();
-    if (!it) { bad('target'); return; }
-    const p = posOfT(it.t);
-    if (!moveRootTo(p.x, p.y + 0.2, p.z)) { bad('player'); return; }
-    say('tp ' + it.name);
-  }
   function timeScale(v) {
     if (!m.ts) { bad('time'); return; }
     G.callSafe(m.ts, null, [G.f32(v)]);
@@ -2276,12 +2251,23 @@
   function resetMove() {
     try { applyNoclip(false); } catch (e) {}
     dropPlatforms();
-    S.toggles.fly = false;
+    try { restoreArmStretch(); } catch (e) {}
+    S.toggles.fly6 = false;
+    S.toggles.jetpack = false;
+    S.toggles.grapple = false;
+    S.toggles.portals = false;
     S.toggles.noclip = false;
     S.toggles.plat = false;
     S.toggles.glide = false;
+    S.toggles.speedboost = false;
+    S.toggles.mega = false;
+    S.toggles.superjump = false;
+    S.toggles.gravlow = false;
+    S.toggles.gravzero = false;
+    S.toggles.longarms = false;
+    S.portal = null;
     resetSpeed();
-    S.jump = 1;
+    try { restoreSuperJump(); } catch (e) {}
     S.gravMode = 'normal';
     applyGravity(true);
     if (m.ts) G.callSafe(m.ts, null, [G.f32(1)]);
@@ -2471,6 +2457,1961 @@
     if (tags) applyTags(list);
   }
 
+  // --------------------------------------------------- Golden Client features
+  const MCACHE = new Map();
+  function classMethodList(k) {
+    if (!k) return [];
+    const key = k.toString();
+    if (MCACHE.has(key)) return MCACHE.get(key);
+    const out = [];
+    if (F.meths && F.mName) {
+      const it = Memory.alloc(Process.pointerSize);
+      it.writePointer(ptr(0));
+      for (let i = 0; i < 600; i++) {
+        let mm = null;
+        try { mm = F.meths(k, it); } catch (e) { break; }
+        if (!mm || mm.isNull()) break;
+        let nm = '';
+        try { const np = F.mName(mm); if (np && !np.isNull()) nm = np.readUtf8String() || ''; } catch (e) { continue; }
+        if (!nm || nm === '.ctor' || nm === '.cctor') continue;
+        let argc = 0;
+        try { argc = F.mPar ? (F.mPar(mm) >>> 0) : 0; } catch (e) { argc = 0; }
+        const pts = [];
+        for (let j = 0; j < argc && j < 8; j++) pts.push(paramType(mm, j));
+        out.push({ mm: mm, name: nm, argc: argc, pts: pts });
+      }
+    }
+    MCACHE.set(key, out);
+    return out;
+  }
+  function callNamed(k, obj, name, defBool) {
+    const list = classMethodList(k);
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      if (c.name !== name) continue;
+      let args = null;
+      if (c.argc === 0) args = [];
+      else if (c.argc <= 4) {
+        args = [];
+        let ok = true;
+        for (let j = 0; j < c.argc; j++) {
+          const t = c.pts[j];
+          if (t === 0x02) args.push(G.b8(defBool === undefined ? true : defBool));
+          else if ((t >= 0x03 && t <= 0x0d) || t === 0x55) args.push(G.i32(0));
+          else { ok = false; break; }
+        }
+        if (!ok) continue;
+      } else continue;
+      const r = G.callSafe(c.mm, obj || ptr(0), args);
+      if (!LAST_THREW) return { ok: true, r: r, argc: c.argc };
+    }
+    return { ok: false };
+  }
+  function nameOfTf(t) {
+    try {
+      if (!t) return '';
+      const go = G.callSafe(m.go, t, []);
+      if (go && !go.isNull() && !LAST_THREW && m.name) {
+        const sp = G.callSafe(m.name, go, []);
+        const s = il2Str(sp, 48);
+        if (s) return s;
+      }
+    } catch (e) {}
+    return '';
+  }
+  function camRig() {
+    const c = camT();
+    if (!c) return null;
+    let cur = c;
+    for (let i = 0; i < 24; i++) {
+      const p = G.callSafe(m.parent, cur, []);
+      if (!p || p.isNull() || LAST_THREW) break;
+      let kids = 0;
+      if (m.childCount) {
+        const cc = G.callSafe(m.childCount, p, []);
+        if (cc && !cc.isNull() && !LAST_THREW) kids = G.int(cc);
+      }
+      if (kids > 64) return cur;
+      cur = p;
+    }
+    return cur;
+  }
+  function handSide(name) {
+    const s = String(name || '');
+    if (!s) return '';
+    if (/camera|eye|shoulder|neck|head|ui|canvas|menu|panel|line|laser|mesh|collider|model/i.test(s)) return '';
+    if (!/hand|controller|wrist|palm/i.test(s)) return '';
+    const r = /right|rhand|r_hand|hand_r|handright|rcontroller|controller_r/i.test(s);
+    const l = /left|lhand|l_hand|hand_l|handleft|lcontroller|controller_l/i.test(s);
+    if (r && !l) return 'r';
+    if (l && !r) return 'l';
+    return '';
+  }
+  function scanHands(base) {
+    let bestR = null, bestL = null, scR = 0, scL = 0;
+    if (!base || !m.childCount || !m.child) return { r: null, l: null };
+    const queue = [{ t: base, d: 0 }];
+    const seen = new Set();
+    let nodes = 0;
+    while (queue.length && nodes < 160) {
+      const cur = queue.shift(); nodes++;
+      const t = cur.t;
+      const key = t.toString();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const nm = nameOfTf(t);
+      const side = handSide(nm);
+      if (side) {
+        let sc = 1;
+        if (/anchor/i.test(nm)) sc += 2;
+        if (/hand/i.test(nm)) sc += 2;
+        if (/detached/i.test(nm)) sc -= 2;
+        if (/wrist|palm/i.test(nm)) sc += 1;
+        if (side === 'r' && sc > scR) { scR = sc; bestR = t; }
+        if (side === 'l' && sc > scL) { scL = sc; bestL = t; }
+      }
+      if (cur.d < 6) {
+        const cn = G.callSafe(m.childCount, t, []);
+        let n = 0;
+        if (cn && !cn.isNull() && !LAST_THREW) n = G.int(cn);
+        for (let i = 0; i < n && i < 24; i++) {
+          const ch = G.callSafe(m.child, t, [G.i32(i)]);
+          if (ch && !ch.isNull() && !LAST_THREW) queue.push({ t: ch, d: cur.d + 1 });
+        }
+      }
+    }
+    return { r: bestR, l: bestL };
+  }
+  function findHands(force) {
+    const now = Date.now();
+    const base = ensureRoot();
+    const rk = base ? base.toString() : '';
+    if (!force && S.hands && S.handsKey === rk && now - (S.handsAt || 0) < 2500) return S.hands;
+    S.handsAt = now;
+    S.handsKey = rk;
+    const hs = scanHands(base);
+    if (!hs.r || !hs.l) {
+      const rig = camRig();
+      if (rig && (!base || rig.toString() !== rk)) {
+        const hs2 = scanHands(rig);
+        if (!hs.r && hs2.r) hs.r = hs2.r;
+        if (!hs.l && hs2.l) hs.l = hs2.l;
+      }
+    }
+    S.hands = hs;
+    return hs;
+  }
+  function restoreArmStretch() {
+    const keys = Object.keys(S.armSync);
+    for (let i = 0; i < keys.length; i++) {
+      const rec = S.armSync[keys[i]];
+      if (!rec || !rec.t || !rec.orig) continue;
+      try {
+        const cur = posOfT(rec.t);
+        const near = Math.abs(cur.x - rec.lx) < 0.002 && Math.abs(cur.y - rec.ly) < 0.002 && Math.abs(cur.z - rec.lz) < 0.002;
+        if (near) G.callSafe(m.setPos, rec.t, [G.vec(rec.orig.x, rec.orig.y, rec.orig.z)]);
+      } catch (e) {}
+    }
+    S.armSync = {};
+    S.armKey = '';
+    S.armOn = false;
+  }
+  function tickLongArms(now) {
+    if (!S.toggles.longarms) {
+      if (S.armOn || S.armKey) restoreArmStretch();
+      return;
+    }
+    if (S.open) return;
+    if (now - (S.armAt || 0) < 33) return;
+    S.armAt = now;
+    const reach = clamp(Number(S.armReach) || 2.5, 1.2, 6);
+    const cam = camT();
+    if (!cam) return;
+    const head = posOfT(cam);
+    if (!isFinite(head.x) || !isFinite(head.y) || !isFinite(head.z)) return;
+    const hs = findHands();
+    const hk = (hs.l ? hs.l.toString() : '') + '|' + (hs.r ? hs.r.toString() : '');
+    if (S.armKey !== hk) {
+      if (S.armKey) restoreArmStretch();
+      S.armKey = hk;
+    }
+    const list = [hs.l, hs.r];
+    let moved = 0;
+    for (let i = 0; i < 2; i++) {
+      const tr = list[i];
+      if (!tr) continue;
+      const cur = posOfT(tr);
+      const key = tr.toString();
+      let rec = S.armSync[key];
+      let rel = null;
+      if (rec && Math.abs(cur.x - rec.lx) < 0.0015 && Math.abs(cur.y - rec.ly) < 0.0015 && Math.abs(cur.z - rec.lz) < 0.0015) {
+        rel = rec.rel;
+      } else {
+        rel = { x: cur.x - head.x, y: cur.y - head.y, z: cur.z - head.z };
+        if (!rec) {
+          rec = { t: tr, orig: { x: cur.x, y: cur.y, z: cur.z }, rel: rel, lx: 0, ly: 0, lz: 0 };
+          S.armSync[key] = rec;
+        }
+        rec.rel = rel;
+      }
+      const tx = head.x + rel.x * reach, ty = head.y + rel.y * reach, tz = head.z + rel.z * reach;
+      G.callSafe(m.setPos, tr, [G.vec(tx, ty, tz)]);
+      if (!LAST_THREW) { rec.lx = tx; rec.ly = ty; rec.lz = tz; moved++; }
+    }
+    S.armOn = moved > 0;
+    if (!S.armOn && !S.armWarned && hk === '|') {
+      S.armWarned = true;
+      say('long arms: hands not found');
+    }
+  }
+  function monsterList() {
+    const out = [];
+    const seenO = new Set(), seenT = new Set();
+    const root = ensureRoot();
+    const names = ['MonsterPlayer', 'MonsterAvatar'];
+    for (let ni = 0; ni < names.length; ni++) {
+      const k = kcls(names[ni]);
+      if (!k) continue;
+      const lm = G.meth(k, 'get_Local', 0);
+      let local = null;
+      if (lm) { const lr = G.callSafe(lm, null, []); if (lr && !lr.isNull() && !LAST_THREW) local = lr; }
+      const list = instancesOf(k);
+      for (let i = 0; i < list.length; i++) {
+        const o = list[i];
+        const ok = o.toString();
+        if (seenO.has(ok)) continue;
+        if (local && local.equals(o)) continue;
+        const t = tfAny(o);
+        if (!t) continue;
+        const tk = t.toString();
+        if (seenT.has(tk)) continue;
+        if (root && (isUnder(t, root) || isUnder(root, t))) continue;
+        let dup = false;
+        for (let j = 0; j < out.length; j++) {
+          if (isUnder(t, out[j].t) || isUnder(out[j].t, t)) { dup = true; break; }
+        }
+        if (dup) continue;
+        seenO.add(ok); seenT.add(tk);
+        out.push({ o: o, t: t, k: k, cn: names[ni] });
+        if (out.length >= 40) return out;
+      }
+    }
+    return out;
+  }
+  function monsterPoints() {
+    const out = [];
+    const list = monsterList();
+    for (let i = 0; i < list.length; i++) {
+      const p = posOfT(list[i].t);
+      if (isFinite(p.x) && isFinite(p.y) && isFinite(p.z)) out.push({ x: p.x, y: p.y + 0.6, z: p.z });
+    }
+    return out;
+  }
+  function rigList() {
+    const out = [];
+    const list = targets();
+    for (let i = 0; i < list.length; i++) {
+      const it = list[i];
+      if (it.cn === 'MonsterPlayer' || it.cn === 'MonsterAvatar') continue;
+      out.push(it);
+      if (out.length >= 32) break;
+    }
+    return out;
+  }
+  function rigPoints() {
+    const out = [];
+    const list = rigList();
+    for (let i = 0; i < list.length; i++) {
+      const p = posOfT(list[i].t);
+      if (isFinite(p.x) && isFinite(p.y) && isFinite(p.z)) out.push({ x: p.x, y: p.y + 0.5, z: p.z });
+    }
+    return out;
+  }
+  function orePoints() {
+    const out = [];
+    const seen = new Set();
+    const names = ['GillaOre', 'GillaOreField'];
+    for (let ni = 0; ni < names.length; ni++) {
+      const k = kcls(names[ni]);
+      if (!k) continue;
+      const list = instancesOf(k);
+      for (let i = 0; i < list.length && out.length < 28; i++) {
+        const t = tfAny(list[i]);
+        if (!t) continue;
+        const tk = t.toString();
+        if (seen.has(tk)) continue;
+        seen.add(tk);
+        const p = posOfT(t);
+        if (isFinite(p.x) && isFinite(p.y) && isFinite(p.z)) out.push({ x: p.x, y: p.y + 0.2, z: p.z });
+      }
+    }
+    return out;
+  }
+  function orePointsCached(now) {
+    if (!S.oreAt || now - S.oreAt > 1200) { S.oreAt = now; S.orePts = orePoints(); }
+    return S.orePts || [];
+  }
+  function clearLines(name) {
+    const pool = S.lines[name];
+    if (!pool) return;
+    for (let i = 0; i < pool.length; i++) kill1(pool[i]);
+    S.lines[name] = [];
+  }
+  function clearAllLines() {
+    const names = Object.keys(S.lines);
+    for (let i = 0; i < names.length; i++) clearLines(names[i]);
+    clearPillars();
+  }
+  function clearPillars() {
+    for (let i = 0; i < S.pillars.length; i++) kill1(S.pillars[i]);
+    S.pillars = [];
+  }
+  function updateLines(name, items, color, now, every) {
+    if (now - (S.linesAt[name] || 0) < (every || 150)) return;
+    S.linesAt[name] = now;
+    const cam = camT();
+    if (!cam) return;
+    const cp = posOfT(cam), cf = fwdOf(cam);
+    const ox = cp.x + cf.x * 0.35, oy = cp.y - 0.32, oz = cp.z + cf.z * 0.35;
+    const pool = S.lines[name] || (S.lines[name] = []);
+    const n = Math.min(items.length, 24);
+    while (pool.length > n) kill1(pool.pop());
+    for (let i = 0; i < n; i++) {
+      const p = items[i];
+      let h = pool[i];
+      if (!h) {
+        h = prim(3, 0.012, 0.012, color, 0.85, 'gc_line', false);
+        if (!h) continue;
+        pool[i] = h;
+      }
+      const dx = p.x - ox, dy = p.y - oy, dz = p.z - oz;
+      const len = Math.hypot(dx, dy, dz);
+      if (!(len > 0.08) || !isFinite(len)) { G.callSafe(m.scale, h.t, [G.vec(0.0001, 0.0001, 0.0001)]); continue; }
+      G.callSafe(m.setPos, h.t, [G.vec((ox + p.x) / 2, (oy + p.y) / 2, (oz + p.z) / 2)]);
+      G.callSafe(m.scale, h.t, [G.vec(0.012, 0.012, len)]);
+      G.callSafe(m.setFwd, h.t, [G.vec(dx / len, dy / len, dz / len)]);
+    }
+  }
+  function updatePillars(items, color, now) {
+    if (now - (S.pillarsAt || 0) < 140) return;
+    S.pillarsAt = now;
+    const pool = S.pillars;
+    const n = Math.min(items.length, 24);
+    while (pool.length > n) kill1(pool.pop());
+    for (let i = 0; i < n; i++) {
+      const p = items[i];
+      let h = pool[i];
+      if (!h) {
+        h = prim(3, 0.07, 2.4, color, 0.8, 'gc_pillar', false);
+        if (!h) continue;
+        pool[i] = h;
+      }
+      G.callSafe(m.setPos, h.t, [G.vec(p.x, p.y + 0.9, p.z)]);
+      G.callSafe(m.scale, h.t, [G.vec(0.07, 2.4, 0.07)]);
+    }
+  }
+  function tickWorldFx(now) {
+    const monTr = !!S.toggles.montracers, rigTr = !!S.toggles.rigtracers, oreTr = !!S.toggles.oretracers;
+    const pill = !!S.toggles.monpillars, sonar = !!S.toggles.sonar;
+    if (!monTr && S.lines.mon.length) clearLines('mon');
+    if (!rigTr && S.lines.rig.length) clearLines('rig');
+    if (!oreTr && S.lines.ore.length) clearLines('ore');
+    if (!pill && S.pillars.length) clearPillars();
+    if (!sonar) { S.sonarNext = 0; S.sonarUntil = 0; if (S.lines.sonar.length) clearLines('sonar'); }
+    if (!monTr && !rigTr && !oreTr && !pill && !sonar) return;
+    if (now - (S.fxAt || 0) < 140) return;
+    S.fxAt = now;
+    const mons = (monTr || pill || sonar) ? monsterPoints() : [];
+    if (monTr) updateLines('mon', mons, '#FF4040', now, 140);
+    if (pill) updatePillars(mons, '#FF4040', now);
+    if (rigTr) updateLines('rig', rigPoints(), '#00F0FF', now, 140);
+    if (oreTr) updateLines('ore', orePointsCached(now), '#FFB020', now, 140);
+    if (sonar) {
+      if (!S.sonarNext || now >= S.sonarNext) { S.sonarNext = now + 1800; S.sonarUntil = now + 800; }
+      if (now < S.sonarUntil) updateLines('sonar', mons.concat(rigPoints(), orePointsCached(now)), '#FFFFFF', now, 180);
+      else if (S.lines.sonar.length) clearLines('sonar');
+    }
+  }
+  function monsterRb(mo) {
+    const t = mo && mo.t ? mo.t : null;
+    if (!t || !RB || !m.compInChild) return null;
+    const r = G.callSafe(m.compInChild, t, [G.type(RB)]);
+    if (r && !r.isNull() && !LAST_THREW) return r;
+    return null;
+  }
+  function restoreFrozen() {
+    const list = Array.from(S.frozen.values());
+    S.frozen.clear();
+    for (let i = 0; i < list.length; i++) {
+      const rec = list[i];
+      try {
+        if (m.kin) G.callSafe(m.kin, rec.rb, [G.b8(!!rec.kin)]);
+        if (m.vel && rec.vel && !rec.kin) G.callSafe(m.vel, rec.rb, [G.vec(rec.vel.x, rec.vel.y, rec.vel.z)]);
+      } catch (e) {}
+    }
+  }
+  function monsterFreezeTick(now) {
+    if (!S.toggles.freezemon) return;
+    if (now - (S.freezeAt || 0) < 600) return;
+    S.freezeAt = now;
+    const list = monsterList();
+    if (!list.length) return;
+    const kinGet = RB ? G.meth(RB, 'get_isKinematic', 0) : null;
+    for (let i = 0; i < list.length; i++) {
+      const mo = list[i];
+      const key = mo.o.toString();
+      if (S.frozen.has(key)) {
+        const rec = S.frozen.get(key);
+        if (m.vel) G.callSafe(m.vel, rec.rb, [G.vec(0, 0, 0)]);
+        continue;
+      }
+      const rb = monsterRb(mo);
+      if (!rb) continue;
+      let kin = false;
+      if (kinGet) { const kr = G.callSafe(kinGet, rb, []); if (kr && !kr.isNull() && !LAST_THREW) kin = G.bool(kr); }
+      let vel = null;
+      if (m.getVel) {
+        const vr = G.callSafe(m.getVel, rb, []);
+        if (vr && !vr.isNull() && !LAST_THREW) vel = G.v3(vr);
+      }
+      if (m.kin) { G.callSafe(m.kin, rb, [G.b8(true)]); if (LAST_THREW) continue; }
+      if (m.vel) G.callSafe(m.vel, rb, [G.vec(0, 0, 0)]);
+      S.frozen.set(key, { rb: rb, kin: kin, vel: vel });
+    }
+  }
+  function playerFrame() {
+    const cam = camT();
+    if (!cam) return null;
+    const c = posOfT(cam), f = fwdOf(cam);
+    const fl = Math.hypot(f.x, f.z) || 1;
+    const fx = f.x / fl, fz = f.z / fl;
+    return { x: c.x, y: c.y, z: c.z, fx: fx, fz: fz, rx: -fz, rz: fx };
+  }
+  function zeroRbOf(mo) {
+    const rb = monsterRb(mo);
+    if (rb && m.vel) G.callSafe(m.vel, rb, [G.vec(0, 0, 0)]);
+    return rb;
+  }
+  function moveMonster(mo, x, y, z) {
+    zeroRbOf(mo);
+    G.callSafe(m.setPos, mo.t, [G.vec(x, y, z)]);
+    return !LAST_THREW;
+  }
+  function flingMonster(mo, vx, vy, vz) {
+    const rb = monsterRb(mo);
+    if (rb && m.vel) {
+      G.callSafe(m.vel, rb, [G.vec(vx, vy, vz)]);
+      if (!LAST_THREW) return true;
+    }
+    const p = posOfT(mo.t);
+    return moveMonster(mo, p.x, p.y + 4, p.z);
+  }
+  function actBringMonsters() {
+    const list = monsterList(), fr = playerFrame();
+    if (!list.length || !fr) { bad('monsters'); return; }
+    for (let i = 0; i < list.length; i++) {
+      const off = (i - (list.length - 1) / 2) * 0.55;
+      moveMonster(list[i], fr.x + fr.fx * 1.9 + fr.rx * off, fr.y - 0.6, fr.z + fr.fz * 1.9 + fr.rz * off);
+    }
+    say('brought ' + list.length);
+  }
+  function actLineMonsters() {
+    const list = monsterList(), fr = playerFrame();
+    if (!list.length || !fr) { bad('monsters'); return; }
+    for (let i = 0; i < list.length; i++) {
+      const off = (i - (list.length - 1) / 2) * 0.75;
+      moveMonster(list[i], fr.x + fr.fx * 2.4 + fr.rx * off, fr.y - 0.9, fr.z + fr.fz * 2.4 + fr.rz * off);
+    }
+    say('lined ' + list.length);
+  }
+  function actStackMonsters() {
+    const list = monsterList(), fr = playerFrame();
+    if (!list.length || !fr) { bad('monsters'); return; }
+    for (let i = 0; i < list.length; i++) moveMonster(list[i], fr.x + fr.fx * 2.4, fr.y - 0.9 + i * 1.1, fr.z + fr.fz * 2.4);
+    say('stacked ' + list.length);
+  }
+  function actRainMonsters() {
+    const list = monsterList(), fr = playerFrame();
+    if (!list.length || !fr) { bad('monsters'); return; }
+    for (let i = 0; i < list.length; i++) {
+      const a = i * 1.9;
+      const r = 0.4 + (i % 3) * 0.5;
+      moveMonster(list[i], fr.x + fr.fx * 1.4 + Math.cos(a) * r, fr.y + 9 + (i % 5) * 1.1, fr.z + fr.fz * 1.4 + Math.sin(a) * r);
+    }
+    say('monster rain');
+  }
+  function actFlingUp() {
+    const list = monsterList();
+    if (!list.length) { bad('monsters'); return; }
+    for (let i = 0; i < list.length; i++) flingMonster(list[i], ((i % 3) - 1) * 2, 26 + (i % 3) * 4, (i % 2 ? 1 : -1) * 2);
+    say('flung ' + list.length);
+  }
+  function actYeetForward() {
+    const list = monsterList(), fr = playerFrame();
+    if (!list.length || !fr) { bad('monsters'); return; }
+    for (let i = 0; i < list.length; i++) flingMonster(list[i], fr.fx * 26, 3.5, fr.fz * 26);
+    say('yeeted ' + list.length);
+  }
+  function actStagger() {
+    const list = monsterList();
+    if (!list.length) { bad('monsters'); return; }
+    for (let i = 0; i < list.length; i++) flingMonster(list[i], (Math.random() - 0.5) * 12, 6 + Math.random() * 10, (Math.random() - 0.5) * 12);
+    say('staggered ' + list.length);
+  }
+  function actKillMonsters() {
+    const list = monsterList();
+    if (!list.length) { bad('monsters'); return; }
+    let n = 0;
+    for (let i = 0; i < list.length; i++) if (killEntity(list[i].o, list[i].k)) n++;
+    if (n) say('killed ' + n + '/' + list.length);
+    else bad('kill monsters');
+  }
+  function tickOrbit(now) {
+    const monOn = !!S.toggles.orbitmon, tornOn = !!S.toggles.tornado, rigOn = !!S.toggles.orbitrigs;
+    if (!monOn && !tornOn && !rigOn) return;
+    if (now - (S.orbitAt || 0) < 33) return;
+    S.orbitAt = now;
+    const cam = camT();
+    if (!cam) return;
+    const c = posOfT(cam);
+    const t = now / 1000;
+    if (monOn || tornOn) {
+      const list = monsterList();
+      const cnt = Math.max(1, list.length);
+      for (let i = 0; i < list.length; i++) {
+        const a = t * (tornOn ? 2.8 : 1.2) + i * (Math.PI * 2 / cnt);
+        const r = tornOn ? 1.9 + (i % 3) * 0.4 : 2.3;
+        const y = tornOn ? (c.y - 0.5 + (i % 4) * 0.42 + Math.sin(t * 3 + i) * 0.25) : (c.y - 0.4 + Math.sin(a * 2 + i) * 0.3);
+        G.callSafe(m.setPos, list[i].t, [G.vec(c.x + Math.cos(a) * r, y, c.z + Math.sin(a) * r)]);
+      }
+    }
+    if (rigOn) {
+      const list = rigList();
+      const cnt = Math.max(1, list.length);
+      for (let i = 0; i < list.length; i++) {
+        const a = -t * 1.0 + i * (Math.PI * 2 / cnt);
+        G.callSafe(m.setPos, list[i].t, [G.vec(c.x + Math.cos(a) * 2.9, c.y - 0.5 + Math.sin(a * 2) * 0.35, c.z + Math.sin(a) * 2.9)]);
+      }
+    }
+  }
+  function tickSpin(now) {
+    if (!S.toggles.spinmon || !m.rotate3) return;
+    if (now - (S.spinAt || 0) < 33) return;
+    S.spinAt = now;
+    const list = monsterList();
+    if (!list.length) return;
+    const dt = deltaTime();
+    for (let i = 0; i < list.length; i++) G.callSafe(m.rotate3, list[i].t, [G.f32(0), G.f32(240 * dt), G.f32(0)]);
+  }
+  function rsStateGet() {
+    if (!RS) return null;
+    const R = {
+      gf: G.meth(RS, 'get_fog', 0), sf: G.meth(RS, 'set_fog', 1),
+      gm: G.meth(RS, 'get_ambientMode', 0), sm: G.meth(RS, 'set_ambientMode', 1),
+      gi: G.meth(RS, 'get_ambientIntensity', 0), si: G.meth(RS, 'set_ambientIntensity', 1),
+      ga: G.meth(RS, 'get_ambientLight', 0), sa: G.meth(RS, 'set_ambientLight', 1)
+    };
+    return R;
+  }
+  function applyLightState(on, force) {
+    const R = S.rsM || (S.rsM = rsStateGet());
+    if (!R || !R.sf || !R.sa) return false;
+    const now = Date.now();
+    if (!force && S.lightOn === !!on && now - (S.lightAt || 0) < 1200) return true;
+    S.lightAt = now;
+    if (on) {
+      if (!S.rsBase) {
+        const base = { fog: true, mode: 3, inten: 1, col: { r: 0.21, g: 0.21, b: 0.21, a: 1 } };
+        if (R.gf) { const r = G.callSafe(R.gf, null, []); if (r && !r.isNull() && !LAST_THREW) base.fog = G.bool(r); }
+        if (R.gm) { const r = G.callSafe(R.gm, null, []); if (r && !r.isNull() && !LAST_THREW) base.mode = G.int(r); }
+        if (R.gi) { const r = G.callSafe(R.gi, null, []); if (r && !r.isNull() && !LAST_THREW) base.inten = G.flt(r); }
+        if (R.ga) {
+          const r = G.callSafe(R.ga, null, []);
+          if (r && !r.isNull() && !LAST_THREW) {
+            try { base.col = { r: r.add(BOX).readFloat(), g: r.add(BOX + 4).readFloat(), b: r.add(BOX + 8).readFloat(), a: r.add(BOX + 12).readFloat() }; } catch (e) {}
+          }
+        }
+        S.rsBase = base;
+      }
+      G.callSafe(R.sf, null, [G.b8(false)]);
+      if (R.sm) G.callSafe(R.sm, null, [G.i32(0)]);
+      if (R.si) G.callSafe(R.si, null, [G.f32(1.35)]);
+      G.callSafe(R.sa, null, [G.col(0.82, 0.82, 0.82, 1)]);
+      S.lightOn = true;
+      return !LAST_THREW;
+    }
+    const base = S.rsBase;
+    if (base) {
+      G.callSafe(R.sf, null, [G.b8(base.fog)]);
+      if (R.sm) G.callSafe(R.sm, null, [G.i32(base.mode)]);
+      if (R.si) G.callSafe(R.si, null, [G.f32(base.inten)]);
+      G.callSafe(R.sa, null, [G.col(base.col.r, base.col.g, base.col.b, base.col.a)]);
+    }
+    S.rsBase = null;
+    S.lightOn = false;
+    return true;
+  }
+  function toggleLightAct() {
+    const want = !!(S.toggles.cavedark || S.toggles.fullbright);
+    if (want) {
+      if (!applyLightState(true, true)) {
+        S.toggles.cavedark = false; S.toggles.fullbright = false;
+        bad('light');
+      } else say('lights on');
+    } else {
+      applyLightState(false, true);
+      say('lights off');
+    }
+  }
+  function tickLight(now) {
+    const want = !!(S.toggles.cavedark || S.toggles.fullbright);
+    if (!want && !S.lightOn) return;
+    if (now - (S.lightAt || 0) < 1200) return;
+    applyLightState(want, false);
+  }
+  function collectLights() {
+    const out = [];
+    const seen = new Set();
+    if (!LIGHT || !m.compsInChild) return out;
+    const addFrom = function (obj) {
+      if (!obj) return;
+      const arr = G.callSafe(m.compsInChild, obj, [G.type(LIGHT)]);
+      if (!arr || arr.isNull() || LAST_THREW) return;
+      let n = 0;
+      try { n = arr.add(ARRLEN).readU32(); } catch (e) { return; }
+      for (let i = 0; i < n && i < 16; i++) {
+        let p = null;
+        try { p = arr.add(ARR0 + i * Process.pointerSize).readPointer(); } catch (e) { p = null; }
+        if (p && !p.isNull() && !seen.has(p.toString())) { seen.add(p.toString()); out.push(p); }
+      }
+    };
+    addFrom(ensureRoot());
+    addFrom(camT());
+    if (!out.length) {
+      const now = Date.now();
+      if (now - (S.lightFindAt || 0) > 1600) {
+        S.lightFindAt = now;
+        const cam = camT();
+        const cp = cam ? posOfT(cam) : null;
+        if (cp) {
+          const arr = instancesOf(LIGHT);
+          for (let i = 0; i < arr.length && out.length < 4; i++) {
+            const t = tfAny(arr[i]);
+            if (!t) continue;
+            const p = posOfT(t);
+            if (Math.hypot(p.x - cp.x, p.y - cp.y, p.z - cp.z) < 3.5 && !seen.has(arr[i].toString())) { seen.add(arr[i].toString()); out.push(arr[i]); }
+          }
+        }
+      }
+    }
+    return out;
+  }
+  function headLampTick(now) {
+    if (!S.toggles.headlamp || !LIGHT) return;
+    if (now - (S.lampAt || 0) < 900) return;
+    S.lampAt = now;
+    const gr = G.meth(LIGHT, 'get_range', 0), sr = G.meth(LIGHT, 'set_range', 1);
+    const gi = G.meth(LIGHT, 'get_intensity', 0), si = G.meth(LIGHT, 'set_intensity', 1);
+    if (!gr || !sr || !gi || !si) return;
+    const ls = collectLights();
+    for (let i = 0; i < ls.length; i++) {
+      const l = ls[i];
+      const key = l.toString();
+      let rec = S.lampSaved.get(key);
+      if (!rec) {
+        const rr = G.callSafe(gr, l, []);
+        const ri = G.callSafe(gi, l, []);
+        if (!rr || rr.isNull() || LAST_THREW || !ri || ri.isNull()) continue;
+        rec = { l: l, range: G.flt(rr), inten: G.flt(ri), didR: false, didI: false };
+        S.lampSaved.set(key, rec);
+      }
+      if (rec.range < 90) { G.callSafe(sr, l, [G.f32(90)]); if (!LAST_THREW) rec.didR = true; }
+      if (rec.inten < 5) { G.callSafe(si, l, [G.f32(5)]); if (!LAST_THREW) rec.didI = true; }
+    }
+  }
+  function restoreHeadlamp() {
+    if (!LIGHT) { S.lampSaved.clear(); return; }
+    const sr = G.meth(LIGHT, 'set_range', 1), si = G.meth(LIGHT, 'set_intensity', 1);
+    const vals = Array.from(S.lampSaved.values());
+    for (let i = 0; i < vals.length; i++) {
+      const rec = vals[i];
+      if (rec.didR && sr) G.callSafe(sr, rec.l, [G.f32(rec.range)]);
+      if (rec.didI && si) G.callSafe(si, rec.l, [G.f32(rec.inten)]);
+    }
+    S.lampSaved.clear();
+  }
+  function tickAntiPit(now) {
+    if (!S.toggles.antioom) { S.antiPos = null; return; }
+    if (now - (S.antiAt || 0) < 450) return;
+    S.antiAt = now;
+    const root = ensureRoot();
+    if (!root) return;
+    const p = posOfT(root);
+    if (!isFinite(p.x) || !isFinite(p.y) || !isFinite(p.z)) return;
+    if (!S.antiPos) { S.antiPos = { x: p.x, y: p.y, z: p.z }; return; }
+    const rb = playerRb();
+    let vy = 0;
+    if (rb && m.getVel) {
+      const rv = G.callSafe(m.getVel, rb, []);
+      if (rv && !rv.isNull() && !LAST_THREW) vy = G.v3(rv).y;
+    }
+    const farXZ = Math.abs(p.x - S.antiPos.x) > 40 || Math.abs(p.z - S.antiPos.z) > 40;
+    if (farXZ) { S.antiPos = { x: p.x, y: p.y, z: p.z }; return; }
+    const oom = p.y < -600 || Math.abs(p.x) > 5000 || Math.abs(p.z) > 5000;
+    const low = p.y < S.antiPos.y - 60 && vy < -20;
+    if ((oom || low) && now - (S.antiSaveAt || 0) > 2500) {
+      S.antiSaveAt = now;
+      if (moveRootTo(S.antiPos.x, S.antiPos.y + 0.15, S.antiPos.z)) say('anti-pit saved');
+      return;
+    }
+    if (vy > -12 && !low) S.antiPos = { x: p.x, y: p.y, z: p.z };
+  }
+  function fieldNumInfo(k, name) {
+    const fd = fieldDesc(k, name);
+    if (!fd || !fd.off) return null;
+    const tn = fd.tn || '';
+    if (tn && !/(Single|Float|Double|Int32|Int64)$/i.test(tn)) return null;
+    return fd;
+  }
+  function instFloatGet(o, fd) {
+    try {
+      if (F.fGet) { FBUF.writeS64(0); F.fGet(o, fd.f, FBUF); return FBUF.readFloat(); }
+      return fd.off ? o.add(fd.off).readFloat() : null;
+    } catch (e) { return null; }
+  }
+  function instFloatSet(o, fd, v) {
+    try {
+      if (F.fSet) { FBUF.writeS64(0); FBUF.writeFloat(v); F.fSet(o, fd.f, FBUF); return true; }
+      if (!fd.off) return false;
+      o.add(fd.off).writeFloat(v);
+      return true;
+    } catch (e) { return false; }
+  }
+  function restoreDynamite() {
+    if (!S.dynField) { S.dynSaved.clear(); return; }
+    const vals = Array.from(S.dynSaved.values());
+    for (let i = 0; i < vals.length; i++) {
+      const rec = vals[i];
+      const cur = instFloatGet(rec.o, S.dynField);
+      if (cur !== null && Math.abs(cur - rec.last) < 0.01) instFloatSet(rec.o, S.dynField, rec.orig);
+    }
+    S.dynSaved.clear();
+  }
+  function tickDynamite(now) {
+    if (!S.toggles.dynfast) return;
+    const k = kcls('GillaDynamite');
+    if (!k) { S.toggles.dynfast = false; bad('dynamite'); return; }
+    if (!S.dynField) {
+      S.dynField = fieldNumInfo(k, 'fuseSeconds');
+      if (!S.dynField) { S.toggles.dynfast = false; bad('dynamite'); return; }
+    }
+    if (now - (S.dynAt || 0) < 250) return;
+    S.dynAt = now;
+    const list = instancesOf(k);
+    for (let i = 0; i < list.length; i++) {
+      const o = list[i];
+      const key = o.toString();
+      const cur = instFloatGet(o, S.dynField);
+      if (cur === null) continue;
+      let rec = S.dynSaved.get(key);
+      if (!rec) {
+        if (cur <= 0.45) continue;
+        rec = { o: o, orig: cur, last: cur };
+        S.dynSaved.set(key, rec);
+      }
+      if (cur > 0.45 && instFloatSet(o, S.dynField, 0.3)) rec.last = 0.3;
+    }
+  }
+  function punchToggle(on) {
+    const ka = kcls('ModMenuAccess');
+    S.toggles.punch = !!on;
+    if (!ka) { S.toggles.punch = false; bad('punch'); return; }
+    if (S.toggles.punch) {
+      if (S.punchWas === undefined) { const w = gbool(ka, 'get_HasPunch'); S.punchWas = w === undefined ? null : w; }
+      const ok = gset(ka, 'set_HasPunch', true);
+      if (!ok) { S.toggles.punch = false; S.punchWas = undefined; bad('punch'); return; }
+      say('punch everywhere on');
+    } else {
+      restorePunch();
+      say('punch off');
+    }
+  }
+  function restorePunch() {
+    if (S.punchWas !== undefined && S.punchWas !== null) {
+      const ka = kcls('ModMenuAccess');
+      if (ka) gset(ka, 'set_HasPunch', !!S.punchWas);
+    }
+    S.punchWas = undefined;
+  }
+  function muteBoomboxes() {
+    const k = kcls('GillaBoombox');
+    if (!k) { bad('boombox'); return; }
+    const list = instancesOf(k);
+    if (!list.length) { bad('no boombox'); return; }
+    const gm = G.meth(k, 'get_Muted', 0);
+    const sm = scanMethod(k, 'SetMuted', undefined);
+    let sArgc = -1;
+    if (sm) { try { sArgc = F.mPar ? (F.mPar(sm) >>> 0) : 0; } catch (e) { sArgc = 0; } }
+    const fd = fieldDesc(k, 'muted');
+    const fdBool = fd && fd.off && (!fd.tn || /Boolean/i.test(fd.tn)) ? fd : null;
+    let n = 0;
+    for (let i = 0; i < list.length; i++) {
+      const o = list[i];
+      let ok = false;
+      if (gm) {
+        const r = G.callSafe(gm, o, []);
+        if (r && !r.isNull() && !LAST_THREW && G.bool(r)) { n++; continue; }
+      }
+      if (sm && sArgc === 1) {
+        const pt = paramType(sm, 0);
+        if (pt === 0x02) { G.callSafe(sm, o, [G.b8(true)]); if (!LAST_THREW) ok = true; }
+        else if ((pt >= 0x03 && pt <= 0x0d) || pt === 0x55) { G.callSafe(sm, o, [G.i32(0)]); if (!LAST_THREW) ok = true; }
+      } else if (sm && sArgc === 0) { G.callSafe(sm, o, []); if (!LAST_THREW) ok = true; }
+      if (!ok && fdBool) ok = fieldBoolSet(o, fdBool, true);
+      if (ok) n++;
+    }
+    say(n ? ('muted ' + n + '/' + list.length) : 'n/a boombox');
+  }
+  function freecamCall(k, name) {
+    const ins = instancesOf(k);
+    let res = { ok: false };
+    if (ins.length) res = callNamed(k, ins[0], name);
+    if (!res.ok) res = callNamed(k, null, name);
+    return !!res.ok;
+  }
+  function freecamLeave(quiet) {
+    if (!S.freecam) return true;
+    S.freecam = false;
+    const k = kcls('GillaFreecam');
+    if (!k) return true;
+    const ok = freecamCall(k, 'Leave');
+    if (!ok && !quiet) bad('freecam off');
+    return ok || !!quiet;
+  }
+  function freecamToggle() {
+    const k = kcls('GillaFreecam');
+    if (!k) { bad('freecam'); return; }
+    if (S.freecam) {
+      S.freecam = false;
+      if (freecamCall(k, 'Leave')) say('freecam off'); else bad('freecam off');
+      return;
+    }
+    if (freecamCall(k, 'Enter')) { S.freecam = true; say('freecam on'); }
+    else bad('freecam');
+  }
+  function unlockCosmetics(on) {
+    S.toggles.unlockcos = !!on;
+    if (!S.toggles.unlockcos) { say('cosmetics off'); return; }
+    const r = gcall(kcls('GillaDevTools'), 'UnlockAllSkins', 0);
+    if (!r || !r.ok) { S.toggles.unlockcos = false; bad('cosmetics'); return; }
+    say('cosmetics unlocked');
+  }
+  function godModeToggle(on) {
+    const kd = kcls('GillaDevTools');
+    S.toggles.godmode = !!on;
+    if (!kd || !hasField(kd, 'GodMode')) { S.toggles.godmode = false; bad('godmode'); return; }
+    if (S.toggles.godmode) {
+      if (FS.god === undefined) FS.god = sgetBool(kd, 'GodMode');
+      if (!ssetBool(kd, 'GodMode', true)) { S.toggles.godmode = false; FS.god = undefined; bad('godmode'); return; }
+      say('godmode on');
+    } else {
+      if (FS.god !== undefined) ssetBool(kd, 'GodMode', !!FS.god);
+      FS.god = undefined;
+      say('godmode off');
+    }
+  }
+  function applyApeScale(v) {
+    const root = ensureRoot();
+    if (!root) { bad('ape'); return { ok: false }; }
+    if (!m.lscale || !m.scale) { bad('ape scale'); return { ok: false }; }
+    let base = S.apeBase;
+    if (!base) {
+      const cur = G.callSafe(m.lscale, root, []);
+      if (!cur || cur.isNull() || LAST_THREW) { bad('ape scale'); return { ok: false }; }
+      base = G.v3(cur);
+      if (!(base.x > 0.01 && base.y > 0.01 && base.z > 0.01)) { bad('ape scale'); return { ok: false }; }
+    }
+    const tx = base.x * v, ty = base.y * v, tz = base.z * v;
+    G.callSafe(m.scale, root, [G.vec(tx, ty, tz)]);
+    if (LAST_THREW) return { ok: false };
+    S.apeBase = base;
+    const cur2 = G.callSafe(m.lscale, root, []);
+    const got = cur2 && !cur2.isNull() && !LAST_THREW ? G.v3(cur2) : null;
+    const ok = got ? Math.abs(got.x - tx) <= Math.max(0.05, tx * 0.3) : true;
+    return { ok: ok, base: base };
+  }
+  function apeScale(v) {
+    const r = applyApeScale(v);
+    if (!r.ok) {
+      if (r.base && m.scale) { const root = ensureRoot(); if (root) G.callSafe(m.scale, root, [G.vec(r.base.x, r.base.y, r.base.z)]); }
+      bad('ape scale');
+    } else say('ape size x' + v);
+    if (S.open) refresh();
+  }
+  function restoreApeScale() {
+    if (!S.apeBase) return;
+    const root = ensureRoot();
+    if (root && m.scale) G.callSafe(m.scale, root, [G.vec(S.apeBase.x, S.apeBase.y, S.apeBase.z)]);
+    S.apeBase = null;
+  }
+  let flyLt = false, flyRg = false;
+  function flyTick(trigger) {
+    const root = ensureRoot();
+    const cam = camT();
+    if (!root || !cam) return;
+    const on = held(trigger);
+    if (trigger === 'lt') flyLt = on; else flyRg = on;
+    if (!on) return;
+    const dt = deltaTime();
+    if (!(dt > 0)) return;
+    const sp = (Number(S.flySpeed) || 11) * dt;
+    const f = fwdOf(cam), p = posOfT(root);
+    G.callSafe(m.setPos, root, [G.vec(p.x + f.x * sp, p.y + f.y * sp, p.z + f.z * sp)]);
+    const rb = playerRb();
+    if (rb && m.vel) G.callSafe(m.vel, rb, [G.vec(0, 0, 0)]);
+    S.speedOut = null;
+  }
+  function tickGrapple() {
+    if (!held('lt') || flyLt) return;
+    const root = ensureRoot(), cam = camT();
+    if (!root || !cam) return;
+    const dt = deltaTime();
+    if (!(dt > 0)) return;
+    const sp = 18 * dt;
+    const f = fwdOf(cam), p = posOfT(root);
+    G.callSafe(m.setPos, root, [G.vec(p.x + f.x * sp, p.y + f.y * sp * 0.25 + 1.1 * dt, p.z + f.z * sp)]);
+    const rb = playerRb();
+    if (rb && m.vel) G.callSafe(m.vel, rb, [G.vec(0, 0, 0)]);
+    S.speedOut = null;
+  }
+  function tickPortals() {
+    const rt = held('rt'), lt = held('lt');
+    if (lt && !S.keys.portL) {
+      const root = ensureRoot();
+      if (root) { const p = posOfT(root); S.portal = { x: p.x, y: p.y + 0.1, z: p.z }; say('portal saved'); }
+    }
+    if (rt && !S.keys.portR && S.portal) {
+      if (moveRootTo(S.portal.x, S.portal.y, S.portal.z)) say('portal tp');
+    }
+    S.keys.portL = lt; S.keys.portR = rt;
+  }
+  function tpNearestMonster() {
+    const root = ensureRoot();
+    if (!root) { bad('player'); return; }
+    const me = posOfT(root);
+    const list = monsterList();
+    if (!list.length) { bad('no monster'); return; }
+    let best = null, bd = 1e9;
+    for (let i = 0; i < list.length; i++) {
+      const p = posOfT(list[i].t);
+      const d = Math.hypot(p.x - me.x, p.y - me.y, p.z - me.z);
+      if (isFinite(d) && d < bd) { bd = d; best = p; }
+    }
+    if (!best) { bad('monster'); return; }
+    const f = fwdOf(camT() || root);
+    const fl = Math.hypot(f.x, f.z) || 1;
+    if (moveRootTo(best.x - (f.x / fl) * 0.7, best.y + 0.3, best.z - (f.z / fl) * 0.7)) say('tp monster ' + Math.round(bd) + 'm');
+    else bad('tp');
+  }
+  function setSpeedPreset(mode) {
+    if (mode === 'mega') { S.toggles.speedboost = false; S.toggles.mega = true; S.speed = 4.2; say('mega speed x4.2'); }
+    else if (mode === 'boost') { S.toggles.speedboost = true; S.toggles.mega = false; S.speed = 2; say('speed boost x2'); }
+    else { S.toggles.speedboost = false; S.toggles.mega = false; S.speed = 1; say('speed normal'); }
+    if (S.open) refresh();
+  }
+  function gravLowAct(on) {
+    S.toggles.gravlow = !!on;
+    if (on) S.toggles.gravzero = false;
+    S.gravMode = on ? 'low' : (S.toggles.gravzero ? 'zero' : 'normal');
+    applyGravity(true);
+    say('gravity ' + S.gravMode);
+  }
+  function gravZeroAct(on) {
+    S.toggles.gravzero = !!on;
+    if (on) S.toggles.gravlow = false;
+    S.gravMode = on ? 'zero' : (S.toggles.gravlow ? 'low' : 'normal');
+    applyGravity(true);
+    say('gravity ' + S.gravMode);
+  }
+  function applySuperMode(on) {
+    S.toggles.supermode = !!on;
+    if (on) {
+      godModeToggle(true);
+      S.toggles.antioom = true;
+      S.toggles.noclip = true;
+      if (!applyNoclip(true)) S.toggles.noclip = false;
+      setSpeedPreset('boost');
+      superJumpToggle(true);
+      S.toggles.infcoins = true;
+      grantDev('AddCoins', 'coins');
+      grantDev('AddBolts', 'bolts');
+      if (!S.toggles.ownmenu) ownerMenuToggle(true);
+      say('super mode on');
+    } else {
+      if (S.toggles.ownroom) ownerRoomToggle(false);
+      if (S.toggles.ownmenu) ownerMenuToggle(false);
+      godModeToggle(false);
+      S.toggles.antioom = false;
+      S.toggles.noclip = false;
+      applyNoclip(false);
+      setSpeedPreset('normal');
+      S.toggles.superjump = false;
+      try { restoreSuperJump(); } catch (e) {}
+      S.toggles.infcoins = false;
+      S.toggles.unlockcos = false;
+      say('super mode off');
+    }
+    S.toggles.supermode = !!on;
+    if (S.open) refresh();
+  }
+  function tickReapply(now) {
+    if (now - (S.reAt || 0) < 1000) return;
+    S.reAt = now;
+    if (S.toggles.godmode) { const kd = kcls('GillaDevTools'); if (kd) ssetBool(kd, 'GodMode', true); }
+    if (S.toggles.punch) { const ka = kcls('ModMenuAccess'); if (ka) gset(ka, 'set_HasPunch', true); }
+  }
+
+  // ------------------------------------------- Golden Client game-hook bridges
+  // WVR ports that use Gilla methods, properties and fields found by name at
+  // runtime. Every call is guarded; a missing hook gives a clear message.
+  const ITEM_CYCLE = [
+    { label: 'Dynamite', field: 'dynamite', alts: ['dynamite', 'Dynamite', 'DYNAMITE'] },
+    { label: 'Metal Pickaxe', field: 'metalPickaxe', alts: ['metalPickaxe', 'Metal Pickaxe', 'METAL PICKAXE'] },
+    { label: 'Wood Pickaxe', field: 'woodPickaxe', alts: ['woodPickaxe', 'Wood Pickaxe', 'WOOD PICKAXE'] },
+    { label: 'Minimap Tablet', field: 'tablet', alts: ['tablet', 'Tablet', 'TABLET'] },
+    { label: 'Backpack', field: 'backpack', alts: ['backpack', 'Backpack', 'BACKPACK'] },
+    { label: 'Bear Trap', field: 'bearTrap', alts: ['bearTrap', 'Bear Trap', 'BEAR TRAP'] },
+    { label: 'Monster Egg', field: '', alts: ['egg', 'Egg', 'EGG', 'monsterEgg', 'Monster Egg', 'MONSTER EGG'] }
+  ];
+  const PROP_CYCLE = [
+    ['SandboxProp', 'Sandbox Prop'], ['dynamite', 'Dynamite'], ['bearTrap', 'Bear Trap'], ['pickaxe', 'Pickaxe'],
+    ['woodPickaxe', 'Wood Pickaxe'], ['metalPickaxe', 'Metal Pickaxe'], ['obsidianPickaxe', 'Obsidian Pickaxe'],
+    ['tablet', 'Tablet'], ['backpack', 'Backpack'], ['tacticalBackpack', 'Tactical Backpack'], ['monsterPick', 'Monster Pick']
+  ];
+  const GUN_IDS = ['apegun', 'itemgun', 'mongrab', 'riggrab', 'tpgun', 'smitegun', 'flinggun'];
+
+  function fieldIsStatic(fd) {
+    try { return !!(F.fFlags && fd && fd.f && (F.fFlags(fd.f) & 0x10)); } catch (e) { return false; }
+  }
+  function sgetObj(fd) {
+    if (!fd || !F.fSGet) return null;
+    try {
+      FBUF.writeS64(0); FBUF.add(8).writeS64(0);
+      F.fSGet(fd.f, FBUF);
+      const p = FBUF.readPointer();
+      return p && !p.isNull() ? p : null;
+    } catch (e) { return null; }
+  }
+  function igetObj(o, fd) {
+    if (!fd || !F.fGet) return null;
+    try {
+      FBUF.writeS64(0); FBUF.add(8).writeS64(0);
+      F.fGet(o, fd.f, FBUF);
+      const p = FBUF.readPointer();
+      return p && !p.isNull() ? p : null;
+    } catch (e) { return null; }
+  }
+  // Read an object reference from the right storage class for this field.
+  function readObjField(k, name) {
+    if (!k) return null;
+    const fd = fieldDesc(k, name);
+    if (!fd) return null;
+    if (fieldIsStatic(fd)) return sgetObj(fd);
+    const ins = instancesOf(k);
+    for (let i = 0; i < ins.length && i < 4; i++) {
+      const p = igetObj(ins[i], fd);
+      if (p) return p;
+    }
+    return null;
+  }
+  function prefabOf(field) { return readObjField(kcls('GillaSpawnables'), field); }
+  function prefabOfClass(clsName, field) { return readObjField(kcls(clsName), field); }
+  function sFloatGet(fd) {
+    try { FBUF.writeS64(0); FBUF.add(8).writeS64(0); F.fSGet(fd.f, FBUF); return FBUF.readFloat(); } catch (e) { return null; }
+  }
+  function sFloatSet(fd, v) {
+    try { FBUF.writeS64(0); FBUF.add(8).writeS64(0); FBUF.writeFloat(v); F.fSSet(fd.f, FBUF); return true; } catch (e) { return false; }
+  }
+  function fieldIntGet(o, fd) {
+    try {
+      FBUF.writeS64(0); FBUF.add(8).writeS64(0);
+      if (F.fGet) { F.fGet(o, fd.f, FBUF); return FBUF.readS32(); }
+      return fd.off ? o.add(fd.off).readS32() : null;
+    } catch (e) { return null; }
+  }
+  function fieldIntSet(o, fd, v) {
+    try {
+      if (F.fSet) { FBUF.writeS64(0); FBUF.add(8).writeS64(0); FBUF.writeS32(v | 0); F.fSet(o, fd.f, FBUF); return true; }
+      if (!fd.off) return false;
+      o.add(fd.off).writeS32(v | 0);
+      return true;
+    } catch (e) { return false; }
+  }
+  function instVec3Get(o, fd) {
+    try {
+      if (F.fGet) {
+        FBUF.writeS64(0); FBUF.add(8).writeS64(0);
+        F.fGet(o, fd.f, FBUF);
+        return { x: FBUF.readFloat(), y: FBUF.add(4).readFloat(), z: FBUF.add(8).readFloat() };
+      }
+      if (!fd.off) return null;
+      const p = o.add(fd.off);
+      return { x: p.readFloat(), y: p.add(4).readFloat(), z: p.add(8).readFloat() };
+    } catch (e) { return null; }
+  }
+  function instVec3Set(o, fd, v) {
+    try {
+      if (F.fSet) {
+        FBUF.writeS64(0); FBUF.add(8).writeS64(0);
+        FBUF.writeFloat(v.x); FBUF.add(4).writeFloat(v.y); FBUF.add(8).writeFloat(v.z);
+        F.fSet(o, fd.f, FBUF);
+        return true;
+      }
+      if (!fd.off) return false;
+      const p = o.add(fd.off);
+      p.writeFloat(v.x); p.add(4).writeFloat(v.y); p.add(8).writeFloat(v.z);
+      return true;
+    } catch (e) { return false; }
+  }
+
+  // Build one argument for a method parameter from its runtime type.
+  function classArg(mm, i, hint) {
+    const tc = paramType(mm, i);
+    if (tc === 2) return G.b8(hint && hint.bool !== undefined ? !!hint.bool : true);
+    if (tc >= 3 && tc <= 13) {
+      const hv = hint && hint.num !== undefined ? hint.num : (hint && hint.anyNum ? 0 : undefined);
+      if (hv === undefined) return null;
+      return numArg(mm, i, hv);
+    }
+    if (tc === 0x55) {
+      const hv = hint && hint.num !== undefined ? hint.num : (hint && hint.anyNum ? 0 : undefined);
+      if (hv === undefined) return null;
+      return G.i32(hv | 0);
+    }
+    if (tc === 14) return jstr(String(hint && hint.str !== undefined ? hint.str : ''));
+    const tn = paramTypeName(mm, i);
+    if (/Quaternion$/.test(tn)) return G.quat();
+    if (tc === 11 || tc === 17 || /Vector3$|Vector2$/.test(tn)) {
+      if (!/Vector[23]$/.test(tn)) return null;
+      const p = hint && hint.pos ? hint.pos : { x: 0, y: 0, z: 0 };
+      return G.vec(p.x, p.y, p.z);
+    }
+    if (tc === 0x12 || tc === 0x1c || tc === 0x15) {
+      if (!hint) return null;
+      const want = String(tn || '').split('.').pop();
+      const objs = [];
+      if (hint.objs && hint.objs.length) for (let q = 0; q < hint.objs.length; q++) if (hint.objs[q]) objs.push(hint.objs[q]);
+      if (hint.obj) objs.push(hint.obj);
+      for (let q = 0; q < objs.length; q++) {
+        const o = objs[q];
+        const cn = objClassName(o);
+        if (!want || cn === want) return o;
+        if (want === 'GameObject' && m.go) {
+          const g = G.callSafe(m.go, o, []);
+          if (g && !g.isNull() && !LAST_THREW) return g;
+        }
+        if (want === 'Transform') { const t = tfAny(o); if (t) return t; }
+        const kw = kcls(want);
+        if (kw && m.comp) {
+          let go = o;
+          if (cn !== 'GameObject' && m.go) {
+            const g2 = G.callSafe(m.go, o, []);
+            if (g2 && !g2.isNull() && !LAST_THREW) go = g2;
+          }
+          const c = G.callSafe(m.comp, go, [G.type(kw)]);
+          if (c && !c.isNull() && !LAST_THREW) return c;
+        }
+      }
+      return null;
+    }
+    return null;
+  }
+
+  // Call a method by name on the given objects, then as a static method.
+  // Overloads whose parameter types cannot be filled safely are skipped.
+  function invokeOn(k, name, objs, hint) {
+    if (!k) return { ok: false, why: 'no class' };
+    const list = classMethodList(k);
+    const real = [];
+    for (let i = 0; i < list.length; i++) if (list[i].name === name) real.push(list[i]);
+    if (!real.length) return { ok: false, why: 'no method', missing: true };
+    const targets = [];
+    if (objs) for (let i = 0; i < objs.length && i < 24; i++) if (objs[i]) targets.push(objs[i]);
+    targets.push(null);
+    for (let ci = 0; ci < real.length; ci++) {
+      const c = real[ci];
+      if (c.argc > 6) continue;
+      const args = [];
+      let ok = true;
+      for (let j = 0; j < c.argc; j++) {
+        const a = classArg(c.mm, j, hint);
+        if (a === null) { ok = false; break; }
+        args.push(a);
+      }
+      if (!ok) continue;
+      for (let ti = 0; ti < targets.length; ti++) {
+        const r = G.callSafe(c.mm, targets[ti] || ptr(0), args);
+        if (!LAST_THREW) return { ok: true, r: r, argc: c.argc, mm: c.mm };
+      }
+    }
+    return { ok: false, why: 'call failed' };
+  }
+  function menuObj() {
+    const ka = kcls('ModMenuAccess');
+    if (ka) {
+      const mr = gcall(ka, 'get_Menu', 0);
+      if (mr && mr.ok && mr.r && !mr.r.isNull()) return mr.r;
+    }
+    const ins = instancesOf(kcls('ModMenu'));
+    return ins.length ? ins[0] : null;
+  }
+  function menuCall(name, hint) {
+    const km = kcls('ModMenu');
+    if (!km) return { ok: false, why: 'no ModMenu' };
+    const o = menuObj();
+    return invokeOn(km, name, o ? [o] : [], hint);
+  }
+  function instCall(k, name, hint) {
+    if (!k) return { ok: false, why: 'no class' };
+    return invokeOn(k, name, instancesOf(k), hint);
+  }
+  function menuFieldSetBool(name, v) {
+    const km = kcls('ModMenu');
+    if (!km) return false;
+    const fd = fieldDesc(km, name);
+    if (!fd || !fd.off || (fd.tn && !/Boolean/i.test(fd.tn))) return false;
+    const o = menuObj();
+    if (!o) return false;
+    return fieldBoolSet(o, fd, !!v);
+  }
+  function menuFieldBoolGet(name) {
+    const km = kcls('ModMenu');
+    if (!km) return null;
+    const fd = fieldDesc(km, name);
+    if (!fd || !fd.off || (fd.tn && !/Boolean/i.test(fd.tn))) return null;
+    const o = menuObj();
+    if (!o) return null;
+    const v = fieldBoolGet(o, fd);
+    return v === null ? null : !!v;
+  }
+  function menuFieldNum(name, v) {
+    const km = kcls('ModMenu');
+    if (!km) return false;
+    const fd = fieldNumInfo(km, name);
+    const o = menuObj();
+    if (!fd || !o) return false;
+    if (/Int32/i.test(fd.tn || '')) return fieldIntSet(o, fd, v);
+    return instFloatSet(o, fd, v);
+  }
+  function menuFieldNumGet(name) {
+    const km = kcls('ModMenu');
+    if (!km) return null;
+    const fd = fieldNumInfo(km, name);
+    const o = menuObj();
+    if (!fd || !o) return null;
+    if (/Int32/i.test(fd.tn || '')) return fieldIntGet(o, fd);
+    return instFloatGet(o, fd);
+  }
+  function menuApplyJump() {
+    const r = menuCall('ApplyJump', { anyNum: true, bool: true, str: '', pos: dropSpot(1.2, -0.3) || { x: 0, y: 0, z: 0 } });
+    return !!r.ok;
+  }
+  // Super Jump: set the ModMenu super fields, then call ApplyJump.
+  function restoreSuperJump() {
+    const sv = S.sjSave;
+    S.sjSave = null;
+    let ok = false;
+    if (sv) {
+      if (sv.on0 !== null && sv.on0 !== undefined) ok = menuFieldSetBool('superJumpOn', !!sv.on0) || ok;
+      if (sv.m0 !== null && sv.m0 !== undefined) ok = menuFieldNum('superJump', sv.m0) || ok;
+    } else {
+      ok = menuFieldSetBool('superJumpOn', false) || menuFieldSetBool('superJump', false);
+    }
+    if (ok) menuApplyJump();
+    return ok;
+  }
+  function superJumpToggle(on) {
+    if (!on) {
+      const had = !!S.sjSave;
+      S.toggles.superjump = false;
+      if (restoreSuperJump() || had) say('super jump off'); else bad('super jump');
+      return;
+    }
+    const km = kcls('ModMenu');
+    if (!km || !menuObj()) { S.toggles.superjump = false; bad('super jump'); return; }
+    if (!S.sjSave) S.sjSave = { on0: menuFieldBoolGet('superJumpOn'), m0: menuFieldNumGet('superJump') };
+    let ok = menuFieldSetBool('superJumpOn', true);
+    const fdSJ = fieldDesc(km, 'superJump');
+    if (fdSJ && fdSJ.off && fdSJ.tn && /Boolean/i.test(fdSJ.tn)) ok = menuFieldSetBool('superJump', true) || ok;
+    else {
+      const cur = menuFieldNumGet('superJump');
+      if (cur !== null) ok = menuFieldNum('superJump', Math.max(3.5, Math.abs(cur))) || ok;
+    }
+    if (!ok) { S.sjSave = null; S.toggles.superjump = false; bad('super jump'); return; }
+    if (menuApplyJump()) ok = true;
+    S.toggles.superjump = true;
+    say('super jump on');
+  }
+  function dropSpot(dist, dy) {
+    const cam = camT();
+    if (!cam) return null;
+    const c = posOfT(cam), f = fwdOf(cam);
+    const fl = Math.hypot(f.x, f.z) || 1;
+    return { x: c.x + (f.x / fl) * (dist || 1.25), y: c.y + (dy === undefined ? -0.3 : dy), z: c.z + (f.z / fl) * (dist || 1.25) };
+  }
+  function unityInstantiate(prefab, pos) {
+    if (!prefab || !pos) return false;
+    let go = prefab;
+    if (objClassName(prefab) !== 'GameObject' && m.go) {
+      const g = G.callSafe(m.go, prefab, []);
+      if (g && !g.isNull() && !LAST_THREW) go = g;
+    }
+    const inst = scanMethod(UO, 'Instantiate', 3, (mm) => /Vector3$/.test(paramTypeName(mm, 1)) && /Quaternion$/.test(paramTypeName(mm, 2)));
+    if (!inst) return false;
+    const r = G.callSafe(inst, null, [go, G.vec(pos.x, pos.y, pos.z), G.quat()]);
+    if (!r || r.isNull() || LAST_THREW) return false;
+    S.spawned.push(r);
+    while (S.spawned.length > 40) {
+      const old = S.spawned.shift();
+      try { G.callSafe(m.destroy, null, [old]); } catch (e) {}
+    }
+    return true;
+  }
+  function clearSpawned() {
+    let n = 0;
+    for (let i = 0; i < S.spawned.length; i++) { G.callSafe(m.destroy, null, [S.spawned[i]]); if (!LAST_THREW) n++; }
+    S.spawned = [];
+    return n;
+  }
+
+  // ------------------------------------------------------------- spawn hooks
+  function sandboxSpawn(prefab, pos, field) {
+    if (!prefab) return false;
+    const ks = kcls('GillaSandbox');
+    if (!ks) return false;
+    const res = instCall(ks, 'SpawnProp', { objs: [prefab], obj: prefab, pos: pos || { x: 0, y: 0, z: 0 }, str: field || '', bool: true });
+    return !!res.ok;
+  }
+  function menuSpawnItemObj(prefab, pos) {
+    const km = kcls('ModMenu');
+    if (!km || !prefab) return false;
+    const ms = classMethodList(km);
+    for (let i = 0; i < ms.length; i++) {
+      const c = ms[i];
+      if (c.name !== 'SpawnItem' || c.argc < 1 || c.argc > 3) continue;
+      const p0 = c.pts[0];
+      if (p0 !== 0x12 && p0 !== 0x1c && p0 !== 0x15) continue;
+      const args = [];
+      let ok = true;
+      for (let j = 0; j < c.argc; j++) {
+        const a = classArg(c.mm, j, { objs: [prefab], obj: prefab, pos: pos, str: '', num: 1, anyNum: true, bool: false });
+        if (a === null) { ok = false; break; }
+        args.push(a);
+      }
+      if (!ok) continue;
+      const o = menuObj();
+      if (o) { G.callSafe(c.mm, o, args); if (!LAST_THREW) return true; }
+      G.callSafe(c.mm, ptr(0), args);
+      if (!LAST_THREW) return true;
+    }
+    return false;
+  }
+  function spawnByMenuStrings(names, pos) {
+    const list = (names && names.length) ? names : [];
+    for (let ci = 0; ci < 2; ci++) {
+      const clsName = ci === 0 ? 'ModMenu' : 'GillaDevTools';
+      const k = kcls(clsName);
+      if (!k) continue;
+      const ms = classMethodList(k);
+      let cand = null;
+      for (let i = 0; i < ms.length; i++) {
+        const c = ms[i];
+        if (c.name !== 'SpawnItem' || c.argc < 1 || c.argc > 3 || c.pts[0] !== 14) continue;
+        cand = c; break;
+      }
+      if (!cand) continue;
+      let ins = [];
+      if (clsName === 'ModMenu') { const o = menuObj(); if (o) ins = [o]; }
+      for (let ni = 0; ni < list.length; ni++) {
+        const nm = String(list[ni]);
+        const args = [];
+        let ok = true;
+        for (let j = 0; j < cand.argc; j++) {
+          const a = classArg(cand.mm, j, { str: nm, pos: pos || { x: 0, y: 0, z: 0 }, num: 1, anyNum: true, bool: false });
+          if (a === null) { ok = false; break; }
+          args.push(a);
+        }
+        if (!ok) break;
+        let done = false;
+        for (let ii = 0; ii < ins.length && !done; ii++) { G.callSafe(cand.mm, ins[ii], args); if (!LAST_THREW) done = true; }
+        if (!done) { G.callSafe(cand.mm, ptr(0), args); if (!LAST_THREW) done = true; }
+        if (done) return true;
+      }
+    }
+    return false;
+  }
+  function spawnThing(label, prefab, alts) {
+    const spot = dropSpot(1.25, -0.3) || { x: 0, y: 0, z: 0 };
+    const names = (alts && alts.length) ? alts : [];
+    if (prefab) {
+      if (sandboxSpawn(prefab, spot, names[0] || '') || menuSpawnItemObj(prefab, spot)) {
+        say('spawn sent: ' + label); return true;
+      }
+      if (unityInstantiate(prefab, spot)) { say('spawned ' + label); return true; }
+    }
+    if (spawnByMenuStrings(names, spot)) { say('spawn sent: ' + label); return true; }
+    bad('spawn ' + label);
+    return false;
+  }
+  function spawnItemSmart(field, label, alts) {
+    const prefab = field ? prefabOf(field) : null;
+    return spawnThing(label, prefab, alts || (field ? [field] : []));
+  }
+  function spawnSpecial(label, prefab, alts) { return spawnThing(label, prefab, alts); }
+  function dummyOnce(i, total) {
+    const n = total || 1;
+    const pf = playerFrame();
+    let spot = dropSpot(1.7, -1.2);
+    if (pf) {
+      const off = (i - (n - 1) / 2) * 0.85;
+      spot = { x: pf.x + pf.fx * 1.9 + pf.rx * off, y: pf.y - 1.2, z: pf.z + pf.fz * 1.9 + pf.rz * off };
+    }
+    if (!spot) spot = { x: 0, y: 0, z: 0 };
+    let r = menuCall('SpawnDummy', { pos: spot });
+    if (!r.ok) r = instCall(kcls('GillaSandbox'), 'SpawnDummy', { pos: spot });
+    if (!r.ok) r = menuCall('PutDummy', { pos: spot });
+    return !!r.ok;
+  }
+  function spawnDummies(n) {
+    let c = 0;
+    for (let i = 0; i < n; i++) if (dummyOnce(i, n)) c++;
+    if (c) say(c === 1 ? 'ape rig spawned' : 'spawned ' + c + ' ape rigs');
+    else bad('ape rig spawn');
+    return c;
+  }
+  function spawnFuse() {
+    const kf = kcls('GillaFuseBox');
+    if (kf) {
+      const r = instCall(kf, 'MakeFuse', { pos: dropSpot(1.2, -0.4) || { x: 0, y: 0, z: 0 } });
+      if (r.ok) { say('fuse request sent'); return true; }
+    }
+    if (spawnByMenuStrings(['fuse', 'Fuse', 'FUSE'], dropSpot(1.2, -0.3))) { say('spawn sent: fuse'); return true; }
+    bad('spawn fuse');
+    return false;
+  }
+  function actMorph() {
+    const k = kcls('ModMenu');
+    if (!k) { bad('morph'); return; }
+    const cam = camT();
+    let near = null, nd = 1e9;
+    if (cam) {
+      const c = posOfT(cam);
+      const list = monsterList();
+      for (let i = 0; i < list.length; i++) {
+        const p = posOfT(list[i].t);
+        const d = Math.hypot(p.x - c.x, p.y - c.y, p.z - c.z);
+        if (isFinite(d) && d < nd) { nd = d; near = list[i]; }
+      }
+    }
+    const objs = near ? [near.o, near.t] : [];
+    const res = menuCall('BecomeMonster', { objs: objs, anyNum: true, bool: true, str: '' });
+    if (res.ok) say('morph sent'); else bad('morph');
+  }
+
+  // ------------------------------------------------------------------- guns
+  function camAim() {
+    const cam = camT();
+    if (!cam) return null;
+    const c = posOfT(cam), f = fwdOf(cam);
+    const fl = Math.hypot(f.x, f.z) || 1;
+    return { x: c.x, y: c.y, z: c.z, fx: f.x, fy: f.y, fz: f.z, hx: f.x / fl, hz: f.z / fl };
+  }
+  function aimPick(list, aim) {
+    let best = null, bestD = 1e9;
+    for (let i = 0; i < list.length; i++) {
+      const it = list[i];
+      const p = posOfT(it.t);
+      const dx = p.x - aim.x, dy = p.y + 0.5 - aim.y, dz = p.z - aim.z;
+      const d = Math.hypot(dx, dy, dz);
+      if (!(d > 0.3) || d > 55) continue;
+      const dot = (dx * aim.fx + dy * aim.fy + dz * aim.fz) / d;
+      if (dot < 0.9) continue;
+      if (d < bestD) { bestD = d; best = it; }
+    }
+    return best;
+  }
+  function tfRbOf(t) {
+    if (!t || !RB || !m.compInChild) return null;
+    const r = G.callSafe(m.compInChild, t, [G.type(RB)]);
+    return (r && !r.isNull() && !LAST_THREW) ? r : null;
+  }
+  function stopTf(t) {
+    const rb = tfRbOf(t);
+    if (rb && m.vel) G.callSafe(m.vel, rb, [G.vec(0, 0, 0)]);
+  }
+  function killEntity(o, k) {
+    const RE = /^(?:Die|Kill|KillServer|DieServer|ServerDie|RpcDie|KillNow|Smite)$/i;
+    const ms = classMethodList(k);
+    for (let j = 0; j < ms.length; j++) {
+      const c = ms[j];
+      if (!RE.test(c.name)) continue;
+      let args = null;
+      if (c.argc === 0) args = [];
+      else if (c.argc <= 3) {
+        args = [];
+        let ok = true;
+        for (let q = 0; q < c.argc; q++) {
+          const t = c.pts[q];
+          if (t === 0x02) args.push(G.b8(false));
+          else if ((t >= 0x03 && t <= 0x0d) || t === 0x55) args.push(G.i32(0));
+          else { ok = false; break; }
+        }
+        if (!ok) continue;
+      } else continue;
+      G.callSafe(c.mm, o, args);
+      if (!LAST_THREW) return true;
+    }
+    return false;
+  }
+  function gunOn() {
+    for (let i = 0; i < GUN_IDS.length; i++) if (S.toggles[GUN_IDS[i]]) return true;
+    return false;
+  }
+  function gunToggle(id, on) {
+    S.toggles[id] = !!on;
+    if (on) {
+      for (let i = 0; i < GUN_IDS.length; i++) if (GUN_IDS[i] !== id) S.toggles[GUN_IDS[i]] = false;
+      S.keys.gunR = held('rt');
+      S.gunHold = null;
+      say((TOG_LABEL[id] || 'gun') + ' on');
+    } else {
+      S.gunHold = null;
+      say((TOG_LABEL[id] || 'gun') + ' off');
+    }
+  }
+  function itemLabel() { return (ITEM_CYCLE[S.itemSel] || ITEM_CYCLE[0]).label; }
+  function cycleItem() {
+    S.itemSel = (S.itemSel + 1) % ITEM_CYCLE.length;
+    say('item ' + itemLabel().toLowerCase());
+    if (S.open) refresh();
+  }
+  function propName() { return S.propSel < 0 ? 'None' : PROP_CYCLE[S.propSel][1]; }
+  function nextProp() {
+    S.propSel = S.propSel >= PROP_CYCLE.length - 1 ? -1 : S.propSel + 1;
+    say('prop ' + propName().toLowerCase());
+    if (S.open) refresh();
+  }
+  function actSpawnProp() {
+    if (S.propSel < 0) { say('pick a prop first'); return; }
+    const pr = PROP_CYCLE[S.propSel];
+    spawnItemSmart(pr[0], pr[1], [pr[0], pr[1], pr[1].toUpperCase()]);
+  }
+  function holdGunTarget() {
+    const h = S.gunHold;
+    if (!h || !h.it) { S.gunHold = null; return; }
+    const aim = camAim();
+    if (!aim) return;
+    const tx = aim.x + aim.fx * 1.8, ty = aim.y + aim.fy * 1.8 - 0.25, tz = aim.z + aim.fz * 1.8;
+    if (h.mode === 'mon') {
+      if (!moveMonster(h.it, tx, ty, tz)) S.gunHold = null;
+    } else {
+      stopTf(h.it.t);
+      G.callSafe(m.setPos, h.it.t, [G.vec(tx, ty, tz)]);
+      if (LAST_THREW) S.gunHold = null;
+    }
+  }
+  function fireGuns() {
+    const aim = camAim();
+    if (!aim) { bad('camera'); return; }
+    if (S.toggles.apegun) { spawnDummies(1); return; }
+    if (S.toggles.tpgun) {
+      const it = aimPick(monsterList().concat(rigList()), aim);
+      if (it) {
+        const p = posOfT(it.t);
+        if (moveRootTo(p.x + aim.hx * 0.9, p.y + 0.35, p.z + aim.hz * 0.9)) say('tp gun'); else bad('tp');
+      } else if (moveRootTo(aim.x + aim.fx * 7, aim.y + aim.fy * 7 + 0.25, aim.z + aim.fz * 7)) say('tp gun');
+      else bad('tp');
+      return;
+    }
+    if (S.toggles.smitegun) {
+      const it = aimPick(monsterList(), aim);
+      if (!it) { bad('aim at a monster'); return; }
+      if (killEntity(it.o, it.k)) say('smite'); else bad('smite');
+      return;
+    }
+    if (S.toggles.flinggun) {
+      const it = aimPick(monsterList(), aim);
+      if (!it) { bad('aim at a monster'); return; }
+      flingMonster(it, aim.fx * 24, aim.fy * 24 + 5, aim.fz * 24);
+      say('flung');
+      return;
+    }
+    if (S.toggles.mongrab) {
+      const it = aimPick(monsterList(), aim);
+      if (!it) { bad('aim at a monster'); return; }
+      S.gunHold = { mode: 'mon', it: it };
+      holdGunTarget();
+      return;
+    }
+    if (S.toggles.riggrab) {
+      const it = aimPick(rigList(), aim);
+      if (!it) { bad('aim at a rig'); return; }
+      S.gunHold = { mode: 'rig', it: it };
+      holdGunTarget();
+      return;
+    }
+    if (S.toggles.itemgun) {
+      const c = ITEM_CYCLE[S.itemSel] || ITEM_CYCLE[0];
+      spawnItemSmart(c.field, c.label, c.alts);
+    }
+  }
+  function tickGuns(now, closed) {
+    const rt = closed && held('rt');
+    if (closed && gunOn()) {
+      if (rt && !S.keys.gunR) fireGuns();
+      else if (S.gunHold) { if (rt) holdGunTarget(); else S.gunHold = null; }
+    } else if (S.gunHold) S.gunHold = null;
+    S.keys.gunR = rt;
+  }
+
+  // --------------------------------------------------------- mining and items
+  function restoreOneHit() {
+    const vals = Array.from(S.oneHitSave.values());
+    for (let i = 0; i < vals.length; i++) fieldIntSet(vals[i].o, vals[i].fd, vals[i].orig);
+    S.oneHitSave.clear();
+  }
+  function tickOneHit(now) {
+    const want = !!(S.toggles.ore1hit || S.toggles.superpick);
+    if (!want) { if (S.oneHitSave.size) restoreOneHit(); return; }
+    if (now - (S.oneHitAt || 0) < 400) return;
+    S.oneHitAt = now;
+    const k = kcls('GillaMinePick');
+    if (!k) return;
+    if (!S.oneHitFd) {
+      const fd = fieldDesc(k, 'hitsPerOre');
+      if (!fd || (fd.tn && !/Int32/i.test(fd.tn))) {
+        S.toggles.ore1hit = false; S.toggles.superpick = false;
+        bad('pickaxe');
+        return;
+      }
+      S.oneHitFd = fd;
+    }
+    const list = instancesOf(k);
+    for (let i = 0; i < list.length; i++) {
+      const o = list[i];
+      const key = o.toString();
+      const cur = fieldIntGet(o, S.oneHitFd);
+      if (cur === null) continue;
+      let rec = S.oneHitSave.get(key);
+      if (!rec) {
+        if (cur <= 1) continue;
+        rec = { o: o, fd: S.oneHitFd, orig: cur };
+        S.oneHitSave.set(key, rec);
+      }
+      if (cur > 1) fieldIntSet(o, S.oneHitFd, 1);
+    }
+  }
+  function actMineAll() {
+    const ko = kcls('GillaOre');
+    if (!ko) { bad('ores'); return; }
+    const list = instancesOf(ko);
+    if (!list.length) { bad('no ores'); return; }
+    const hitNames = ['Break', 'Shatter', 'Smash', 'Mine', 'Crack', 'Drop', 'Pop', 'Hit', 'Blast', 'Damage'];
+    let n = 0;
+    for (let i = 0; i < list.length; i++) {
+      for (let h = 0; h < hitNames.length; h++) {
+        const r = invokeOn(ko, hitNames[h], [list[i]], { num: 9999, anyNum: true, bool: true });
+        if (r.ok) { n++; break; }
+      }
+    }
+    if (!n) {
+      for (let i = 0; i < list.length; i++) {
+        let did = false;
+        const r1 = invokeOn(ko, 'set_HitsTaken', [list[i]], { num: 99999 });
+        if (r1.ok) did = true;
+        const r2 = invokeOn(ko, 'set_BrokeHere', [list[i]], { bool: true });
+        if (r2.ok) did = true;
+        if (did) n++;
+      }
+    }
+    if (!n) {
+      const kv = kcls('GillaOreVeins');
+      if (kv) {
+        const vs = instancesOf(kv);
+        for (let i = 0; i < vs.length; i++) {
+          const r = invokeOn(kv, 'Blast', [vs[i]], { anyNum: true, bool: true, num: 9999 });
+          if (r.ok) n++;
+        }
+      }
+    }
+    if (n) say('ore hits sent ' + n); else bad('mine ores');
+  }
+  function actVacuum() {
+    const cam = camT();
+    if (!cam) { bad('camera'); return; }
+    const c = posOfT(cam), f = fwdOf(cam);
+    const fl = Math.hypot(f.x, f.z) || 1, fx = f.x / fl, fz = f.z / fl;
+    const names = ['GillaItem', 'GillaItemNet', 'GillaShard'];
+    let n = 0;
+    for (let ni = 0; ni < names.length && n < 24; ni++) {
+      const k = kcls(names[ni]);
+      if (!k) continue;
+      const list = instancesOf(k);
+      for (let i = 0; i < list.length && n < 24; i++) {
+        const t = tfAny(list[i]);
+        if (!t) continue;
+        const p = posOfT(t);
+        const d = Math.hypot(p.x - c.x, p.y - c.y, p.z - c.z);
+        if (!isFinite(d) || d < 0.35 || d > 20) continue;
+        const side = ((n % 5) - 2) * 0.3;
+        const ahead = 1.1 + Math.floor(n / 5) * 0.32;
+        const tx = c.x + fx * ahead - fz * side, tz = c.z + fz * ahead + fx * side;
+        G.callSafe(m.setPos, t, [G.vec(tx, c.y - 0.55, tz)]);
+        if (!LAST_THREW) n++;
+      }
+    }
+    if (n) say('pulled ' + n + ' items'); else bad('no items near');
+  }
+
+  // ------------------------------------------------------- quests, water, misc
+  function actQuests() {
+    const k = kcls('GillaQuests');
+    if (!k) { bad('quests'); return; }
+    const ms = classMethodList(k);
+    const ins = instancesOf(k);
+    const targetsQ = ins.length ? ins : [];
+    const callQ = function (c, args) {
+      for (let i = 0; i < targetsQ.length; i++) { G.callSafe(c.mm, targetsQ[i], args); if (!LAST_THREW) return true; }
+      G.callSafe(c.mm, ptr(0), args);
+      return !LAST_THREW;
+    };
+    const findBy = function (name) {
+      const out = [];
+      for (let i = 0; i < ms.length; i++) if (ms[i].name === name) out.push(ms[i]);
+      return out;
+    };
+    let count = 0;
+    const probes = ['ProgressAt', 'DoneAt', 'ClaimedAt'];
+    for (let pi = 0; pi < probes.length && !count; pi++) {
+      const cands = findBy(probes[pi]).filter(function (c) {
+        return c.argc === 1 && ((c.pts[0] >= 3 && c.pts[0] <= 13) || c.pts[0] === 0x55);
+      });
+      if (!cands.length) continue;
+      const c = cands[0];
+      for (let i = 0; i < 12; i++) {
+        const args = [numArg(c.mm, 0, i)];
+        if (!callQ(c, args)) break;
+        count = i + 1;
+      }
+    }
+    const claims = findBy('Claim');
+    let sent = 0;
+    for (let ci = 0; ci < claims.length; ci++) {
+      const c = claims[ci];
+      if (c.argc === 0) {
+        if (callQ(c, [])) sent++;
+      } else if (c.argc <= 2) {
+        const p0 = c.pts[0];
+        const p0num = (p0 >= 3 && p0 <= 13) || p0 === 0x55;
+        if (!p0num) continue;
+        const lim = count || 1;
+        for (let i = 0; i < lim; i++) {
+          const args = [];
+          let ok = true;
+          for (let j = 0; j < c.argc; j++) {
+            const t = c.pts[j];
+            if (j === 0) args.push(numArg(c.mm, 0, i));
+            else if (t === 2) args.push(G.b8(true));
+            else if ((t >= 3 && t <= 13) || t === 0x55) args.push(numArg(c.mm, j, 1));
+            else { ok = false; break; }
+          }
+          if (!ok) break;
+          if (callQ(c, args)) sent++;
+        }
+      }
+    }
+    if (sent > 0) say('claims sent ' + sent);
+    else bad('quests');
+  }
+  function propBoolAny(k, ins, name) {
+    const mm = G.meth(k, name, 0);
+    if (!mm) return undefined;
+    if (ins && ins.length) {
+      for (let i = 0; i < ins.length && i < 8; i++) {
+        const r = G.callSafe(mm, ins[i], []);
+        if (!LAST_THREW && r && !r.isNull()) return G.bool(r);
+      }
+    }
+    const r2 = G.callSafe(mm, null, []);
+    if (!LAST_THREW && r2 && !r2.isNull()) return G.bool(r2);
+    return undefined;
+  }
+  function tickSwim(now) {
+    if (!S.toggles.swimb || S.open) return;
+    if (now - (S.swimAt || 0) < 60) return;
+    S.swimAt = now;
+    const k = kcls('GillaCaveWater');
+    if (!k) return;
+    const ins = instancesOf(k);
+    let wet = propBoolAny(k, ins, 'get_InWater');
+    if (wet !== true) wet = propBoolAny(k, ins, 'get_Swimming');
+    if (wet !== true) return;
+    const root = ensureRoot();
+    if (!root) return;
+    const p = posOfT(root);
+    if (!isFinite(p.x) || !isFinite(p.y) || !isFinite(p.z)) return;
+    G.callSafe(m.setPos, root, [G.vec(p.x, p.y + 0.06, p.z)]);
+  }
+  function restoreGrabReach() {
+    const vals = Array.from(S.grabSave.values());
+    for (let i = 0; i < vals.length; i++) if (vals[i].sr) G.callSafe(vals[i].sr, vals[i].c, [G.f32(vals[i].r)]);
+    S.grabSave.clear();
+  }
+  function grabReachToggle(on) {
+    S.toggles.grabreach = !!on;
+    if (!on) { restoreGrabReach(); say('grab reach off'); return; }
+    const SC = cls('UnityEngine', 'SphereCollider');
+    if (!SC || !m.compsInChild) { S.toggles.grabreach = false; bad('grab reach'); return; }
+    const gr = G.meth(SC, 'get_radius', 0), sr = G.meth(SC, 'set_radius', 1);
+    if (!gr || !sr) { S.toggles.grabreach = false; bad('grab reach'); return; }
+    const hs = findHands(true);
+    const hands = [hs.l, hs.r].filter(Boolean);
+    let n = 0;
+    for (let hi = 0; hi < hands.length; hi++) {
+      const arr = G.callSafe(m.compsInChild, hands[hi], [G.type(SC)]);
+      if (!arr || arr.isNull() || LAST_THREW) continue;
+      let len = 0;
+      try { len = arr.add(ARRLEN).readU32(); } catch (e) { continue; }
+      for (let i = 0; i < len && i < 24; i++) {
+        let c = null;
+        try { c = arr.add(ARR0 + i * Process.pointerSize).readPointer(); } catch (e) { c = null; }
+        if (!c || c.isNull()) continue;
+        const key = c.toString();
+        if (S.grabSave.has(key)) continue;
+        if (S.grabSave.size >= 32) break;
+        const rr = G.callSafe(gr, c, []);
+        if (!rr || rr.isNull() || LAST_THREW) continue;
+        const rad = G.flt(rr);
+        if (!(rad > 0.01) || rad > 5) continue;
+        G.callSafe(sr, c, [G.f32(rad * 4)]);
+        if (!LAST_THREW) { S.grabSave.set(key, { c: c, r: rad, sr: sr }); n++; }
+      }
+    }
+    if (!n) { S.toggles.grabreach = false; bad('grab reach'); return; }
+    say('grab reach x4 (' + n + ')');
+  }
+  function restorePvp() {
+    const sv = S.pvpSave;
+    if (!sv) return;
+    S.pvpSave = null;
+    try {
+      if (sv.centreFd) instVec3Set(sv.o, sv.centreFd, sv.centre);
+      if (sv.sizeFd) instFloatSet(sv.o, sv.sizeFd, sv.size);
+    } catch (e) {}
+  }
+  function pvpToggle(on) {
+    S.toggles.pvp = !!on;
+    if (!on) { restorePvp(); say('pvp off'); return; }
+    if (S.pvpSave) restorePvp();
+    const k = kcls('GillaSandbox');
+    if (!k) { S.toggles.pvp = false; bad('pvp'); return; }
+    const ins = instancesOf(k);
+    const root = ensureRoot();
+    const cfd = fieldDesc(k, 'pvpCentre'), sfd = fieldNumInfo(k, 'pvpSize');
+    if (!ins.length || !root || !cfd || !cfd.off || (cfd.tn && !/Vector3/i.test(cfd.tn)) || !sfd) { S.toggles.pvp = false; bad('pvp'); return; }
+    const o = ins[0], p = posOfT(root);
+    const c0 = instVec3Get(o, cfd), s0 = instFloatGet(o, sfd);
+    if (!c0 || s0 === null) { S.toggles.pvp = false; bad('pvp'); return; }
+    if (!instVec3Set(o, cfd, p) || !instFloatSet(o, sfd, 99999)) {
+      instVec3Set(o, cfd, c0); instFloatSet(o, sfd, s0);
+      S.toggles.pvp = false; bad('pvp'); return;
+    }
+    S.pvpSave = { o: o, centreFd: cfd, sizeFd: sfd, centre: c0, size: s0 };
+    say('pvp zone is the map');
+  }
+  function restoreVoice() {
+    const sv = S.voiceSave;
+    if (!sv) return;
+    S.voiceSave = null;
+    try {
+      const k = kcls('GillaVoiceVolume');
+      if (!k) return;
+      if (sv.mode === 'pct') invokeOn(k, 'set_Percent', sv.objs, { num: sv.val, anyNum: true });
+      else if (sv.mode === 'sf') sFloatSet(sv.fd, sv.val);
+      else if (sv.mode === 'if') instFloatSet(sv.o, sv.fd, sv.val);
+    } catch (e) {}
+  }
+  function retNum(res) {
+    if (!res || !res.ok || !res.r || res.r.isNull()) return null;
+    const tc = lastReturnType(res.mm);
+    if (tc === 0x0c) return G.flt(res.r);
+    if (tc === 0x0d) { try { return res.r.add(BOX).readDouble(); } catch (e) { return null; } }
+    return G.int(res.r);
+  }
+  function voiceBoost(on) {
+    S.toggles.voice = !!on;
+    if (!on) { restoreVoice(); say('voice off'); return; }
+    if (S.voiceSave) restoreVoice();
+    const k = kcls('GillaVoiceVolume');
+    if (!k) { S.toggles.voice = false; bad('voice'); return; }
+    const ins = instancesOf(k);
+    const rg = invokeOn(k, 'get_Percent', ins, {});
+    if (rg.ok) {
+      const cur = retNum(rg);
+      if (cur !== null && isFinite(cur) && cur > 0 && cur < 2000) {
+        const rs = invokeOn(k, 'set_Percent', ins, { num: 350, anyNum: true });
+        if (rs.ok) { S.voiceSave = { mode: 'pct', objs: ins, val: cur }; say('voice x3.5'); return; }
+      }
+    }
+    const fd = fieldNumInfo(k, 'factor');
+    if (fd) {
+      if (fieldIsStatic(fd)) {
+        const c1 = sFloatGet(fd);
+        if (c1 !== null && c1 > 0 && c1 < 1000 && sFloatSet(fd, 3.5)) {
+          S.voiceSave = { mode: 'sf', fd: fd, val: c1 };
+          say('voice x3.5'); return;
+        }
+      } else if (ins.length) {
+        const o0 = ins[0];
+        const c0 = instFloatGet(o0, fd);
+        if (c0 !== null && c0 > 0 && c0 < 1000 && instFloatSet(o0, fd, 3.5)) {
+          S.voiceSave = { mode: 'if', o: o0, fd: fd, val: c0 };
+          say('voice x3.5'); return;
+        }
+      }
+    }
+    S.toggles.voice = false; bad('voice');
+  }
+
+  // ----------------------------------------------------------- pointer offsets
+  function aimedDir(src) {
+    const f = fwdOf(src);
+    let x = f.x, y = f.y, z = f.z;
+    const yaw = (Number(S.aimYaw) || 0) * Math.PI / 180;
+    const pitch = (Number(S.aimPitch) || 0) * Math.PI / 180;
+    if (yaw) {
+      const c = Math.cos(yaw), s = Math.sin(yaw);
+      const nx = x * c + z * s, nz = -x * s + z * c;
+      x = nx; z = nz;
+    }
+    if (pitch) {
+      const rl = Math.hypot(z, x) || 1;
+      const rx = z / rl, rz = -x / rl;
+      const c = Math.cos(pitch), s = Math.sin(pitch);
+      const cx = rz * y, cy = -(rz * x - rx * z), cz = -rx * y;
+      const nx = x * c + cx * s, ny = y * c + cy * s, nz = z * c + cz * s;
+      x = nx; y = ny; z = nz;
+    }
+    return { x: x, y: y, z: z };
+  }
+  function aimNudge(p, y) {
+    S.aimPitch = clamp((Number(S.aimPitch) || 0) + p, -40, 40);
+    S.aimYaw = clamp((Number(S.aimYaw) || 0) + y, -40, 40);
+    const fmtA = (v) => (v > 0 ? '+' : '') + v;
+    say('aim P' + fmtA(S.aimPitch) + ' Y' + fmtA(S.aimYaw));
+    if (S.open) refresh();
+  }
+
   // ------------------------------------------------------------------- UI bits
   function hex(c, a) {
     const h = (c || '#FFFFFF').replace('#', '');
@@ -2568,7 +4509,8 @@
     return h;
   }
   function kill1(h) {
-    if (!h) return;
+    if (!h || h.dead) return;
+    h.dead = true;
     if (h.o) { try { G.callSafe(m.destroy, null, [h.o]); } catch (e) {} }
     if (h.mat) {
       const mm = h.mat;
@@ -2578,8 +4520,7 @@
   }
   function clearTracked() {
     for (const h of S.tracked) kill1(h);
-    S.tracked = []; S.rows = []; S.hover = -1;
-    S.footTx = null; S.footShown = '';
+        S.tracked = []; S.rows = []; S.hover = -1;
   }
   function place(h, x, y, z) {
     if (!h || !S.content) return;
@@ -2590,108 +4531,159 @@
     S.tracked.push(h);
   }
 
-  function btn(label, x, y, w, h, act, o) {
-    o = o || {};
-    const T_ = T();
-    const base = o.danger ? T_.danger : T_.card;
-    const z = o.z === undefined ? 0.002 : o.z;
-    const fs = o.fs || 44;
-    const h1 = prim(5, w, h, base, 1, 'gilla_btn');
-    if (!h1) return null;
-    h1.w = w; h1.h = h;
-    place(h1, x, y, z);
-    const small = w < 0.055;
-    const fg = o.danger ? '#FFFFFF' : T_.ink;
-    const tx = addText(label, fs, fg, small ? x : x - w / 2 + 0.008, y, z + 0.002,
-                       small ? 4 : 3, small ? 1 : 0);
-    const rec = { o: h1.o, t: h1.t, r: h1.r, x: x, y: y, w: w, h: h, act: act, base: base, label: label,
-                  kind: 'btn', hot: base, lbl: tx, danger: !!o.danger, fg: fg };
-    S.rows.push(rec);
-    return rec;
-  }
-  function tog(label, x, y, w, h, id, act) {
-    const on = !!S.toggles[id];
-    const r = btn(label + (on ? '  [ON]' : ''), x, y, w, h, () => {
-      S.toggles[id] = !S.toggles[id];
-      if (act) act(S.toggles[id]);
-      refresh();
-    });
-    if (r) {
-      r.kind = 'tog'; r.id = id;
-      if (on) { r.base = T().accent; tint(r, T().accent, 1); }
-    }
+  // ------------------------------------------------------------------- UI kit
+  const CARD_CX = -PW / 2 + 0.012 + LIST_W / 2;
+  function tfs(n) { return S.tsize ? Math.round(n * 1.16) : n; }
+  function uBar(x, y, w, h, c, a, z, nm) {
+    const r = prim(5, w, h, c, a === undefined ? 1 : a, nm || 'gc_bar');
+    if (!r) return null;
+    place(r, x, y, z === undefined ? 0.002 : z);
     return r;
   }
-  function sld(key, label, x, y, w, h, val, act, fmt) {
-    const h1 = prim(5, w, h, T().card, 1, 'gilla_sld');
-    if (!h1) return null;
-    h1.w = w; h1.h = h;
-    place(h1, x, y, 0.002);
-    const barW = w - 0.014;
-    const f = clamp(val, 0, 1);
-    const fw = Math.max(barW * f, 0.004);
-    const fill = prim(5, fw, 0.005, T().accent, 1, 'gilla_fill');
-    if (fill) place(fill, x - w / 2 + 0.007 + fw / 2, y - 0.007, 0.003);
-    const tx = addText(label, 34, T().ink, x - w / 2 + 0.008, y + 0.004, 0.004, 3, 0);
-    const rec = { o: h1.o, t: h1.t, r: h1.r, x: x, y: y, w: w, h: h, act: act, base: T().card, label: label,
-                  kind: 'sld', hot: T().card, key: key, fill: fill, barW: barW, tx: tx, fmt: fmt };
+  function uText(str, size, c, x, y, z, anchor, align) {
+    return addText(str, size, c, x, y, z === undefined ? 0.0045 : z, anchor === undefined ? 3 : anchor, align === undefined ? 0 : align);
+  }
+  function sectionRow(label, y) {
+    uText(label, tfs(23), T().muted, CARD_CX - LIST_W / 2 + 0.014, y, 0.002, 3, 0);
+  }
+  function addCard(def, y) {
+    const T_ = T();
+    const tile = def.t === 'tile';
+    const h = ROW_H;
+    const cx = CARD_CX;
+    const left = cx - LIST_W / 2;
+    const border = uBar(cx, y, LIST_W, h, tile ? T_.accent : T_.line, 1, 0.002, 'gc_border');
+    const inner = uBar(cx, y, LIST_W - 0.004, h - 0.004, T_.panel, 1, 0.0035, def.danger ? 'gc_card_bad' : 'gc_card');
+    const rec = { o: inner ? inner.o : null, t: inner ? inner.t : null, r: inner ? inner.r : null, inner: inner,
+                  border: border, x: cx, y: y, w: LIST_W, h: h, kind: def.t, def: def,
+                  base: T_.panel, hot: T_.hot, act: null, sld: null, vtx: null };
+    const txt = function (str, size, c, x, yy, z, anchor, align) {
+      return uText(str, tfs(size), c, x, yy, z, anchor, align);
+    };
+    if (tile) {
+      const icx = left + 0.026;
+      uBar(icx, y, 0.028, 0.028, T_.accent, 0.16, 0.0042, 'gc_ico');
+      txt(def.icon || '>', 26, T_.accent, icx, y, 0.005, 4, 1);
+      txt(def.label, 30, T_.ink, left + 0.050, y + 0.008, 0.005, 3, 0);
+      if (def.sub) txt(def.sub, 19, T_.muted, left + 0.050, y - 0.010, 0.005, 3, 0);
+      txt('>', 30, T_.accent, cx + LIST_W / 2 - 0.016, y, 0.005, 4, 1);
+    } else {
+      const tx = left + 0.014;
+      const two = !!def.sub || def.t === 'sld';
+      txt(def.label, 28, T_.ink, tx, y + (two ? 0.008 : 0), 0.005, 3, 0);
+      if (def.sub) txt(String(def.sub).slice(0, 48), 19, T_.muted, tx, y - 0.010, 0.005, 3, 0);
+      if (def.t === 'sld') {
+        const f = clamp(Number(def.val) || 0, 0, 1);
+        const barW = LIST_W - 0.028 - 0.090;
+        const bx = tx;
+        const by = y - 0.012;
+        uBar(bx + barW / 2, by, barW, 0.006, T_.line, 1, 0.0042, 'gc_track');
+        const fw = Math.max(barW * f, 0.004);
+        const fill = uBar(bx + fw / 2, by, fw, 0.006, T_.accent, 1, 0.005, 'gc_fill');
+        rec.sld = { barW: barW, x0: bx, y: by, fill: fill };
+        const vt = def.fmt ? def.fmt(f) : Math.round(f * 100) + '%';
+        rec.vtx = txt(String(vt), 20, T_.accent, cx + LIST_W / 2 - 0.012, y + 0.008, 0.005, 5, 2);
+      } else {
+        let ptxt = '', pbg = null, pfg = T_.bg;
+        if (def.t === 'tog') {
+          if (def.na) { ptxt = 'N/A'; pbg = T_.line; pfg = T_.muted; }
+          else if (S.toggles[def.id]) { ptxt = 'ON'; pbg = T_.accent; pfg = T_.bg; }
+          else { ptxt = 'OFF'; pbg = T_.line; pfg = T_.muted; }
+        } else if (def.pill) {
+          ptxt = String(def.pill).slice(0, 8); pbg = T_.line; pfg = T_.accent;
+        } else {
+          ptxt = 'RUN'; pbg = T_.line; pfg = T_.accent;
+        }
+        const pw = Math.min(0.070, 0.020 + ptxt.length * 0.0095);
+        const px = cx + LIST_W / 2 - 0.010 - pw / 2;
+        uBar(px, y, pw, 0.021, pbg, 1, 0.0044, 'gc_pill');
+        txt(ptxt, 19, pfg, px, y, 0.0052, 4, 1);
+      }
+    }
+    const d = def;
+    if (d.t === 'tog') {
+      if (d.na) rec.act = () => bad(d.label);
+      else rec.act = () => {
+        S.toggles[d.id] = !S.toggles[d.id];
+        const on = !!S.toggles[d.id];
+        if (d.act) { try { d.act(on); } catch (e) { reportErr(e); } }
+        if (S.open && !S.dead) refresh();
+      };
+    } else if (d.t === 'act') {
+      if (d.na) rec.act = () => bad(d.label);
+      else if (d.act) rec.act = d.act;
+    } else if (d.act) rec.act = d.act;
     S.rows.push(rec);
     return rec;
   }
-  function header(title, back) {
-    const keep = S.content; S.content = S.panel ? S.panel.t : keep;
-    const barY = PH / 2 - 0.021;
-    const bar = prim(5, PW, 0.04, T().card, 1, 'gilla_bar');
-    if (bar) place(bar, 0, barY, 0.003);
-    addText(title, 48, T().accent, -PW / 2 + (back ? 0.04 : 0.02), barY, 0.005, 3, 0);
-    if (back) {
-      const b = btn('<', -PW / 2 + 0.018, barY, 0.028, 0.028, () => go('home'), { z: 0.006, fs: 34 });
-      if (b) { b.base = T().line; tint(b, T().line, 1); }
+  function topStatusNow() {
+    if (!S.statusTop || !S.statusTop.tx || !S.statusTop.tx.tm) return;
+    const T_ = T();
+    const live = !!S.status && Date.now() - (S.statusAt || 0) < 2600;
+    const txt = (live ? S.status : (S.open ? 'RT/A pick  Start close  Grip scroll' : 'Start open')).slice(0, 34);
+    if (S.statusShown !== txt) {
+      S.statusShown = txt;
+      G.callSafe(m.tText, S.statusTop.tx.tm, [jstr(txt)]);
     }
-    S.content = keep;
+    const col = live ? T_.accent : T_.good;
+    if (S.statusCol !== col) {
+      S.statusCol = col;
+      tcol(S.statusTop.tx, col);
+      if (S.statusTop.dot) tint(S.statusTop.dot, col, 1);
+    }
   }
-  function footer() {
-    const keep = S.content; S.content = S.panel ? S.panel.t : keep;
-    const def = S.open ? 'RT/A click  |  Start/X close  |  both sticks panic' : 'Start/X open';
-    const msg = (Date.now() - S.statusAt < 2600 && S.status) ? S.status : def;
-    S.footDefault = def;
-    S.footShown = msg;
-    const t = text(msg, 30, T().dim, 3, 0);
-    if (t) { place(t, -PW / 2 + 0.012, -PH / 2 + 0.016, 0.003); S.footTx = t; } else S.footTx = null;
-    const v = text(VERSION + '  ' + BSRC, 26, T().dim, 7, 2);
-    if (v) place(v, PW / 2 - 0.012, -PH / 2 + 0.016, 0.003);
-    S.content = keep;
+  function drawTopBar() {
+    const T_ = T();
+    const bw = PW - 0.004, bh = 0.036, by = PH / 2 - 0.020;
+    uBar(0, by, bw, bh, T_.panel, 1, 0.0025, 'gc_topbar');
+    uBar(0, by - bh / 2 - 0.0006, bw, 0.0012, T_.line, 1, 0.0028, 'gc_topline');
+    uBar(-bw / 2 + 0.014, by, 0.024, 0.024, T_.accent, 1, 0.004, 'gc_badge');
+    uText('G', tfs(24), T_.bg, -bw / 2 + 0.014, by, 0.0048, 4, 1);
+    uText('GOLDEN CLIENT', tfs(25), T_.ink, -bw / 2 + 0.032, by, 0.0045, 3, 0);
+    const live = Date.now() - (S.statusAt || 0) < 2600;
+    const col = live ? T_.accent : T_.good;
+    const dot = uBar(-0.160, by, 0.008, 0.008, col, 1, 0.0045, 'gc_dot');
+    const st = uText('', tfs(19), T_.muted, -0.150, by, 0.0045, 3, 0);
+    uText(VERSION, tfs(19), T_.muted, bw / 2 - 0.010, by, 0.0045, 5, 2);
+    S.statusTop = { dot: dot, tx: st };
+    S.statusShown = ''; S.statusCol = '';
+    topStatusNow();
   }
-  function viewport(centerY, h) {
-    const vp = prim(5, PW - 0.028, h, T().bg, 1, 'gilla_vp');
-    if (vp) place(vp, 0, centerY, 0.0005);
-    S.content = S.panel ? S.panel.t : S.content;
-    S.viewTop = centerY + h / 2;
-    S.viewBot = centerY - h / 2;
+  function drawNav() {
+    const T_ = T();
+    const nw = PW - 0.004, nh = 0.030, ny = -PH / 2 + 0.018;
+    uBar(0, ny, nw, nh, T_.panel, 1, 0.0025, 'gc_nav');
+    uBar(0, ny + nh / 2 + 0.0006, nw, 0.0012, T_.line, 1, 0.0028, 'gc_navline');
+    const act = navActive(S.page);
+    const cw = nw / NAV.length;
+    for (let i = 0; i < NAV.length; i++) {
+      const id = NAV[i][0], lb = NAV[i][1];
+      const x = -nw / 2 + cw * i + cw / 2;
+      const on = id === act;
+      if (on) {
+        uBar(x, ny, cw - 0.006, nh - 0.006, T_.hot, 1, 0.0034, 'gc_navhot');
+        uBar(x, ny - nh / 2 + 0.0035, cw - 0.060, 0.002, T_.accent, 1, 0.0046, 'gc_navunder');
+      }
+      uText(lb, tfs(21), on ? T_.accent : T_.muted, x, ny, 0.0048, 4, 1);
+      S.rows.push({ o: null, t: null, r: null, inner: null, x: x, y: ny, w: cw - 0.006, h: nh, kind: 'nav', act: () => go(id) });
+    }
   }
   function arrows() {
-    const keep = S.content;
-    S.content = S.panel ? S.panel.t : keep;
-    const x = PW / 2 - 0.013;
-    const upOk = S.scroll > 0, dnOk = S.scroll < S.maxScroll;
-    const u = btn('^', x, S.viewTop - 0.013, 0.022, 0.026, () => { S.scroll = clamp(S.scroll - STEP, 0, S.maxScroll); refresh(); }, { fs: 34 });
-    const d = btn('v', x, S.viewBot + 0.013, 0.022, 0.026, () => { S.scroll = clamp(S.scroll + STEP, 0, S.maxScroll); refresh(); }, { fs: 34 });
-    if (u) {
-      u.base = upOk ? T().accent : T().line; u.hot = u.base;
-      tint(u, u.base, 1);
-      if (u.lbl) { u.fg = upOk ? T().bg : T().dim; tcol(u.lbl, u.fg); }
-    }
-    if (d) {
-      d.base = dnOk ? T().accent : T().line; d.hot = d.base;
-      tint(d, d.base, 1);
-      if (d.lbl) { d.fg = dnOk ? T().bg : T().dim; tcol(d.lbl, d.fg); }
-    }
-    S.content = keep;
+    const T_ = T();
+    const x = PW / 2 - 0.012 - 0.011;
+    const upOK = S.scroll > STEP * 0.5, dnOK = S.scroll < S.maxScroll - STEP * 0.5;
+    const mk = (ch, cy, on, dir) => {
+      const b = uBar(x, cy, 0.022, 0.026, on ? T_.accent : T_.line, 1, 0.004, 'gc_arrow');
+      uText(ch, tfs(25), on ? T_.bg : T_.muted, x, cy, 0.0048, 4, 1);
+      S.rows.push({ o: b ? b.o : null, t: b ? b.t : null, r: b ? b.r : null, inner: null, x: x, y: cy, w: 0.022, h: 0.026, kind: 'arrow',
+        act: () => { if (!on) return; const ns = clamp(S.scroll + dir * STEP, 0, S.maxScroll); if (ns !== S.scroll) { S.scroll = ns; refresh(); } } });
+    };
+    mk('^', S.viewTop - 0.014, upOK, -1);
+    mk('v', S.viewBot + 0.014, dnOK, 1);
   }
   function drawRows(defs) {
-    if (!defs.length) { S.maxScroll = 0; S.scroll = 0; return; }
-    const view = S.viewTop - S.viewBot;
-    S.maxScroll = Math.max(0, defs.length * STEP - ROW_GAP - view);
+    if (!defs || !defs.length) { S.maxScroll = 0; S.scroll = 0; return; }
+    S.maxScroll = Math.max(0, (defs.length - ROWS) * STEP);
     S.scroll = clamp(S.scroll, 0, S.maxScroll);
     const lastIdx = defs.length - 1;
     const first = Math.min(lastIdx, Math.max(0, Math.round(S.scroll / STEP)));
@@ -2699,137 +4691,236 @@
     for (let i = first; i <= last; i++) {
       const d = defs[i];
       const y = S.viewTop - ROW_H / 2 - i * STEP + S.scroll;
-      if (d.t === 'tog') tog(d.label, 0, y, LIST_W, ROW_H, d.id, d.act);
-      else if (d.t === 'sld') sld(d.key, d.label, 0, y, LIST_W, ROW_H, d.val, d.act, d.fmt);
-      else btn(d.label, 0, y, LIST_W, ROW_H, d.act, d);
+      if (d.t === 'sec') sectionRow(d.label, y);
+      else if (d.t === 'note') uText(String(d.label).slice(0, 64), tfs(20), T().muted, CARD_CX - LIST_W / 2 + 0.016, y, 0.002, 3, 0);
+      else addCard(d, y);
     }
   }
 
   // -------------------------------------------------------------------- pages
   const CATS = [
-    ['move', 'MOVE', 'fly / jump / gravity'], ['esp', 'ESP', 'tint + nametags'],
-    ['players', 'PLAYERS', 'tp to a target'], ['world', 'WORLD', 'time + checkpoint'],
-    ['owner', 'OWNER', 'room + menu'],
-    ['set', 'SETTINGS', 'look + input'], ['diag', 'DIAG', 'hooks + panic']
+    ['move', 'M', 'Movement Mods', 'Fly, speed, gravity, size'],
+    ['morph', 'O', 'Morph Mods', 'Item and monster guns'],
+    ['visual', 'V', 'Visual Mods', 'Monster control and fx'],
+    ['lab', 'L', 'Super Lab', 'Coins, cave light, spawns'],
+    ['physics', 'P', 'Physics Mods', 'Tracers, pillars, fullbright'],
+    ['player', 'I', 'Player Mods', 'Godmode, doors, unlock'],
+    ['items', 'S', 'Item Mods', 'Client, pointer and action mods'],
+    ['active', 'A', 'Enabled Mods', 'Every mod that is on']
   ];
+  const NAV = [
+    ['home', 'HOME'], ['move', 'MOVE'], ['visual', 'VISUAL'], ['player', 'PLAYER'], ['set', 'SETTINGS']
+  ];
+  const TOG_LABEL = {
+    antioom: 'Anti-OOM / Anti-Pit', fly6: '6DoF Fly', jetpack: 'Iron Man Jetpack', noclip: 'Noclip',
+    plat: 'Grip Platforms', grapple: 'Grappling Hook', portals: 'Dual Portals', glide: 'Glide',
+    speedboost: 'Speed Boost', mega: 'Mega Speed', superjump: 'Super Jump', longarms: 'Long Arms',
+    gravlow: 'Low Gravity', gravzero: 'Zero Gravity', godmode: 'Godmode', ownmenu: 'Unlock Built-In Menu',
+    ownroom: 'Bypass Staff / Key Doors', unlockcos: 'Unlock All Cosmetics', dynfast: 'Fast Dynamite',
+    punch: 'Punch Everywhere', freezemon: 'Freeze All Monsters', orbitmon: 'Orbit All Monsters',
+    tornado: 'Monster Tornado', orbitrigs: 'Orbit All Ape Rigs', spinmon: 'Spin All Monsters',
+    esp: 'ESP Tint', nametags: 'Nametags', montracers: 'Monster Tracers', monpillars: 'Monster ESP Pillars',
+    rigtracers: 'Player & Rig Tracers', oretracers: 'Ore & Crystal Tracers', cavedark: 'Remove Cave Darkness',
+    fullbright: 'Fullbright + No Fog', sonar: 'Sonar Pulse', headlamp: 'Super Headlamp',
+    freeshop: 'Free Shop', infcoins: 'Infinite Coins & Bolts', supermode: 'Super Mode',
+    apegun: 'Ape Rig Spawner Gun', itemgun: 'Item Gun', mongrab: 'Monster Grab Gun', riggrab: 'Person / Rig Grab Gun',
+    tpgun: 'Teleport Gun', smitegun: 'Kill / Smite Gun', flinggun: 'Fling Monster Gun',
+    ore1hit: '1-Hit Shatter All Ore', superpick: 'Super Pickaxe & 1-Hit', grabreach: 'Big Grab Reach (4x)',
+    swimb: 'Clear Water & Swim Boost', pvp: 'Sandbox PvP Everywhere', voice: 'Voice Boost (3.5x)'
+  };
+  function navActive(page) {
+    if (page === 'move' || page === 'visual' || page === 'player' || page === 'set') return page;
+    return 'home';
+  }
   function pHome() {
-    header('GILLA', false);
-    const cw = (PW - 0.03) / 2;
-    CATS.forEach(([id, lb, sb], i) => {
-      const x = -PW / 2 + 0.014 + (i % 2) * (cw + 0.006) + cw / 2;
-      const y = 0.062 - Math.floor(i / 2) * 0.052;
-      const b = btn(lb, x, y, cw, 0.044, () => go(id));
-      if (b) addText(sb, 28, T().dim, x - cw / 2 + 0.007, y - 0.011, 0.004, 3, 0);
-    });
+    const rows = [{ t: 'sec', label: 'CATEGORIES' }];
+    for (let i = 0; i < CATS.length; i++) {
+      const c = CATS[i];
+      rows.push({ t: 'tile', icon: c[1], label: c[2], sub: c[3], act: () => go(c[0]) });
+    }
+    rows.push({ t: 'sec', label: 'TOOLS' });
+    rows.push({ t: 'tile', icon: 'S', label: 'Settings', sub: 'Theme, panel, input, diagnostics', act: () => go('set') });
+    rows.push({ t: 'tile', icon: '!', label: 'Panic', sub: 'Turn every mod off and restore', danger: true, act: () => panic() });
+    rows.push({ t: 'tile', icon: '?', label: 'Help', sub: 'How Golden Client works', act: () => go('help') });
+    return { title: 'What do you want to do?', rows: rows };
   }
   function pMove() {
-    header('MOVE', true);
-    viewport(-0.005, VIEW_H);
-    drawRows([
-      { t: 'tog', label: 'FLY [HOLD GRIP]', id: 'fly' },
-      { t: 'sld', label: 'SPEED x' + S.speed.toFixed(1), key: 'speed', val: (S.speed - 1) / 3,
-        act: (f) => { S.speed = 1 + f * 3; }, fmt: (f) => 'SPEED x' + (1 + f * 3).toFixed(1) },
-      { t: 'sld', label: 'JUMP x' + S.jump.toFixed(1), key: 'jump', val: (S.jump - 1) / 3,
-        act: (f) => { S.jump = 1 + f * 3; }, fmt: (f) => 'JUMP x' + (1 + f * 3).toFixed(1) },
-      { t: 'tog', label: 'NOCLIP', id: 'noclip', act: (on) => {
-        if (on && !applyNoclip(true)) { S.toggles.noclip = false; bad('noclip'); }
-        else if (!on) applyNoclip(false);
-      } },
-      { t: 'tog', label: 'PLATFORM', id: 'plat', act: (on) => { if (!on) dropPlatforms(); } },
-      { t: 'tog', label: 'GLIDE (SLOW FALL)', id: 'glide' },
-      { label: 'JUMP', act: () => jump() },
-      { label: 'DASH', act: () => dash() },
-      { label: 'GRAVITY: ' + S.gravMode.toUpperCase(), act: () => cycleGravity() },
-      { label: 'SET CHECKPOINT', act: () => setCheckpoint() },
-      { label: 'GO TO CHECKPOINT', act: () => goCheckpoint() },
-      { label: 'RESET MOVE', act: () => resetMove() }
-    ]);
-    arrows();
+    return {
+      title: 'Movement Mods',
+      rows: [
+        { t: 'sec', label: 'FLIGHT' },
+        { t: 'tog', id: 'fly6', label: '6DoF Fly (Stick / L-Trig)', sub: 'Hold LT to fly where you look' },
+        { t: 'tog', id: 'jetpack', label: 'Iron Man Jetpack (Grip)', sub: 'Hold right grip to fly forward' },
+        { t: 'tog', id: 'noclip', label: 'Noclip (Through Walls)', sub: 'Turn off your body colliders', act: (on) => {
+          if (on) { if (!applyNoclip(true)) { S.toggles.noclip = false; bad('noclip'); } }
+          else applyNoclip(false);
+        } },
+        { t: 'tog', id: 'plat', label: 'Grip Platforms (L / R)', sub: 'Hold a grip to make a platform in front', act: (on) => { if (!on) dropPlatforms(); } },
+        { t: 'tog', id: 'grapple', label: 'Grappling Hook (L-Trig)', sub: 'Hold LT to pull yourself forward' },
+        { t: 'tog', id: 'portals', label: 'Dual Portals (L & R Trig)', sub: 'LT saves a spot, RT teleports back' },
+        { t: 'sec', label: 'SPEED AND JUMP' },
+        { t: 'tog', id: 'speedboost', label: 'Speed Boost (Uncapped)', sub: 'Run at x2 speed', act: (on) => { if (on) setSpeedPreset('boost'); else setSpeedPreset('normal'); } },
+        { t: 'tog', id: 'mega', label: 'Mega Speed (4.2x Turbo)', sub: 'Run at x4.2 speed', act: (on) => { if (on) setSpeedPreset('mega'); else setSpeedPreset('normal'); } },
+        { t: 'tog', id: 'superjump', label: 'Super Jump (3.5x)', sub: 'Set the ModMenu superJump field', act: (on) => superJumpToggle(on) },
+        { t: 'sld', key: 'speed', label: 'Speed', val: clamp((S.speed - 1) / 4.2, 0, 1), act: (f) => {
+          S.toggles.speedboost = false; S.toggles.mega = false; S.speed = 1 + f * 4.2;
+        }, fmt: (f) => 'x' + (1 + f * 4.2).toFixed(1) },
+        { t: 'sec', label: 'GRAVITY' },
+        { t: 'tog', id: 'gravlow', label: 'Low Gravity (Moon)', sub: 'Light gravity, big jumps', act: (on) => gravLowAct(on) },
+        { t: 'tog', id: 'gravzero', label: 'Zero Gravity', sub: 'Float in place', act: (on) => gravZeroAct(on) },
+        { t: 'tog', id: 'glide', label: 'Glide (Slow Fall)', sub: 'Fall slowly in the air' },
+        { t: 'sec', label: 'ARMS' },
+        { t: 'tog', id: 'longarms', label: 'Long Arms (Safe Restore)', sub: 'Stretch your hands out from your head', act: (on) => {
+          S.armAt = 0; S.armWarned = false;
+          if (!on) restoreArmStretch();
+          say(on ? 'long arms on' : 'long arms off');
+        } },
+        { t: 'sld', key: 'arm', label: 'Arm Reach', val: clamp(((Number(S.armReach) || 2.5) - 1.2) / 4.8, 0, 1), act: (f) => {
+          S.armReach = 1.2 + f * 4.8;
+        }, fmt: (f) => 'x' + (1.2 + f * 4.8).toFixed(1) },
+        { t: 'tog', na: true, label: 'Wall Walk / Sticky', sub: 'Not available in script form' },
+        { t: 'tog', na: true, label: 'Slippery Ice Mode', sub: 'Not available in script form' },
+        { t: 'sec', label: 'SIZE' },
+        { t: 'act', label: 'Giant Ape (2.5x)', sub: 'Scale your ape up', act: () => apeScale(2.5) },
+        { t: 'act', label: 'Tiny Ape (0.45x)', sub: 'Scale your ape down', act: () => apeScale(0.45) },
+        { t: 'act', label: 'Reset Ape Size (1.0x)', sub: 'Back to normal size', act: () => { restoreApeScale(); say('ape size x1'); if (S.open) refresh(); } },
+        { t: 'sec', label: 'TELEPORT' },
+        { t: 'act', label: 'TP To Nearest Monster', sub: 'Move next to the closest monster', act: () => tpNearestMonster() },
+        { t: 'act', label: 'Set Checkpoint', sub: 'Save this spot', act: () => setCheckpoint() },
+        { t: 'act', label: 'Go To Checkpoint', sub: 'Return to your saved spot', act: () => goCheckpoint() },
+        { t: 'act', label: 'Reset Move', sub: 'Turn movement mods off', act: () => resetMove() }
+      ]
+    };
   }
-  function pEsp() {
-    header('ESP', true);
-    viewport(-0.005, VIEW_H);
-    const n = targets().length;
-    drawRows([
-      { t: 'tog', label: 'ESP TINT', id: 'esp', act: (on) => { if (on) S.espAt = 0; else restoreEsp(); } },
-      { t: 'tog', label: 'NAMETAGS', id: 'nametags', act: (on) => { if (on) S.espAt = 0; else clearTags(); } },
-      { label: 'ESP COLOR: ' + (ESP_COLS[S.espCol] || ESP_COLS[0]).name, act: () => {
-        S.espCol = (S.espCol + 1) % ESP_COLS.length;
-        recolorEsp();
-        say('color ' + (ESP_COLS[S.espCol] || ESP_COLS[0]).name.toLowerCase());
-        refresh();
-      } },
-      { label: 'TARGETS: ' + n, act: () => { const c = targets(true).length; say('targets ' + c); refresh(); } },
-      { label: 'RESCAN CLASSES', act: () => { refreshImages(); S.tgtAt = 0; S.sel = ''; const c = candidates().length; say('classes ' + c); refresh(); } },
-      { label: 'DUMP CLASSES', act: () => dumpClasses() }
-    ]);
-    arrows();
+  function pMorph() {
+    const itn = itemLabel();
+    return {
+      title: 'Morph Mods',
+      rows: [
+        { t: 'sec', label: 'GUNS' },
+        { t: 'tog', na: true, label: 'Trigger Hand Item Dupe', sub: 'Needs native item code' },
+        { t: 'tog', na: true, label: 'Monster Gun: Default', sub: 'Needs a native monster morph hook' },
+        { t: 'act', na: true, label: 'Monster: Default', sub: 'Needs a native monster morph hook' },
+        { t: 'tog', id: 'apegun', label: 'Ape Rig Spawner Gun', sub: 'Press RT to spawn an ape rig where you look', act: (on) => gunToggle('apegun', on) },
+        { t: 'tog', id: 'itemgun', label: 'Item Gun: ' + itn, sub: 'Press RT to spawn the selected item in front', act: (on) => gunToggle('itemgun', on) },
+        { t: 'cyc', label: 'Item: ' + itn, pill: itn.slice(0, 8).toUpperCase(), sub: 'Pick the item for the Item Gun', act: () => cycleItem() },
+        { t: 'tog', id: 'mongrab', label: 'Monster Grab Gun', sub: 'Hold RT to pull the monster you aim at', act: (on) => gunToggle('mongrab', on) },
+        { t: 'tog', id: 'riggrab', label: 'Person / Rig Grab Gun', sub: 'Hold RT to pull the rig you aim at', act: (on) => gunToggle('riggrab', on) },
+        { t: 'tog', na: true, label: 'Map Part Grab Gun', sub: 'Needs native map-part movement' },
+        { t: 'tog', na: true, label: 'Map Clone [None]', sub: 'Needs a native map clone hook' },
+        { t: 'tog', id: 'tpgun', label: 'Teleport Gun', sub: 'Press RT to teleport to the target or 7m ahead', act: (on) => gunToggle('tpgun', on) },
+        { t: 'tog', id: 'smitegun', label: 'Kill / Smite Gun', sub: 'Press RT to smite the monster you aim at', act: (on) => gunToggle('smitegun', on) },
+        { t: 'tog', id: 'flinggun', label: 'Fling Monster Gun', sub: 'Press RT to fling the monster you aim at', act: (on) => gunToggle('flinggun', on) },
+        { t: 'sec', label: 'SPAWN' },
+        { t: 'act', label: 'Clear Spawned Objects', sub: 'Remove rigs, props, platforms and lines this menu made', act: () => {
+          dropPlatforms(); clearAllLines();
+          const nd = clearSpawned();
+          const dc = menuCall('ClearDummies');
+          say('cleared ' + nd + ' local' + (dc.ok ? ' + dummies' : ''));
+        } }
+      ]
+    };
   }
-  function pPlayers() {
-    header('PLAYERS', true);
-    const rootT = ensureRoot();
-    const rp = rootT ? posOfT(rootT) : null;
-    const ps = targets().slice();
-    if (rp) {
-      for (const it of ps) {
-        const p = posOfT(it.t);
-        const d = Math.hypot(p.x - rp.x, p.y - rp.y, p.z - rp.z);
-        it.dist = isFinite(d) ? d : -1;
-      }
-      ps.sort((a, b) => a.dist - b.dist);
-    }
-    const rows = [];
-    ps.slice(0, 24).forEach((it) => rows.push({
-      label: (S.sel === it.p.toString() ? '> ' : '') + it.name + ' [' + it.cn + ']' + (it.dist >= 0 ? ' ' + Math.round(it.dist) + 'm' : ''),
-      act: () => { S.sel = it.p.toString(); say('target ' + it.name); refresh(); }
-    }));
-    if (!ps.length) rows.push({ label: 'no targets found', act: () => {} });
-    rows.push({ label: 'TP TO SELECTED', act: () => tpSelected() });
-    rows.push({ label: 'TP TO NEAREST', act: () => {
-      const it = ps[0];
-      if (!it) { bad('target'); return; }
-      const p = posOfT(it.t);
-      if (!moveRootTo(p.x, p.y + 0.2, p.z)) { bad('player'); return; }
-      say('tp ' + it.name);
-    } });
-    rows.push({ label: 'INFO: ' + (selected() ? selected().cn : 'none'), act: () => {
-      const t = selected();
-      if (!t) { bad('target'); return; }
-      send('[gilla] target ' + t.name + ' class=' + t.cn + ' ptr=' + t.p);
-      say('logged');
-    } });
-    viewport(-0.005, VIEW_H);
-    drawRows(rows);
-    arrows();
+  function pVisual() {
+    return {
+      title: 'Visual Mods',
+      rows: [
+        { t: 'sec', label: 'MORPH' },
+        { t: 'act', label: 'Morph -> Default', sub: 'Call ModMenu.BecomeMonster on the nearest monster', act: () => actMorph() },
+        { t: 'act', na: true, label: 'Monster: Default', sub: 'Needs a native monster morph hook' },
+        { t: 'act', na: true, label: 'Back To Ape', sub: 'Needs a native ape morph hook' },
+        { t: 'sec', label: 'MONSTER CONTROL' },
+        { t: 'tog', id: 'orbitmon', label: 'Orbit All Monsters', sub: 'Make monsters circle around you' },
+        { t: 'tog', id: 'tornado', label: 'Monster Tornado', sub: 'Spin monsters in a tall swirl' },
+        { t: 'act', label: 'Spawn 6 Ape Rigs', sub: 'Call the ModMenu SpawnDummy hook 6 times', act: () => spawnDummies(6) },
+        { t: 'tog', id: 'orbitrigs', label: 'Orbit All Ape Rigs', sub: 'Make other apes circle around you' },
+        { t: 'tog', id: 'spinmon', label: 'Spin All Monsters', sub: 'Spin every monster in place' },
+        { t: 'tog', id: 'freezemon', label: 'Freeze All Monsters', sub: 'Stop monster bodies', act: (on) => { S.freezeAt = 0; if (!on) restoreFrozen(); } },
+        { t: 'tog', na: true, label: 'Ghost Mode (Ignore Me)', sub: 'Needs native monster AI code' },
+        { t: 'tog', na: true, label: 'Blind / Deaf Monsters', sub: 'Needs native monster AI code' },
+        { t: 'tog', na: true, label: 'Slow-Mo Monsters', sub: 'Needs native monster AI code' },
+        { t: 'sec', label: 'MONSTER ACTIONS' },
+        { t: 'act', label: 'Kill All Monsters', sub: 'Try the game kill hooks', act: () => actKillMonsters() },
+        { t: 'act', label: 'Bring All Monsters', sub: 'Move monsters in front of you', act: () => actBringMonsters() },
+        { t: 'act', label: 'Fling All Sky High', sub: 'Throw monsters up', act: () => actFlingUp() },
+        { t: 'act', label: 'Monster Rain (Sky)', sub: 'Drop monsters from above', act: () => actRainMonsters() },
+        { t: 'act', label: 'Line Up Monsters', sub: 'Put monsters in a row', act: () => actLineMonsters() },
+        { t: 'act', label: 'Stack Monster Tower', sub: 'Stack monsters up high', act: () => actStackMonsters() },
+        { t: 'act', label: 'Yeet Monsters Forward', sub: 'Throw monsters where you look', act: () => actYeetForward() },
+        { t: 'act', label: 'Stagger All Monsters', sub: 'Shove monsters in random ways', act: () => actStagger() },
+        { t: 'act', label: 'Snare / Trap All', sub: 'Freeze every monster in place', act: () => {
+          S.toggles.freezemon = true; S.freezeAt = 0; monsterFreezeTick(Date.now()); say('monsters snared'); if (S.open) refresh();
+        } },
+        { t: 'sec', label: 'ESP' },
+        { t: 'tog', id: 'esp', label: 'ESP Tint', sub: 'Color players through walls', act: (on) => { if (on) S.espAt = 0; else restoreEsp(); } },
+        { t: 'tog', id: 'nametags', label: 'Nametags', sub: 'Show names and distance', act: (on) => { if (on) S.espAt = 0; else clearTags(); } },
+        { t: 'act', label: 'ESP Color: ' + (ESP_COLS[S.espCol] || ESP_COLS[0]).name, sub: 'Change the ESP and tag color', act: () => {
+          S.espCol = (S.espCol + 1) % ESP_COLS.length;
+          recolorEsp();
+          say('color ' + (ESP_COLS[S.espCol] || ESP_COLS[0]).name.toLowerCase());
+          refresh();
+        } }
+      ]
+    };
   }
-  function pWorld() {
-    header('WORLD', true);
-    viewport(-0.005, VIEW_H);
-    drawRows([
-      { label: 'TIME SLOW 0.3', act: () => timeScale(0.3) },
-      { label: 'TIME FAST 2.0', act: () => timeScale(2.0) },
-      { label: 'TIME NORMAL 1.0', act: () => timeScale(1.0) },
-      { label: 'SET CHECKPOINT', act: () => setCheckpoint() },
-      { label: 'GO TO CHECKPOINT', act: () => goCheckpoint() },
-      { label: 'CLEAR PLATFORMS', act: () => { dropPlatforms(); say('platforms cleared'); } },
-      { label: 'PANIC', act: () => panic(), danger: true }
-    ]);
-    arrows();
+  function pLab() {
+    return {
+      title: 'Super Lab',
+      rows: [
+        { t: 'sec', label: 'MINING' },
+        { t: 'act', label: 'Mine All Ores (Instant)', sub: 'Call the ore hit and break hooks', act: () => actMineAll() },
+        { t: 'tog', id: 'ore1hit', label: '1-Hit Shatter All Ore', sub: 'Set the pickaxe hitsPerOre field to 1', act: (on) => { S.oneHitAt = 0; if (!on && !S.toggles.superpick) restoreOneHit(); } },
+        { t: 'act', label: 'Vacuum Shards & Items', sub: 'Pull nearby items and shards in front of you', act: () => actVacuum() },
+        { t: 'sec', label: 'ECONOMY' },
+        { t: 'tog', id: 'infcoins', label: 'Infinite Coins & Bolts', sub: 'Add a huge amount of coins and bolts', act: (on) => {
+          if (on) { grantDev('AddCoins', 'coins'); grantDev('AddBolts', 'bolts'); }
+        } },
+        { t: 'act', label: '+10,000 Coins & Bolts', sub: 'Add 10,000 of each', act: () => {
+          grantDev('AddCoins', 'coins', 10000); grantDev('AddBolts', 'bolts', 10000);
+        } },
+        { t: 'sec', label: 'CAVE' },
+        { t: 'tog', id: 'cavedark', label: 'Remove Cave Darkness', sub: 'Bright light, no fog', act: () => toggleLightAct() },
+        { t: 'tog', id: 'headlamp', label: 'Super Headlamp (90m)', sub: 'Make your lamp 90 meters long', act: (on) => {
+          S.lampAt = 0; if (!on) restoreHeadlamp(); say(on ? 'headlamp on' : 'headlamp off');
+        } },
+        { t: 'tog', id: 'oretracers', label: 'Ore & Crystal Tracers', sub: 'Lines to ore and crystal nodes' },
+        { t: 'sec', label: 'SPAWN' },
+        { t: 'act', label: 'Spawn Pocket Black Hole', sub: 'Use the PocketBlackHole prefab or SpawnItem hooks', act: () => spawnSpecial('Pocket Black Hole', prefabOfClass('PocketBlackHole', 'Prefab'), ['PocketBlackHole', 'Pocket Black Hole', 'pocketBlackHole']) },
+        { t: 'act', label: 'Spawn Soul Scythe', sub: 'Use the SpawnItem hooks', act: () => spawnSpecial('Soul Scythe', prefabOfClass('SoulScythe', 'Prefab'), ['SoulScythe', 'Soul Scythe', 'scythe', 'Scythe']) },
+        { t: 'act', label: 'Spawn Owner Ban Hammer', sub: 'Use the SpawnItem hooks', act: () => spawnSpecial('Owner Ban Hammer', prefabOfClass('GillaBanHammer', 'Prefab'), ['OwnerBanHammer', 'BanHammer', 'Ban Hammer', 'GillaBanHammer']) },
+        { t: 'act', label: 'Spawn Crush Hammer', sub: 'Use the SpawnItem hooks', act: () => spawnSpecial('Crush Hammer', prefabOfClass('CrushHammer', 'Prefab'), ['CrushHammer', 'Crush Hammer']) },
+        { t: 'act', label: 'Spawn Hot Dog Toy', sub: 'Use the SpawnItem hooks', act: () => spawnSpecial('Hot Dog Toy', prefabOfClass('GillaHotDog', 'Prefab'), ['HotDog', 'Hot Dog', 'HotDogToy', 'GillaHotDog']) },
+        { t: 'act', label: 'Spawn Prop: ' + propName(), sub: 'Spawn the selected sandbox prop', act: () => actSpawnProp() },
+        { t: 'act', label: 'Next Sandbox Prop', sub: 'Pick the next sandbox prop', act: () => nextProp() },
+        { t: 'act', label: 'Spawn Metal Pickaxe', sub: 'Spawn a metal pickaxe in front', act: () => spawnItemSmart('metalPickaxe', 'Metal Pickaxe', ['metalPickaxe', 'Metal Pickaxe', 'METAL PICKAXE']) },
+        { t: 'act', label: 'Spawn Wood Pickaxe', sub: 'Spawn a wood pickaxe in front', act: () => spawnItemSmart('woodPickaxe', 'Wood Pickaxe', ['woodPickaxe', 'Wood Pickaxe', 'WOOD PICKAXE']) },
+        { t: 'act', label: 'Spawn Minimap Tablet', sub: 'Spawn a minimap tablet in front', act: () => spawnItemSmart('tablet', 'Minimap Tablet', ['tablet', 'Tablet', 'TABLET', 'Minimap Tablet']) },
+        { t: 'act', label: 'Spawn Backpack', sub: 'Spawn a backpack in front', act: () => spawnItemSmart('backpack', 'Backpack', ['backpack', 'Backpack', 'BACKPACK']) },
+        { t: 'act', label: 'Spawn Bear Trap', sub: 'Spawn a bear trap in front', act: () => spawnItemSmart('bearTrap', 'Bear Trap', ['bearTrap', 'Bear Trap', 'BEAR TRAP']) },
+        { t: 'act', label: 'Spawn Monster Egg', sub: 'Use the SpawnItem hooks for an egg', act: () => spawnItemSmart('', 'Monster Egg', ['egg', 'Egg', 'EGG', 'monsterEgg', 'Monster Egg', 'MONSTER EGG']) },
+        { t: 'act', label: 'Spawn Fuse at FuseBox', sub: 'Call GillaFuseBox.MakeFuse on the fuse boxes', act: () => spawnFuse() },
+        { t: 'act', na: true, label: 'Load Cave & Backrooms', sub: 'Needs native scene loading' }
+      ]
+    };
   }
-  function pSet() {
-    header('SETTINGS', true);
-    viewport(-0.005, VIEW_H);
-    drawRows([
-      { label: 'THEME: ' + (S.theme === 'dark' ? 'DARK' : 'LIGHT'), act: () => { S.theme = S.theme === 'dark' ? 'light' : 'dark'; refresh(); } },
-      { label: 'PANEL SMALL', act: () => { setPanelScale(1); } },
-      { label: 'PANEL LARGE', act: () => { setPanelScale(1.4); } },
-      { label: 'RECENTER PANEL', act: () => { if (placePanel()) say('recentered'); else bad('camera'); refresh(); } },
-      { label: 'INPUT: ' + BSRC, act: () => say('input ' + BSRC) },
-      { label: 'RESCAN CLASSES', act: () => { refreshImages(); say('classes ' + candidates().length); refresh(); } },
-      { label: 'PANIC', act: () => panic(), danger: true },
-      { label: 'UNLOAD', act: () => globalThis.__GILLAMENU.dispose(), danger: true }
-    ]);
-    arrows();
+  function pPhysics() {
+    return {
+      title: 'Physics Mods',
+      rows: [
+        { t: 'sec', label: 'TRACERS' },
+        { t: 'tog', id: 'montracers', label: 'Monster Tracers (Red)', sub: 'Red lines to every monster' },
+        { t: 'tog', id: 'monpillars', label: 'Monster ESP Pillars', sub: 'Red pillars above monsters' },
+        { t: 'tog', id: 'rigtracers', label: 'Player & Rig Tracers', sub: 'Cyan lines to players and rigs' },
+        { t: 'tog', id: 'oretracers', label: 'Ore & Crystal Tracers', sub: 'Orange lines to ore nodes' },
+        { t: 'sec', label: 'LIGHT' },
+        { t: 'tog', id: 'fullbright', label: 'Fullbright + No Fog', sub: 'Bright light and no fog', act: () => toggleLightAct() },
+        { t: 'tog', id: 'sonar', label: 'Sonar Wallhack Pulse', sub: 'White pulse lines to every target', act: () => { S.sonarNext = 0; S.sonarUntil = 0; } },
+        { t: 'sec', label: 'WORLD' },
+        { t: 'act', label: 'Time Slow 0.3', sub: 'Slow the game clock', act: () => timeScale(0.3) },
+        { t: 'act', label: 'Time Fast 2.0', sub: 'Speed up the game clock', act: () => timeScale(2.0) },
+        { t: 'act', label: 'Time Normal 1.0', sub: 'Reset the game clock', act: () => timeScale(1.0) }
+      ]
+    };
   }
   function dumpClasses() {
     const cs = candidates();
@@ -2840,61 +4931,209 @@
     }
     say('dumped ' + cs.length);
   }
-  function pOwner() {
-    header('OWNER', true);
-    viewport(-0.005, VIEW_H);
-    drawRows([
-      { t: 'tog', label: 'OWNER MENU', id: 'ownmenu', act: (on) => ownerMenuToggle(on) },
-      { t: 'tog', label: 'OWNER ROOM', id: 'ownroom', act: (on) => ownerRoomToggle(on) },
-      { label: 'OPEN OWNER MENU', act: () => { ownerMenuToggle(true); refresh(); } },
-      { label: 'REFRESH OWNER ROOM', act: () => { ownerRoomToggle(true); refresh(); } },
-      { label: 'ADD COINS', act: () => { grantDev('AddCoins', 'coins'); refresh(); } },
-      { label: 'ADD BOLTS', act: () => { grantDev('AddBolts', 'bolts'); refresh(); } },
-      { t: 'tog', label: 'FREE SHOP', id: 'freeshop', act: (on) => freeShopToggle(on) },
-      { label: 'RESTORE OWNER+PREFS', act: () => { const pn = resetOwner(); say('owner reset' + (pn ? ' p' + pn : '')); refresh(); } },
-      { label: 'DUMP HOOKS', act: () => dumpHooks() },
-      { label: 'COPY LAST HOOKS', act: () => copyLastHooks() },
-      { label: 'PANIC', act: () => panic(), danger: true }
-    ]);
-    arrows();
+  function turnOff(id) {
+    const offAct = {
+      noclip: () => { S.toggles.noclip = false; applyNoclip(false); },
+      plat: () => { S.toggles.plat = false; dropPlatforms(); },
+      longarms: () => { S.toggles.longarms = false; restoreArmStretch(); },
+      gravlow: () => gravLowAct(false),
+      gravzero: () => gravZeroAct(false),
+      speedboost: () => setSpeedPreset('normal'),
+      mega: () => setSpeedPreset('normal'),
+      supermode: () => applySuperMode(false),
+      superjump: () => superJumpToggle(false),
+      ore1hit: () => { S.toggles.ore1hit = false; if (!S.toggles.superpick) restoreOneHit(); },
+      superpick: () => { S.toggles.superpick = false; if (!S.toggles.ore1hit) restoreOneHit(); },
+      grabreach: () => grabReachToggle(false),
+      pvp: () => pvpToggle(false),
+      voice: () => voiceBoost(false),
+      godmode: () => godModeToggle(false),
+      ownmenu: () => ownerMenuToggle(false),
+      ownroom: () => ownerRoomToggle(false),
+      unlockcos: () => unlockCosmetics(false),
+      freeshop: () => freeShopToggle(false),
+      dynfast: () => { S.toggles.dynfast = false; restoreDynamite(); },
+      punch: () => punchToggle(false),
+      freezemon: () => { S.toggles.freezemon = false; restoreFrozen(); },
+      esp: () => { S.toggles.esp = false; restoreEsp(); },
+      nametags: () => { S.toggles.nametags = false; clearTags(); },
+      cavedark: () => { S.toggles.cavedark = false; toggleLightAct(); },
+      fullbright: () => { S.toggles.fullbright = false; toggleLightAct(); },
+      headlamp: () => { S.toggles.headlamp = false; restoreHeadlamp(); }
+    };
+    if (offAct[id]) { offAct[id](); say('off ' + (TOG_LABEL[id] || id)); if (S.open && !S.dead) refresh(); return; }
+    if (S.toggles[id]) {
+      S.toggles[id] = false;
+      if (GUN_IDS.indexOf(id) >= 0) S.gunHold = null;
+      say('off ' + (TOG_LABEL[id] || id));
+      if (S.open && !S.dead) refresh();
+    }
   }
-  function pDiag() {
-    header('DIAG', true);
-    viewport(-0.005, VIEW_H);
-    drawRows([
-      { label: 'DUMP HOOKS', act: () => dumpHooks() },
-      { label: 'COPY LAST HOOKS', act: () => copyLastHooks() },
-      { label: 'DUMP CLASSES', act: () => dumpClasses() },
-      { label: 'DUMP TARGETS', act: () => {
-        const list = targets(true);
-        send('[gilla] targets=' + list.length);
-        for (const it of list.slice(0, 12)) send('[gilla:target] ' + it.name + ' class=' + it.cn);
-        say('targets ' + list.length);
-      } },
-      { label: 'REPORT STATUS', act: () => {
-        const cs = candidates();
-        send('[gilla] status input=' + BSRC + ' classes=' + cs.length + ' root=' + !!ensureRoot() + ' rb=' + !!playerRb() + ' targets=' + targets(true).length + ' esp=' + (S.tinted.size) + ' tags=' + S.tags.size + ' noclip=' + S.noclipCols.length);
-        say('reported');
-      } },
-      { label: 'RESCAN CLASSES', act: () => { refreshImages(); S.tgtAt = 0; const c = candidates().length; say('classes ' + c); refresh(); } },
-      { label: 'PANIC', act: () => panic(), danger: true },
-      { label: 'UNLOAD', act: () => globalThis.__GILLAMENU.dispose(), danger: true }
-    ]);
-    arrows();
+  function pPlayer() {
+    return {
+      title: 'Player Mods',
+      rows: [
+        { t: 'sec', label: 'SURVIVAL' },
+        { t: 'tog', id: 'godmode', label: 'Godmode (No Death)', sub: 'Set the GillaDevTools GodMode field', act: (on) => godModeToggle(on) },
+        { t: 'tog', id: 'antioom', label: 'Anti-OOM / Anti-Pit', sub: 'Return to your last safe spot on a deep fall' },
+        { t: 'tog', id: 'ownmenu', label: 'Unlock Built-In Menu', sub: 'Grant owner tools and open the owner menu', act: (on) => ownerMenuToggle(on) },
+        { t: 'tog', id: 'unlockcos', label: 'Unlock All Cosmetics', sub: 'Call the game UnlockAllSkins hook', act: (on) => unlockCosmetics(on) },
+        { t: 'act', label: '+10,000 Level XP', sub: 'Call GillaDevTools.SetLevel', act: () => {
+          const kd = kcls('GillaDevTools');
+          const mm = kd ? G.meth(kd, 'SetLevel', 1) : null;
+          if (!mm) { bad('level xp'); return; }
+          const cur = gcall(kd, 'get_Level', 0);
+          const lv = (cur && cur.ok && cur.r && !cur.r.isNull()) ? G.int(cur.r) : 0;
+          G.callSafe(mm, null, [numArg(mm, 0, lv + 10000)]);
+          if (LAST_THREW) { const ins = instancesOf(kd); if (ins.length) G.callSafe(mm, ins[0], [numArg(mm, 0, lv + 10000)]); }
+          if (LAST_THREW) bad('level xp'); else say('level +10000');
+        } },
+        { t: 'act', label: 'Complete & Claim Quests', sub: 'Call the GillaQuests Claim hooks', act: () => actQuests() },
+        { t: 'tog', id: 'ownroom', label: 'Bypass Staff / Key Doors', sub: 'Open staff-only proximity doors', act: (on) => ownerRoomToggle(on) },
+        { t: 'tog', id: 'superpick', label: 'Super Pickaxe & 1-Hit', sub: 'Set the pickaxe hitsPerOre field to 1', act: (on) => { S.oneHitAt = 0; if (!on && !S.toggles.ore1hit) restoreOneHit(); } },
+        { t: 'tog', id: 'dynfast', label: 'Infinite / Fast Dynamite', sub: 'Short dynamite fuse time', act: (on) => {
+          S.dynAt = 0; if (!on) restoreDynamite(); say(on ? 'fast dynamite on' : 'fast dynamite off');
+        } },
+        { t: 'tog', id: 'grabreach', label: 'Big Grab Reach (4x)', sub: 'Make the hand grab colliders 4x bigger', act: (on) => grabReachToggle(on) },
+        { t: 'tog', id: 'punch', label: 'Punch Everywhere', sub: 'Grant the punch power everywhere', act: (on) => punchToggle(on) },
+        { t: 'tog', id: 'swimb', label: 'Clear Water & Swim Boost', sub: 'Float up while GillaCaveWater says you are in water', act: (on) => { S.swimAt = 0; say(on ? 'swim boost on' : 'swim boost off'); } },
+        { t: 'act', label: 'Shatter All Glass', sub: 'Call DropShards on every glass pane', act: () => {
+          const kg = kcls('GillaGlass');
+          if (!kg) { bad('glass'); return; }
+          const list = instancesOf(kg);
+          const ms = classMethodList(kg);
+          let mm = null;
+          for (let i = 0; i < ms.length; i++) {
+            const c = ms[i];
+            if (c.argc === 0 && /^(DropShards|Break|Shatter|Smash)$/i.test(c.name)) { mm = c.mm; break; }
+          }
+          if (!list.length || !mm) { bad('glass'); return; }
+          let n = 0;
+          for (let i = 0; i < list.length; i++) { G.callSafe(mm, list[i], []); if (!LAST_THREW) n++; }
+          say(n ? ('shattered ' + n) : 'n/a glass');
+        } },
+        { t: 'act', label: 'Toggle Native Freecam', sub: 'Enter or leave the game freecam', act: () => freecamToggle() },
+        { t: 'act', label: 'Mute All Boomboxes', sub: 'Mute every GillaBoombox in the map', act: () => muteBoomboxes() },
+        { t: 'tog', id: 'pvp', label: 'Sandbox PvP Everywhere', sub: 'Move and enlarge the GillaSandbox PvP zone', act: (on) => pvpToggle(on) },
+        { t: 'tog', id: 'voice', label: 'Voice Boost (3.5x)', sub: 'Raise GillaVoiceVolume percent to 350', act: (on) => voiceBoost(on) },
+        { t: 'sec', label: 'HOST' },
+        { t: 'tog', id: 'freeshop', label: 'Free Shop', sub: 'Set the FreeShop field', act: (on) => freeShopToggle(on) },
+        { t: 'act', label: 'Restore Owner + Prefs', sub: 'Undo owner grants and saved coin edits', act: () => {
+          const pn = resetOwner(); say('owner reset' + (pn ? ' p' + pn : '')); refresh();
+        } }
+      ]
+    };
   }
-  const PAGES = { home: pHome, move: pMove, esp: pEsp, players: pPlayers, world: pWorld, owner: pOwner, set: pSet, diag: pDiag };
-  function go(p) { S.page = p; S.scroll = 0; refresh(); }
+  function pItems() {
+    const pa = Number(S.aimPitch) || 0, ya = Number(S.aimYaw) || 0;
+    return {
+      title: 'Item Mods',
+      rows: [
+        { t: 'sec', label: 'CLIENT' },
+        { t: 'act', label: 'Super Mode: ' + (S.supermode ? 'ON' : 'OFF'), sub: 'Turn on the main cheats together', act: () => applySuperMode(!S.supermode) },
+        { t: 'cyc', label: 'Fly Speed: ' + (Number(S.flySpeed) || 11), pill: String(Number(S.flySpeed) || 11), sub: 'Speed for 6DoF fly and jetpack', act: () => {
+          const opts = [6, 11, 18, 26];
+          const i = opts.indexOf(Number(S.flySpeed) || 11);
+          S.flySpeed = opts[(i + 1) % opts.length];
+          say('fly speed ' + S.flySpeed);
+          refresh();
+        } },
+        { t: 'sec', label: 'POINTER' },
+        { t: 'act', label: 'Pointer Pitch Up (+4)', sub: 'Tilt the menu pointer up 4 degrees', act: () => aimNudge(4, 0) },
+        { t: 'act', label: 'Pointer Pitch Dn (-4)', sub: 'Tilt the menu pointer down 4 degrees', act: () => aimNudge(-4, 0) },
+        { t: 'act', label: 'Pointer Yaw Left (-4)', sub: 'Turn the menu pointer left 4 degrees', act: () => aimNudge(0, -4) },
+        { t: 'act', label: 'Pointer Yaw Right (+4)', sub: 'Turn the menu pointer right 4 degrees', act: () => aimNudge(0, 4) },
+        { t: 'act', label: 'Reset Aim (P:' + pa + ' Y:' + ya + ')', sub: 'Reset the pointer aim and recenter the panel', act: () => {
+          S.aimPitch = 0; S.aimYaw = 0;
+          if (placePanel()) say('aim reset'); else bad('camera');
+          refresh();
+        } },
+        { t: 'act', na: true, label: 'Mount: Left Wrist', sub: 'Panel stays fixed in world space' },
+        { t: 'sec', label: 'HELP' },
+        { t: 'act', label: 'Replay Tutorial / Help', sub: 'How Golden Client works', act: () => go('help') },
+        { t: 'act', label: 'Open Settings', sub: 'Theme, panel size, input and diagnostics', act: () => go('set') }
+      ]
+    };
+  }
+  function pSet() {
+    const acc = ACCENTS[S.accent] || ACCENTS[0];
+    return {
+      title: 'Settings',
+      rows: [
+        { t: 'sec', label: 'LOOK' },
+        { t: 'cyc', label: 'Theme: ' + (S.theme === 'dark' ? 'Dark' : 'Light'), pill: S.theme === 'dark' ? 'DARK' : 'LIGHT', sub: 'Matches the Golden Eyes app', act: () => { S.theme = S.theme === 'dark' ? 'light' : 'dark'; refresh(); } },
+        { t: 'cyc', label: 'Accent: ' + acc.name, pill: acc.name, sub: 'App accent color', act: () => { S.accent = (S.accent + 1) % ACCENTS.length; refresh(); } },
+        { t: 'cyc', label: 'Text Size: ' + (S.tsize ? 'Large' : 'Normal'), pill: S.tsize ? 'LARGE' : 'NORMAL', sub: 'Menu text size', act: () => { S.tsize = S.tsize ? 0 : 1; refresh(); } },
+        { t: 'cyc', label: 'Panel Size: ' + (S.panelScale > 1.1 ? 'Large' : 'Standard'), pill: S.panelScale > 1.1 ? 'LARGE' : 'STD', sub: 'World panel scale', act: () => { setPanelScale(S.panelScale > 1.1 ? 1 : 1.4); refresh(); } },
+        { t: 'act', label: 'Recenter Panel', sub: 'Put the panel back in front of you', act: () => { if (placePanel()) say('recentered'); else bad('camera'); refresh(); } },
+        { t: 'sec', label: 'INPUT' },
+        { t: 'act', label: 'Input: ' + BSRC, sub: 'Controller input source', act: () => say('input ' + BSRC) },
+        { t: 'sec', label: 'DIAGNOSTICS' },
+        { t: 'act', label: 'Dump Hooks', sub: 'Save game classes and hooks to a file', act: () => dumpHooks() },
+        { t: 'act', label: 'Copy Last Hooks', sub: 'Copy the last hook dump', act: () => copyLastHooks() },
+        { t: 'act', label: 'Dump Classes', sub: 'Send class names to the log', act: () => dumpClasses() },
+        { t: 'act', label: 'Dump Targets', sub: 'List current target players', act: () => {
+          const list = targets(true);
+          send('[gilla] targets=' + list.length);
+          for (const it of list.slice(0, 12)) send('[gilla:target] ' + it.name + ' class=' + it.cn);
+          say('targets ' + list.length);
+        } },
+        { t: 'act', label: 'Report Status', sub: 'Send menu state to the log', act: () => {
+          const cs = candidates();
+          send('[gilla] status input=' + BSRC + ' classes=' + cs.length + ' root=' + !!ensureRoot() + ' rb=' + !!playerRb() + ' targets=' + targets(true).length + ' esp=' + (S.tinted.size) + ' tags=' + S.tags.size + ' noclip=' + S.noclipCols.length + ' state=' + hookState());
+          say('reported');
+        } },
+        { t: 'act', label: 'Rescan Classes', sub: 'Reload the game class list', act: () => { refreshImages(); S.tgtAt = 0; const c = candidates().length; say('classes ' + c); refresh(); } },
+        { t: 'sec', label: 'DANGER' },
+        { t: 'act', danger: true, label: 'Panic', sub: 'Turn every mod off and restore', act: () => panic() },
+        { t: 'act', danger: true, label: 'Unload', sub: 'Remove Golden Client from the game', act: () => globalThis.__GILLAMENU.dispose() },
+        { t: 'note', label: 'Golden Client ' + VERSION + ' · WVR menu port for Gilla' }
+      ]
+    };
+  }
+  function pActive() {
+    const rows = [{ t: 'sec', label: 'ENABLED MODS' }];
+    const ids = Object.keys(S.toggles);
+    let n = 0;
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      if (!S.toggles[id]) continue;
+      n++;
+      rows.push({ t: 'act', label: TOG_LABEL[id] || id, sub: 'Tap to turn off', pill: 'OFF', act: () => turnOff(id) });
+    }
+    if (!n) rows.push({ t: 'note', label: 'No mods are on. Open a category and turn some on.' });
+    return { title: 'Enabled Mods', rows: rows };
+  }
+  function pHelp() {
+    return {
+      title: 'Help',
+      rows: [
+        { t: 'sec', label: 'HOW TO USE' },
+        { t: 'note', label: 'Start / X opens and closes Golden Client.' },
+        { t: 'note', label: 'Point at a card and press RT / A to use it.' },
+        { t: 'note', label: 'Hold LG or RG to scroll the list.' },
+        { t: 'note', label: 'Press both sticks together to panic.' },
+        { t: 'sec', label: 'PAGES' },
+        { t: 'note', label: 'HOME has every mod category.' },
+        { t: 'note', label: 'MOVE, VISUAL, PLAYER and SETTINGS are on the bottom bar.' },
+        { t: 'note', label: 'ENABLED MODS shows every mod that is on.' },
+        { t: 'note', label: 'Rows with N/A are WVR mods that need native code.' },
+        { t: 'sec', label: 'NOTES' },
+        { t: 'note', label: 'Golden Client ' + VERSION + ' · WVR menu port for Gilla.' },
+        { t: 'note', label: 'All hooks use Gilla game classes and redraw each tick.' }
+      ]
+    };
+  }
+  const PAGES = { home: pHome, move: pMove, morph: pMorph, visual: pVisual, lab: pLab, physics: pPhysics, player: pPlayer, items: pItems, set: pSet, active: pActive, help: pHelp };
+  function go(p) { S.page = p; S.scroll = 0; S.hover = -1; refresh(); }
 
   // ------------------------------------------------------------------- render
   function hoverPaint() {
     for (let i = 0; i < S.rows.length; i++) {
       const r = S.rows[i];
-      const want = i === S.hover ? T().hot : r.base;
-      if (r.hot !== want) { r.hot = want; tint(r, want, 1); }
-      if (r.lbl) {
-        const fg = want === T().accent ? T().bg : (r.danger ? '#FFFFFF' : T().ink);
-        if (r.fg !== fg) { r.fg = fg; tcol(r.lbl, fg); }
-      }
+      if (!r.inner) continue;
+      const want = i === S.hover ? r.hot : r.base;
+      if (r.hotNow !== want) { r.hotNow = want; tint(r.inner, want, 1); }
     }
   }
   function render() {
@@ -2902,12 +5141,20 @@
     tint(S.bg, T().bg, 0.97);
     clearTracked();
     S.content = S.panel.t;
-    (PAGES[S.page] || pHome)();
-    S.content = S.panel.t;
-    footer();
+    S.viewTop = PH / 2 - 0.106;
+    S.viewBot = -PH / 2 + 0.066;
+    const T_ = T();
+    const page = (PAGES[S.page] || pHome)();
+    uText(String(page.title || '').slice(0, 34), tfs(30), T_.ink, -PW / 2 + 0.012, 0.156, 0.003, 3, 0);
+    uBar(-PW / 2 + 0.012, 0.132, 0.034, 0.002, T_.accent, 1, 0.003, 'gc_headline');
+    drawNav();
+    drawRows(page.rows || []);
+    arrows();
+    drawTopBar();
     hoverPaint();
   }
   function refresh() { if (!S.dead) render(); }
+
   function setPanelScale(v) {
     S.panelScale = v;
     if (S.panel) G.callSafe(m.scale, S.panel.t, [G.vec(v, v, v)]);
@@ -2916,7 +5163,7 @@
 
   // --------------------------------------------------------------------- pick
   function pickFrom(src) {
-    const o = posOfT(src), f = fwdOf(src);
+    const o = posOfT(src), f = aimedDir(src);
     const pt = S.panel.t;
     const p = posOfT(pt), n = fwdOf(pt);
     const den = n.x * f.x + n.y * f.y + n.z * f.z;
@@ -2930,6 +5177,7 @@
     const ly = (dx * uu.x + dy * uu.y + dz * uu.z) / sc;
     for (let i = 0; i < S.rows.length; i++) {
       const w = S.rows[i];
+      if (!(w.w > 0) || !(w.h > 0)) continue;
       if (Math.abs(lx - w.x) <= w.w / 2 && Math.abs(ly - w.y) <= w.h / 2) return { i: i, lx: lx };
     }
     return { i: -1, lx: lx };
@@ -2945,7 +5193,7 @@
     const c = camT();
     if (!c) return false;
     const o = posOfT(c), f = fwdOf(c);
-    G.callSafe(m.setPos, S.panel.t, [G.vec(o.x + f.x * 0.42, o.y + f.y * 0.42, o.z + f.z * 0.42)]);
+    G.callSafe(m.setPos, S.panel.t, [G.vec(o.x + f.x * 0.62, o.y + f.y * 0.62, o.z + f.z * 0.62)]);
     if (LAST_THREW) return false;
     G.callSafe(m.setFwd, S.panel.t, [G.vec(f.x, f.y, f.z)]);
     return !LAST_THREW;
@@ -2955,18 +5203,38 @@
   function panic() {
     try { applyNoclip(false); } catch (e) {}
     try { dropPlatforms(); } catch (e) {}
+    try { restoreArmStretch(); } catch (e) {}
+    try { restoreApeScale(); } catch (e) {}
+    try { restoreFrozen(); } catch (e) {}
+    try { restoreDynamite(); } catch (e) {}
+    try { restoreHeadlamp(); } catch (e) {}
+    try { applyLightState(false, true); } catch (e) {}
+    try { clearAllLines(); } catch (e) {}
+    try { freecamLeave(true); } catch (e) {}
     try { if (m.ts) G.callSafe(m.ts, null, [G.f32(1)]); } catch (e) {}
-    S.toggles = {};
-    S.gravMode = 'normal';
-    try { applyGravity(true); } catch (e) {}
     try { restoreEsp(); } catch (e) {}
     try { clearTags(); } catch (e) {}
     try { resetOwner(); } catch (e) {}
+    try { restorePunch(); } catch (e) {}
+    try { restoreOneHit(); } catch (e) {}
+    try { restoreGrabReach(); } catch (e) {}
+    try { restorePvp(); } catch (e) {}
+    try { restoreVoice(); } catch (e) {}
+    try { clearSpawned(); } catch (e) {}
+    try { restoreSuperJump(); } catch (e) {}
+    S.toggles = { antioom: false };
     try { resetSpeed(); } catch (e) {}
-    S.jump = 1;
-    S.sel = ''; S.checkpoint = null; S.noclipKey = ''; S.noclipCols = []; S.platAt = 0; S.tgtAt = 0;
+    try { resetMove(); } catch (e) {}
+    S.toggles = { antioom: false };
+    S.portal = null;
+    S.flySpeed = 11; S.armReach = 2.5; S.armWarned = false;
+    S.antiPos = null; S.antiAt = 0; S.fxAt = 0; S.sonarNext = 0; S.sonarUntil = 0; S.linesAt = {};
+    S.hands = null; S.handsKey = ''; S.handsAt = 0; S.armSync = {}; S.armOn = false; S.armKey = ''; S.armAt = 0;
+    S.gunHold = null; S.aimPitch = 0; S.aimYaw = 0; S.oneHitFd = null; S.oneHitAt = 0; S.swimAt = 0;
+    S.checkpoint = null; S.noclipKey = ''; S.noclipCols = []; S.platAt = 0; S.tgtAt = 0;
+    S.supermode = false; S.speedOut = null;
     say('panic');
-    if (S.open) refresh();
+    if (S.open && !S.dead) refresh();
   }
 
   // --------------------------------------------------------------------- tick
@@ -2981,6 +5249,7 @@
       S.open = !S.open;
       S.scroll = 0;
       S.clickAt = 0;
+      S.hover = -1;
       if (S.open) {
         if (!ensurePanel()) {
           S.open = false;
@@ -2996,6 +5265,7 @@
       } else {
         S.hold = false; S.dragKey = null;
         clearTracked();
+        S.statusTop = null;
         setActive(S.panel, false);
       }
     }
@@ -3008,38 +5278,51 @@
       if (click && !S.hold && p.i >= 0) {
         const row = S.rows[p.i];
         if (row) {
-          if (row.kind === 'sld') S.dragKey = row.key;
-          else if (now - S.clickAt > CLICK_MS) {
+          if (row.kind === 'sld' && row.def) S.dragKey = row.def.key;
+          else if (row.act && now - S.clickAt > CLICK_MS) {
             S.clickAt = now;
-            if (row.act) { try { row.act(); } catch (e) { reportErr(e); } }
+            try { row.act(); } catch (e) { reportErr(e); }
             if (S.dead) return;
           }
         }
       }
       if (click && S.dragKey && !isNaN(p.lx)) {
         let row = null;
-        for (const r of S.rows) if (r.kind === 'sld' && r.key === S.dragKey) { row = r; break; }
-        if (row) {
-          const frac = clamp((p.lx - (row.x - row.w / 2)) / row.w, 0, 1);
-          const fw = Math.max(row.barW * frac, 0.004);
-          if (row.fill) {
-            G.callSafe(m.scale, row.fill.t, [G.vec(fw, 0.005, 1)]);
-            G.callSafe(m.setLpos, row.fill.t, [G.vec(row.x - row.w / 2 + 0.007 + fw / 2, row.y - 0.007, -0.003)]);
+        for (const r of S.rows) if (r.kind === 'sld' && r.def && r.def.key === S.dragKey) { row = r; break; }
+        if (row && row.sld) {
+          const frac = clamp((p.lx - row.sld.x0) / row.sld.barW, 0, 1);
+          const fw = Math.max(row.sld.barW * frac, 0.004);
+          if (row.sld.fill) {
+            G.callSafe(m.scale, row.sld.fill.t, [G.vec(fw, 0.006, 1)]);
+            G.callSafe(m.setLpos, row.sld.fill.t, [G.vec(row.sld.x0 + fw / 2, row.sld.y, -0.005)]);
           }
-          if (row.act) { try { row.act(frac); } catch (e) { reportErr(e); } }
-          if (row.tx && row.tx.tm && row.fmt) G.callSafe(m.tText, row.tx.tm, [jstr(row.fmt(frac))]);
+          if (row.def.act) { try { row.def.act(frac); } catch (e) { reportErr(e); } }
+          if (row.vtx && row.vtx.tm) G.callSafe(m.tText, row.vtx.tm, [jstr(row.def.fmt ? row.def.fmt(frac) : Math.round(frac * 100) + '%')]);
+          if (!S.open || S.dead) return;
         }
       }
       S.hold = click;
-      if (!click) S.dragKey = null;
+      if (!click) {
+        if (S.dragKey) { S.dragKey = null; if (S.open && !S.dead) refresh(); }
+      }
+
+      if (!click && now - (S.scrollAt || 0) >= 140) {
+        const up = held('lg'), dn = held('rg');
+        if (up || dn) {
+          S.scrollAt = now;
+          const ns = clamp(S.scroll + (dn ? STEP : -STEP), 0, S.maxScroll);
+          if (ns !== S.scroll) { S.scroll = ns; refresh(); }
+        }
+      }
+      if (now - (S.statusTickAt || 0) >= 350) {
+        S.statusTickAt = now;
+        topStatusNow();
+      }
     } else {
       S.hold = false;
       S.dragKey = null;
     }
 
-    if (S.open && S.status && now - S.statusAt >= 2600 && S.footShown !== S.footDefault) {
-      footText(S.footDefault);
-    }
     if (now - (S.panicAt || 0) >= 90) {
       S.panicAt = now;
       const ls = held('lstick'), rs = held('rstick');
@@ -3049,26 +5332,36 @@
   }
   function tickMods() {
     const now = Date.now();
-    if (S.toggles.fly && !S.open) {
-      const root = ensureRoot();
-      if (root && held('rg')) {
-        const cam = camT();
-        if (cam) {
-          const dt = deltaTime();
-          const f = fwdOf(cam), p = posOfT(root);
-          const sp = FLY_SPEED * (1 + (S.speed - 1) * 0.5) * dt;
-          G.callSafe(m.setPos, root, [G.vec(p.x + f.x * sp, p.y + f.y * sp, p.z + f.z * sp)]);
-          const rb = playerRb();
-          if (rb && m.vel) G.callSafe(m.vel, rb, [G.vec(0, 0, 0)]);
-        }
-      }
+    const closed = !S.open;
+    if (closed) {
+      if (S.toggles.fly6) flyTick('lt'); else flyLt = held('lt');
+      if (S.toggles.jetpack) flyTick('rg'); else flyRg = held('rg');
+      if (S.toggles.grapple && !(S.toggles.fly6 && held('lt'))) tickGrapple();
+      if (S.toggles.portals) tickPortals();
+    } else {
+      S.keys.portL = held('lt');
+      S.keys.portR = held('rt');
+      flyLt = false; flyRg = false;
     }
+    try { tickGuns(now, closed); } catch (e) { reportErr(e); }
     if (S.gravMode !== 'normal' || (S.gravApplied && S.gravApplied !== 'normal')) applyGravity(false);
     tickNoclip();
     try { tickOwner(now); } catch (e) { reportErr(e); }
-    if (S.toggles.glide) tickGlide();
+    if (S.toggles.glide && closed) tickGlide();
     if (S.speed > 1.001 || S.speedApplied > 1.001) tickSpeed();
-    if (S.toggles.plat) platformTick(now);
+    if (S.toggles.plat && closed && (held('lg') || held('rg'))) platformTick(now);
+    try { tickLongArms(now); } catch (e) { reportErr(e); }
+    try { tickLight(now); } catch (e) { reportErr(e); }
+    try { headLampTick(now); } catch (e) { reportErr(e); }
+    try { monsterFreezeTick(now); } catch (e) { reportErr(e); }
+    try { tickOrbit(now); } catch (e) { reportErr(e); }
+    try { tickSpin(now); } catch (e) { reportErr(e); }
+    try { tickWorldFx(now); } catch (e) { reportErr(e); }
+    try { tickAntiPit(now); } catch (e) { reportErr(e); }
+    try { tickDynamite(now); } catch (e) { reportErr(e); }
+    try { tickSwim(now); } catch (e) { reportErr(e); }
+    try { tickOneHit(now); } catch (e) { reportErr(e); }
+    try { tickReapply(now); } catch (e) { reportErr(e); }
   }
   function tick() {
     if (S.dead) return;
@@ -3088,7 +5381,7 @@
     try { clearTracked(); } catch (e) {}
     try { if (S.bg) kill1(S.bg); } catch (e) {}
     try { if (S.panel) kill1(S.panel); } catch (e) {}
-    S.panel = null; S.bg = null; S.content = null; S.footTx = null;
+    S.panel = null; S.bg = null; S.content = null; S.statusTop = null;
     globalThis.__GILLAMENU = null;
     send('[gilla] unloaded');
   }
@@ -3111,7 +5404,7 @@
   S.tick = setInterval(tick, 33);
   let cs0 = [];
   try { cs0 = candidates(); } catch (e) {}
-  send('[gilla] GILLA ' + VERSION + ' up, input ' + BSRC + ' classes=' + cs0.length + ' ownerHooks=' + (kcls('GillaOwnerTools') ? 'yes' : 'no'));
+  send('[gilla] GOLDEN CLIENT ' + VERSION + ' up, input ' + BSRC + ' classes=' + cs0.length + ' ownerHooks=' + (kcls('GillaOwnerTools') ? 'yes' : 'no'));
   }
 
   boot();

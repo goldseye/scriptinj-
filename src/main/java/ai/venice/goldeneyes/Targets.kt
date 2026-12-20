@@ -88,7 +88,7 @@ internal fun isShellPkg(p: String): Boolean =
         p.startsWith("com.oculus.shellenv") || p.startsWith("com.oculus.panelapp") ||
         p.startsWith("com.oculus.guardian")
 
-private const val FG_CMD =
+internal const val FG_CMD =
     "dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 3; " +
         "dumpsys activity activities 2>/dev/null | grep -E 'mResumedActivity|topResumedActivity' | head -n 3"
 
@@ -134,7 +134,7 @@ private suspend fun foregroundOf(target: String): Pair<Boolean, String> {
 // Waits for a spawned app to show up, then checks that the game and the guard
 // stay alive and that the game is actually in front. If Frida spawn leaves the
 // task behind the shell, it brings that same task forward once.
-internal suspend fun checkSpawned(pkg: String, label: String, logPath: String): SpawnCheck {
+internal suspend fun checkSpawned(pkg: String, label: String, logPath: String, guardPid: String = ""): SpawnCheck {
     var pid = ""
     var w = 0
     while (pid.isBlank() && w < 60) {
@@ -159,7 +159,7 @@ internal suspend fun checkSpawned(pkg: String, label: String, logPath: String): 
         if (front) break
         round++
     }
-    if (alive && !front && other.isNotBlank() && Runtime.injectorPid().isNotBlank()) {
+    if (alive && !front && other.isNotBlank() && Runtime.injectorPidForPkg(pkg).isNotBlank()) {
         Runtime.launch(pkg)
         var r = 0
         while (r < 12) {
@@ -172,7 +172,8 @@ internal suspend fun checkSpawned(pkg: String, label: String, logPath: String): 
             r++
         }
     }
-    val guardAlive = Runtime.injectorPid().isNotBlank()
+    val guardNow = Runtime.injectorPidForPkg(pkg)
+    val guardAlive = guardNow.isNotBlank() && (guardPid.isBlank() || guardNow == guardPid)
     val stillAlive = alive && Runtime.pidAlive(pid)
     if (!stillAlive) {
         val why = runCatching { Runtime.logOf(logPath) }.getOrDefault("").replace('\n', ' ').trim()
@@ -204,16 +205,17 @@ suspend fun spawnAndHide(ctx: Context, t: Target, script: String, stealth: Int, 
         if (!armed.startsWith("ready")) return@withContext armed
 
         Runtime.launchGate.withLock {
-            // one agent at a time, or the old attach keeps a stale process alive
+            // Stop old user scripts only. A live stock guard on another game
+            // stays attached, so its hooks are not left behind in that game.
             Runtime.detach()
-            var old = Runtime.injectorPid()
+            var old = Runtime.userInjectorPid()
             var wait = 0
-            while (old.isNotEmpty() && wait < 15) {
+            while (old.isNotBlank() && wait < 15) {
                 delay(100)
-                old = Runtime.injectorPid()
+                old = Runtime.userInjectorPid()
                 wait++
             }
-            if (old.isNotEmpty()) return@withLock "the old injector did not stop"
+            if (old.isNotBlank()) return@withLock "the old injector did not stop"
 
             val body = guardFor(ctx, t.pkg, t.apk, script, delay, stealth, true)
             val pushed = Runtime.pushText(ctx, SP_SCRIPT, withJavaBridge(ctx, body))
@@ -222,12 +224,27 @@ suspend fun spawnAndHide(ctx: Context, t: Target, script: String, stealth: Int, 
             // Spawn mode stops the app if it is already open, starts it frozen,
             // loads the guard and scripts, then resumes it. This closes the gap
             // where a stock launch reached its first check before an attach.
+            val oldGuard = Runtime.injectorPidForPkg(t.pkg)
+            if (oldGuard.isNotBlank() && Runtime.pidOf(t.pkg).isBlank()) {
+                // The game is closed. Remove a stale guard before a new spawn,
+                // so the old injector is not taken for the new guard.
+                Runtime.killGuardForPkg(t.pkg)
+                var w2 = 0
+                while (Runtime.injectorPidForPkg(t.pkg).isNotBlank() && w2 < 15) {
+                    delay(100)
+                    w2++
+                }
+                if (Runtime.injectorPidForPkg(t.pkg).isNotBlank()) {
+                    return@withLock "the old guard did not stop"
+                }
+            }
             Runtime.spawnWithScript(t.pkg, SP_SCRIPT, SP_LOG)
             var alive = ""
             var n = 0
             while (alive.isBlank() && n < 60) {
                 delay(300)
-                alive = Runtime.injectorPid()
+                val now = Runtime.injectorPidForPkg(t.pkg)
+                alive = if (now != oldGuard) now else ""
                 n++
             }
             val log = Runtime.logOf(SP_LOG).replace('\n', ' ').trim()
@@ -235,7 +252,9 @@ suspend fun spawnAndHide(ctx: Context, t: Target, script: String, stealth: Int, 
                 return@withLock "injector failed" + if (log.isBlank()) "" else ": ${log.take(240)}" +
                     " (without root use patch a game instead)"
             }
-            val check = checkSpawned(t.pkg, t.label, SP_LOG)
+            val spawnedPid = Runtime.pidOf(t.pkg)
+            if (spawnedPid.isNotBlank()) StockGuard.markJavaHooked(ctx, t.pkg, spawnedPid)
+            val check = checkSpawned(t.pkg, t.label, SP_LOG, alive)
             if (!check.ok) return@withLock check.msg
             val nowLog = Runtime.logOf(SP_LOG).replace('\n', ' ').trim()
             check.msg + if (nowLog.isBlank()) "" else " (${nowLog.take(160)})"

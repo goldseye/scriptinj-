@@ -102,7 +102,7 @@ object GameCleanup {
      */
     internal fun startFallback(ctx: Context) {
         val app = ctx.applicationContext
-        var old: Job? = null
+        var old: Job?
         synchronized(fallbackLock) {
             // Replace an old loop so a new session never lands in its idle
             // shutdown window and loses cleanup.
@@ -142,6 +142,8 @@ object GameCleanup {
 internal class CleanupEngine(private val appCtx: Context) {
     private data class FiProc(val pid: String, val targetPid: String, val targetPkg: String, val script: String)
 
+    private fun sq(s: String): String = "'" + s.replace("'", "'\\''") + "'"
+
     private fun argOf(cmd: String, flag: String): String =
         Regex("(?:^|\\s)" + Regex.escape(flag) + "\\s+(\\S+)").find(cmd)?.groupValues?.getOrNull(1) ?: ""
 
@@ -178,9 +180,16 @@ internal class CleanupEngine(private val appCtx: Context) {
         return if (Wireless.validPackageName(pkg)) pkg else ""
     }
 
-    private suspend fun killInjector(pid: String) {
+    private suspend fun killInjector(fi: FiProc) {
+        val pid = fi.pid
         if (!pid.matches(Regex("[0-9]{1,7}"))) return
-        Runtime.shell("kill -9 $pid 2>/dev/null; echo")
+        // Check the command line again before kill, so a reused process id or
+        // a different injector is never killed by mistake.
+        val scriptCheck = if (fi.script.isNotBlank()) " && echo \"\$C\" | grep -qF " + sq(fi.script) else ""
+        Runtime.shell(
+            "C=\$(tr '\\0' ' ' < /proc/$pid/cmdline 2>/dev/null); " +
+                "echo \"\$C\" | grep -q '[.]fi'$scriptCheck && kill -9 $pid 2>/dev/null; echo"
+        )
     }
 
     /** True only when the stop marker was sent or the live file was removed. */
@@ -264,26 +273,34 @@ internal class CleanupEngine(private val appCtx: Context) {
         var active = if (pendingWaiting) 1 else 0
         for (fi in injectors) {
             val key = "fi:${fi.pid}"
+            val guardOnly = fi.script == StockGuard.SCRIPT
             if (fi.targetPid.isNotBlank()) {
                 if (!Runtime.pidAlive(fi.targetPid)) {
-                    killInjector(fi.pid)
+                    killInjector(fi)
                     miss.remove(key)
                     continue
                 }
+                // Gilla keeps every injector while its process lives: its GOT
+                // hooks leave raw callbacks if the agent dies. A stock guard
+                // also stays while its game runs, even off screen.
                 val pkg = pkgOfPid(fi.targetPid)
-                if (pkg.isNotEmpty() && switchedAway(pkg, vis, key, miss, ctx.packageName)) {
-                    killInjector(fi.pid)
-                    miss.remove(key)
-                    continue
+                val keep = guardOnly || pkg == StockGuard.FORCE_SPAWN_PKG
+                if (!keep) {
+                    if (pkg.isNotEmpty() && switchedAway(pkg, vis, key, miss, ctx.packageName)) {
+                        killInjector(fi)
+                        miss.remove(key)
+                        continue
+                    }
+                    active++
                 }
-                active++
+                // Kept injectors need no cleanup work while their game runs.
+                // They exit with the game, so they do not keep this service alive.
             } else if (fi.targetPkg.isNotBlank()) {
-                val guardOnly = fi.script == StockGuard.SCRIPT
                 val pid = Runtime.pidOf(fi.targetPkg)
                 if (pid.isBlank()) {
                     val since = spawnMissingSince.getOrPut(fi.pid) { now }
                     if (now - since > 60000L) {
-                        killInjector(fi.pid)
+                        killInjector(fi)
                         spawnMissingSince.remove(fi.pid)
                         spawnFirstSeen.remove(fi.pid)
                         spawnVisibleSeen.remove(fi.pid)
@@ -295,27 +312,30 @@ internal class CleanupEngine(private val appCtx: Context) {
                     spawnMissingSince.remove(fi.pid)
                     val first = spawnFirstSeen.getOrPut(fi.pid) { now }
                     if (vis.any { it == fi.targetPkg }) spawnVisibleSeen.add(fi.pid)
+                    // Gilla injectors and stock guards stay while the game runs.
+                    val keep = guardOnly || fi.targetPkg == StockGuard.FORCE_SPAWN_PKG
                     if (!spawnVisibleSeen.contains(fi.pid)) {
                         // A cold start needs time before the game window shows. Big
-                        // games can load for a long time. Guard-only stock starts wait
-                        // until the window appears; a mod start gets 60 seconds.
+                        // games can load for a long time. Kept injectors are left
+                        // alone while their process runs; a mod start gets 60
+                        // seconds to show its window.
                         val other = vis.firstOrNull { it != ctx.packageName && it != fi.targetPkg && !isShellPkg(it) }
-                        if (other != null || (!guardOnly && now - first > 60000L)) {
-                            killInjector(fi.pid)
+                        if (!keep && (other != null || now - first > 60000L)) {
+                            killInjector(fi)
                             spawnFirstSeen.remove(fi.pid)
                             miss.remove(key)
                             continue
                         }
-                        active++
+                        if (!keep) active++
                     } else {
-                        if (switchedAway(fi.targetPkg, vis, key, miss, ctx.packageName)) {
-                            killInjector(fi.pid)
+                        if (!keep && switchedAway(fi.targetPkg, vis, key, miss, ctx.packageName)) {
+                            killInjector(fi)
                             spawnFirstSeen.remove(fi.pid)
                             spawnVisibleSeen.remove(fi.pid)
                             miss.remove(key)
                             continue
                         }
-                        active++
+                        if (!keep) active++
                     }
                 }
             } else {

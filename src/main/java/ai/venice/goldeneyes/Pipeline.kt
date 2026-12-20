@@ -167,8 +167,8 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = channelFlow {
             }
             val mf = File(Mods.dir(ctx), raw)
             if (!mf.isFile) throw IllegalStateException("the picked dll mod $raw cannot be found. pick it again on the DLL mods screen.")
-            if (!Mods.isElf(mf)) throw IllegalStateException("$raw is not a Quest mod. pick a .dll or .so file made for Quest.")
             if (mf.length() > Mods.MAX_BYTES) throw IllegalStateException("$raw is too large. the limit is 128 MB.")
+            Mods.problem(mf, raw)?.let { throw IllegalStateException(it) }
             val base = Mods.libName(raw)
             var lib = base
             var n = 2

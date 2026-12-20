@@ -101,8 +101,67 @@ object Runtime {
         }
     }
 
-    private fun firstPid(raw: String): String =
-        raw.trim().split(Regex("\\s+")).firstOrNull { it.isNotEmpty() && it.all { c -> c in '0'..'9' } } ?: ""
+    private data class FiProc(val pid: String, val cmd: String, val start: Long = 0L)
+
+    private fun fiArg(cmd: String, flag: String): String =
+        Regex("(?:^|\\s)" + Regex.escape(flag) + "\\s+(\\S+)").find(cmd)?.groupValues?.getOrNull(1) ?: ""
+
+    private suspend fun injectorList(): List<FiProc> {
+        val out = sh(
+            "for F in \$(pidof .fi 2>/dev/null); do " +
+                "C=\$(tr '\\0' ' ' < /proc/\$F/cmdline 2>/dev/null); " +
+                "S=\$(awk '{print \$22}' /proc/\$F/stat 2>/dev/null); " +
+                "echo \"FI=\$F|\$S|\$C\"; done; echo END"
+        )
+        if (out.lines().none { it.trim() == "END" }) return emptyList()
+        val list = ArrayList<FiProc>()
+        for (raw in out.lines()) {
+            val line = raw.trim()
+            if (!line.startsWith("FI=")) continue
+            val parts = line.substringAfter("FI=").split('|', limit = 3)
+            if (parts.size < 3) continue
+            val fpid = parts[0].trim()
+            if (!fpid.matches(Regex("[0-9]{1,7}"))) continue
+            list += FiProc(fpid, parts[2], parts[1].trim().toLongOrNull() ?: 0L)
+        }
+        return list
+    }
+
+    private suspend fun startTicks(pid: String): Long {
+        if (!pid.matches(Regex("[0-9]{1,7}"))) return 0L
+        return sh("awk '{print \$22}' /proc/$pid/stat 2>/dev/null").trim().toLongOrNull() ?: 0L
+    }
+
+    /** A spawn guard starts just before its game, so an older guard is stale. */
+    private fun spawnGuardForTarget(guardStart: Long, targetStart: Long): Boolean {
+        if (guardStart <= 0L || targetStart <= 0L) return true
+        val diff = targetStart - guardStart
+        return diff in -100L..6000L
+    }
+
+    /** The injector pid that targets this process id, or "" when none does. */
+    internal suspend fun injectorPidForPid(pid: String): String =
+        injectorList().firstOrNull { fiArg(it.cmd, "-p") == pid }?.pid ?: ""
+
+    /** The injector pid that targets this package with Frida spawn or attach, or "". */
+    internal suspend fun injectorPidForPkg(pkg: String): String {
+        val pid = pidOf(pkg)
+        val list = injectorList()
+        val targetStart = if (pid.isNotBlank()) startTicks(pid) else 0L
+        return list.firstOrNull { fi ->
+            if (pid.isNotBlank() && fiArg(fi.cmd, "-p") == pid) true
+            else fiArg(fi.cmd, "-f") == pkg && spawnGuardForTarget(fi.start, targetStart)
+        }?.pid ?: ""
+    }
+
+    /** True for a live stock-game guard injector. It stays while the game runs. */
+    private fun FiProc.isStockGuard(): Boolean = cmd.contains(StockGuard.SCRIPT)
+
+    /** The first user script injector pid, ignoring stock-game guard injectors. */
+    internal suspend fun userInjectorPid(): String =
+        injectorList().firstOrNull { !it.isStockGuard() }?.pid ?: ""
+
+    internal suspend fun userInjectorAlive(): Boolean = userInjectorPid().isNotBlank()
 
     private suspend fun executable(path: String): Boolean =
         sh("test -x '$path' && echo y || echo n") == "y"
@@ -240,12 +299,6 @@ object Runtime {
             .minOrNull()?.toString() ?: ""
     }
 
-    /** The injector process id, or empty when it is not attached. */
-    suspend fun injectorPid(): String = firstPid(sh("pidof .fi 2>/dev/null || echo"))
-
-    /** True while the injector process is still attached. */
-    suspend fun injectorAlive(): Boolean = injectorPid().isNotBlank()
-
     /** True when a process with that id exists. */
     suspend fun pidAlive(pid: String): Boolean {
         if (!pid.matches(Regex("[0-9]{1,7}"))) return false
@@ -271,13 +324,18 @@ object Runtime {
     }
 
     private suspend fun stockGuardOwnsLocked(pid: String, pkg: String): Boolean {
+        val targetPkg = pkg.ifEmpty {
+            val raw = sh("tr '\\0' '\\n' < /proc/$pid/cmdline 2>/dev/null | head -n 1").trim()
+            val name = raw.substringBefore(' ').substringBefore(':')
+            if (Wireless.validPackageName(name)) name else ""
+        }
         val out = sh(
             "for F in \$(pidof .fi 2>/dev/null); do tr '\\0' ' ' < /proc/\$F/cmdline 2>/dev/null; echo; done"
         )
         return out.lines().any { raw ->
             val line = raw.trim()
             line.contains(StockGuard.SCRIPT) && (line.contains(" -p $pid ") ||
-                (pkg.isNotEmpty() && line.contains(" -f $pkg ")))
+                (targetPkg.isNotEmpty() && line.contains(" -f $targetPkg ")))
         }
     }
 
@@ -295,14 +353,18 @@ object Runtime {
             return@withLock "stock guard is active on ${pkg.ifBlank { "pid $pid" }}; no second script was injected"
         }
         detach()
-        var old = injectorPid()
+        var old = userInjectorPid()
         var wait = 0
         while (old.isNotBlank() && wait < 15) {
             delay(100)
-            old = injectorPid()
+            old = userInjectorPid()
             wait++
         }
-        if (old.isNotBlank()) return@withLock "the old injector did not stop"
+        if (old.isNotBlank()) {
+            return@withLock if (pkg == StockGuard.FORCE_SPAWN_PKG)
+                "Gilla already has an injector attached; close Gilla to stop it"
+            else "the old injector did not stop"
+        }
         // Give the target time to unload the old script before a new agent attaches.
         if (wait > 0) delay(300)
         val pushed = pushText(ctx, SCRIPT, script)
@@ -312,7 +374,7 @@ object Runtime {
         var n = 0
         while (alive.isBlank() && n < 60) {
             delay(400)
-            alive = injectorPid()
+            alive = injectorPidForPid(pid)
             n++
         }
         val out = logOf(LOG).trim()
@@ -352,14 +414,77 @@ object Runtime {
         appCtx?.let { runCatching { GameCleanupService.start(it) } }
     }
 
-    /** Stops only the injector running the given script, so other sessions stay alive. */
-    suspend fun killInjectorWithScript(scriptPath: String): String = sh(
-        "for F in \$(pidof .fi 2>/dev/null); do " +
-            "if tr '\\0' ' ' < /proc/\$F/cmdline 2>/dev/null | grep -qF " + sq(scriptPath) +
-            "; then kill -9 \$F 2>/dev/null; fi; done; echo"
-    )
+    /** Kills an injector only when its command line still matches. */
+    private suspend fun killVerified(pid: String, script: String? = null) {
+        if (!pid.matches(Regex("[0-9]{1,7}"))) return
+        val scriptCheck = if (script.isNullOrEmpty()) "" else
+            " && echo \"\$C\" | grep -qF " + sq(script)
+        sh(
+            "C=\$(tr '\\0' ' ' < /proc/$pid/cmdline 2>/dev/null); " +
+                "echo \"\$C\" | grep -q '[.]fi'$scriptCheck && kill -9 $pid 2>/dev/null; echo"
+        )
+    }
+
+    /** Stops one stale stock guard process by id, after checking what it is. */
+    internal suspend fun killInjectorPid(pid: String) = killVerified(pid, StockGuard.SCRIPT)
+
+    /**
+     * Stops injectors running the given script, so other sessions stay alive.
+     * An injector on a live Gilla process is never killed here: Gilla uses GOT
+     * hooks, and raw callbacks stay behind if the agent dies. That injector
+     * ends when Gilla closes.
+     */
+    suspend fun killInjectorWithScript(scriptPath: String): String {
+        val gillaPid = pidOf(StockGuard.FORCE_SPAWN_PKG)
+        val list = injectorList().filter { it.cmd.contains(scriptPath) }
+        for (fi in list) {
+            val fPkg = fiArg(fi.cmd, "-f")
+            val fPid = fiArg(fi.cmd, "-p")
+            val liveGillaInjector = gillaPid.isNotBlank() &&
+                (fPkg == StockGuard.FORCE_SPAWN_PKG || fPid == gillaPid)
+            if (liveGillaInjector) continue
+            killVerified(fi.pid, scriptPath)
+        }
+        return ""
+    }
 
     suspend fun logOf(path: String): String = sh("cat " + sq(path) + " 2>/dev/null")
 
-    suspend fun detach(): String = sh("kill -9 \$(pidof .fi 2>/dev/null) 2>/dev/null; echo")
+    /**
+     * Stops stale guard injectors for one package when its game is closed.
+     * A guard on a live Gilla process is never killed here.
+     */
+    internal suspend fun killGuardForPkg(pkg: String) {
+        if (!Wireless.validPackageName(pkg)) return
+        val gillaPid = if (pkg == StockGuard.FORCE_SPAWN_PKG) pidOf(StockGuard.FORCE_SPAWN_PKG) else ""
+        val list = injectorList().filter { fi ->
+            fi.cmd.contains(StockGuard.SCRIPT) &&
+                (fiArg(fi.cmd, "-f") == pkg || (gillaPid.isNotBlank() && fiArg(fi.cmd, "-p") == gillaPid))
+        }
+        for (fi in list) {
+            val fPkg = fiArg(fi.cmd, "-f")
+            val fPid = fiArg(fi.cmd, "-p")
+            val liveGillaGuard = gillaPid.isNotBlank() &&
+                (fPkg == StockGuard.FORCE_SPAWN_PKG || fPid == gillaPid)
+            if (liveGillaGuard) continue
+            killVerified(fi.pid, StockGuard.SCRIPT)
+        }
+    }
+
+    /**
+     * Stops user scripts. Stock-game guard injectors stay while their game
+     * runs. Any injector on a live Gilla process also stays, because Gilla
+     * uses GOT hooks that leave raw callbacks behind if the agent dies.
+     */
+    suspend fun detach(): String {
+        val gillaPid = pidOf(StockGuard.FORCE_SPAWN_PKG)
+        for (fi in injectorList()) {
+            if (fi.cmd.contains(StockGuard.SCRIPT)) continue
+            val fPkg = fiArg(fi.cmd, "-f")
+            val fPid = fiArg(fi.cmd, "-p")
+            if (gillaPid.isNotBlank() && (fPkg == StockGuard.FORCE_SPAWN_PKG || fPid == gillaPid)) continue
+            killVerified(fi.pid)
+        }
+        return ""
+    }
 }

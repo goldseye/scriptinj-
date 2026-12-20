@@ -102,7 +102,8 @@ fun RootPage(onBack: () -> Unit, onOpenLink: () -> Unit) {
     val rooted = root == Root.St.READY || tempOn || check?.rooted == true
     val c = check
     val checkLinked = c?.linked == true
-    val ready = link.connected && checkLinked && c?.ok == true && !c.rooted
+    val blockedByApp = info.st == RootTool.St.WAIT && c?.ok == true && !c.rooted
+    val ready = link.connected && checkLinked && c?.ok == true && !c.rooted && !blockedByApp
     val usedTry = link.connected && checkLinked && c?.bootUsed == true && !rooted
     val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
@@ -133,6 +134,15 @@ fun RootPage(onBack: () -> Unit, onOpenLink: () -> Unit) {
         }
     }
     LaunchedEffect(info.check) { info.check?.let { check = it } }
+    LaunchedEffect(blockedByApp, link.connected) {
+        if (!blockedByApp || !link.connected) return@LaunchedEffect
+        // When the user closes the other app and comes back, clear the wait
+        // without a manual recheck.
+        while (true) {
+            delay(1500)
+            if (runCatching { RootTool.clearWait(ctx) }.getOrDefault(false)) break
+        }
+    }
     LaunchedEffect(link.connected) {
         if (link.connected && !working) {
             // A rooted headset or an earlier run turns into app root here, so
@@ -328,6 +338,7 @@ fun RootPage(onBack: () -> Unit, onOpenLink: () -> Unit) {
             heroIcon = Ic.INFO
             heroLabel = if (hard) "NOT SUPPORTED" else "NOT READY YET"
             heroTitle = when {
+                blockedByApp -> "Close other apps first"
                 !cc.vendorOk || !cc.supported -> "This headset is not supported"
                 !cc.buildOk -> "This software build is not supported"
                 !cc.kernelOk -> "This software does not match"
@@ -339,7 +350,8 @@ fun RootPage(onBack: () -> Unit, onOpenLink: () -> Unit) {
                 cc.why.contains("restarted during") -> "Cooling down after a restart"
                 else -> "Not ready yet"
             }
-            heroBody = cc.why + if (hard) " Nothing was changed." else ""
+            heroBody = if (blockedByApp && info.detail.isNotBlank()) info.detail
+                else cc.why + if (hard) " Nothing was changed." else ""
         }
     }
 
@@ -548,7 +560,7 @@ fun RootPage(onBack: () -> Unit, onOpenLink: () -> Unit) {
                                 }
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    "This uses this restart's only try. Keep the headset awake while it runs.",
+                                    "Close other apps before you start. This uses this restart's only try. Keep the headset awake while it runs.",
                                     color = pal.gold,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
@@ -643,6 +655,7 @@ fun RootPage(onBack: () -> Unit, onOpenLink: () -> Unit) {
                         3, "Start temporary root",
                         when {
                             rooted -> "Done."
+                            blockedByApp -> "Close other apps first."
                             ready -> "Ready. Use the start button above."
                             usedTry -> "Restart the headset for a new try."
                             !done1 -> "Waits for step 1."
@@ -847,9 +860,10 @@ fun RootPage(onBack: () -> Unit, onOpenLink: () -> Unit) {
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Gilla starts under the guard by itself, with hiding loaded before its first root check. " +
+                        "Gilla gets the guard attached when it opens, without closing or restarting it. " +
+                            "The guard stays on Gilla while the game runs. " +
                             "Other stock games are not touched, so mods and other games keep working. " +
-                            "Use Start a game protected to launch another stock game with hiding loaded before it checks for root. " +
+                            "Use Start a game protected to launch a stock game with hiding loaded before it checks for root. " +
                             "It loads hiding only, never mods.",
                         color = pal.muted,
                         fontSize = 11.sp,
@@ -1000,6 +1014,7 @@ fun RootPage(onBack: () -> Unit, onOpenLink: () -> Unit) {
                             "Temporary root lives in memory until the headset restarts. Nothing is flashed and no boot or system partition is written. " +
                                 "Each restart allows one root try; after a failure restart the headset before trying again. " +
                                 "Never press Install or Flash in a Magisk app and never add Magisk modules. " +
+                                "Close other apps before you start root, so the kernel race cannot close or crash an open app. " +
                                 "A kernel exploit can still crash the headset; a crash only needs a restart. " +
                                 "On Quest 3 and 3S one.sh checks its payload hash after unpacking. On Quest 2 the Kugel process stays in memory " +
                                 "until restart and is never killed.",

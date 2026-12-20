@@ -227,7 +227,9 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
             return@withLock armed
         }
         status = "Attaching mods to ${gameName()}..."
-        val out = Runtime.attach(pid, body)
+        val rawTarget = target.trim()
+        val attachPkg = if (Wireless.validPackageName(rawTarget)) rawTarget else ""
+        val out = Runtime.attach(pid, body, protectStockGuard = true, pkg = attachPkg)
         val ok = out.startsWith("attached")
         if (ok) {
             val raw = target.trim()
@@ -338,7 +340,7 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
                         status = "Keep mods on is waiting for ${gameName()} to start."
                         continue
                     }
-                    if (pid == lastPid && Runtime.injectorAlive()) continue
+                    if (pid == lastPid && Runtime.injectorPidForPid(pid).isNotBlank()) continue
                     val res = doAttach(pid)
                     // Keep mods on may have been switched off while the attach was running.
                     if (!isActive || !auto) break

@@ -478,6 +478,20 @@ object RootTool {
         return msg
     }
 
+    /** True while a root run is in progress. Watchers must not touch apps. */
+    fun working(): Boolean = running.get()
+
+    /** Clears a "close other apps" wait when no other app is in front now. */
+    suspend fun clearWait(ctx: Context): Boolean {
+        if (running.get() || state.value.st != St.WAIT) return false
+        val c = state.value.check ?: return false
+        if (!c.ok) return false
+        if (openOtherApp(ctx).isNotEmpty()) return false
+        if (running.get() || state.value.st != St.WAIT) return false
+        state.value = Info(St.READY, "checked", c.why.ifBlank { "checked" }, check = c)
+        return true
+    }
+
     /** Starts the one exploit run for this boot in the background. Safe to call twice. */
     fun start(ctx: Context) {
         val app = ctx.applicationContext
@@ -684,6 +698,11 @@ object RootTool {
                 fail("could not read the boot id. restart the headset, then try again.", check = c1)
                 return
             }
+            val openApp = openOtherApp(ctx)
+            if (openApp.isNotEmpty()) {
+                fail("close $openApp before you start root. an open app can close or crash when root turns on. nothing was started.", St.WAIT, check = c1)
+                return
+            }
             // From here on the one try is spent, whatever the outcome. one.sh
             // writes its own marker, so write the same marker here before Kugel
             // starts, with a local copy in case the headset restarts.
@@ -821,6 +840,37 @@ object RootTool {
         }
     }
 
+    private val FG_PKG_RE = Regex("([A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)+)/")
+
+    /** Shell windows that are always part of the headset UI, not open apps. */
+    private fun isRootShellPkg(p: String): Boolean =
+        p == "android" || p.startsWith("android.") || p.startsWith("com.android.") ||
+            p.startsWith("com.oculus.vrshell") || p.startsWith("com.oculus.systemux") ||
+            p.startsWith("com.oculus.shellenv") || p.startsWith("com.oculus.guardian")
+
+    /**
+     * Returns a label for another app that is in front right now, or "" when
+     * only Goldeneyes and headset shell windows are visible. The kernel race
+     * and the new root can close or crash an open app, so root waits for it.
+     */
+    private suspend fun openOtherApp(ctx: Context): String {
+        // Read dumpsys through the wireless shell directly. Runtime.shell may
+        // still think an old root backend is active and then returns nothing.
+        val out = exec(FG_CMD, 6000)
+        // Without an answer about the screen, do not risk closing an open app.
+        if (out.isBlank()) return "the app in front (the screen check gave no answer)"
+        val own = ctx.packageName
+        val pm = ctx.packageManager
+        val pkg = FG_PKG_RE.findAll(out).map { it.groupValues[1] }.distinct().firstOrNull { p ->
+            if (p == own || isRootShellPkg(p)) return@firstOrNull false
+            runCatching { pm.getApplicationInfo(p, 0) }.getOrNull() != null
+        } ?: return ""
+        val label = runCatching {
+            pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+        }.getOrNull()?.trim().orEmpty()
+        return label.ifEmpty { pkg }
+    }
+
     private suspend fun rootLocked(ctx: Context) {
         val start = System.currentTimeMillis()
         var local: File? = null
@@ -896,6 +946,11 @@ object RootTool {
             }
             if (!c1.bootId.matches(Regex("[0-9A-Za-z-]{8,64}"))) {
                 fail("could not read the boot id. restart the headset, then try again.", check = c1)
+                return
+            }
+            val openApp = openOtherApp(ctx)
+            if (openApp.isNotEmpty()) {
+                fail("close $openApp before you start root. an open app can close or crash when root turns on. nothing was started.", St.WAIT, check = c1)
                 return
             }
             // From here on the one try is spent, whatever the outcome. one.sh

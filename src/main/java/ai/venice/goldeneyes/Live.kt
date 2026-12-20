@@ -273,7 +273,7 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
                 return
             }
             status = "Adding mods to ${t.label}..."
-            val res = Runtime.attach(pid, guarded)
+            val res = Runtime.attach(pid, guarded, protectStockGuard = true, pkg = t.pkg)
             failed = !res.startsWith("attached")
             status = if (failed) "Could not add mods: $res" else "Mods are on ${t.label}. Close the game to stop them."
             LastRun.save(ctx, "live", t.label + if (lastPreset.isNotBlank()) "  ·  $lastPreset" else "", !failed, res)
@@ -550,7 +550,7 @@ fun Stock(ctx: Context, apps: List<Target>?, error: String = "", hideRoot: Boole
                                 return@launch
                             }
                             runCatching { Runtime.detach() }
-                            val left = withContext(Dispatchers.IO) { runCatching { Runtime.injectorAlive() }.getOrDefault(false) }
+                            val left = withContext(Dispatchers.IO) { runCatching { Runtime.userInjectorAlive() }.getOrDefault(false) }
                             lastPreset = ""
                             lastBody = ""
                             failed = left

@@ -955,15 +955,22 @@
     B.rstick = B.SecondaryThumbstick || B.rstick;
     if (OVR && m.oGet) BSRC = 'ovr';
   }
+  const OVR_MASKS = [-2147483648, -1, 3];
   function held(k) {
     const bit = B[k];
     if (m.oGet) {
-      const r = G.callSafe(m.oGet, null, [G.i32(bit), G.i32(-2147483648)]);
-      if (r && !r.isNull()) return G.bool(r);
+      for (let i = 0; i < OVR_MASKS.length; i++) {
+        const mask = OVR_MASKS[i];
+        const r = G.callSafe(m.oGet, null, [G.i32(bit), G.i32(mask)]);
+        if (r && !r.isNull() && !LAST_THREW && G.bool(r)) {
+          if (i > 0) { OVR_MASKS.splice(i, 1); OVR_MASKS.unshift(mask); }
+          return true;
+        }
+      }
     }
     if (IN && m.key && LEGACY[k] !== undefined) {
       const r = G.callSafe(m.key, null, [G.i32(LEGACY[k])]);
-      if (r && !r.isNull()) return G.bool(r);
+      if (r && !r.isNull() && !LAST_THREW && G.bool(r)) return true;
     }
     return false;
   }
@@ -1194,6 +1201,7 @@
     if (!rb || rb.isNull()) { if (!quiet) bad('fling'); return false; }
     G.callSafe(m.kin, rb, [G.b8(false)]);
     G.callSafe(m.vel, rb, [G.vec(dx * 13, 7 + dy * 4, dz * 13)]);
+    if (LAST_THREW) { if (!quiet) bad('fling'); return false; }
     return true;
   }
   function teleTo(t) {
@@ -1202,21 +1210,24 @@
     const c = posOf(t);
     const tr = tfAny(b.p); if (!tr) return false;
     G.callSafe(m.setPos, tr, [G.vec(c.x, c.y + 0.15, c.z)]);
-    return true;
+    return !LAST_THREW;
   }
   function pullTo(t, dest) {
     if (!t || !dest) return false;
     const tr = tfAny(t); if (!tr) return false;
     G.callSafe(m.setPos, tr, [G.vec(dest.x, dest.y + 0.1, dest.z)]);
-    return true;
+    return !LAST_THREW;
   }
   function gravOff(t, on) {
     if (!t) return false;
     const rb = G.callSafe(m.compC, t, [G.type(RB)]);
     if (!rb || rb.isNull()) return false;
-    if (on) S.grav[t.toString()] = { p: t, rb: rb }; else delete S.grav[t.toString()];
     G.callSafe(m.grav, rb, [G.b8(!on)]);
-    if (on) G.callSafe(m.vel, rb, [G.vec(0, 0, 0)]);
+    if (LAST_THREW) return false;
+    if (on) {
+      S.grav[t.toString()] = { p: t, rb: rb };
+      G.callSafe(m.vel, rb, [G.vec(0, 0, 0)]);
+    } else delete S.grav[t.toString()];
     return true;
   }
 

@@ -656,7 +656,7 @@ object AdbMenu {
         if (pid == attachedPid && attachedPkg == pkg) {
             // Cleanup stops the injector when the game leaves the screen. When
             // the same game comes back, attach the menu again.
-            if (Runtime.injectorAlive()) return
+            if (Runtime.injectorPidForPid(pid).isNotBlank()) return
             attachedPid = ""
             attachedPkg = ""
             attachTryAt = 0

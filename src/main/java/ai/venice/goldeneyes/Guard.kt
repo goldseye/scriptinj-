@@ -158,8 +158,12 @@ const GE_PROPS = {
 const GE_PROP_NOISE = /susfs|tricky_store|supolicy|libsupol|nohello|magisk|kernelsu|ksunext|ksuwebui|ksud|\bksu\b|daemonsu|superuser|supersu|sukernel|busybox|rootcloak|resetprop|apatch|lsposed|edxposed|xposed|zygisk|shamiko|riru|frida|gadget|ocularmigraine|golds\.script\.inj|re\.frida|relapse|singularity|fugu|one_root|ge_one|kugel|kugel_q2|ge_kugel|uar466/i;
 function gePropFake(key, real) {
   try {
+    const cut = function (s) {
+      const t = String(s);
+      return t.length > 91 ? t.slice(0, 91) : t;
+    };
     const k = String(key || '');
-    if (Object.prototype.hasOwnProperty.call(GE_PROPS, k)) return GE_PROPS[k];
+    if (Object.prototype.hasOwnProperty.call(GE_PROPS, k)) return cut(GE_PROPS[k]);
     if (!GE_PROP_NOISE.test(k)) return null;
     if (/^init\.svc\./.test(k)) return 'stopped';
     if (/^-?[0-9]+$/.test(String(real || ''))) return '0';
@@ -1007,6 +1011,7 @@ function geHookPropCallback() {
         const cookie = args[2];
         if (!orig || orig.isNull()) return;
         this.geCb = new NativeCallback(function (ck, namePtr, valPtr, serial) {
+          let called = false;
           try {
             const nm = namePtr && !namePtr.isNull() ? namePtr.readUtf8String() : '';
             let real = '';
@@ -1014,11 +1019,12 @@ function geHookPropCallback() {
             const fv = gePropFake(nm, real);
             if (fv !== null) {
               const fake = Memory.allocUtf8String(fv);
+              called = true;
               new NativeFunction(orig, 'void', ['pointer', 'pointer', 'pointer', 'uint'])(ck, namePtr, fake, serial);
               return;
             }
-          } catch (e) {}
-          new NativeFunction(orig, 'void', ['pointer', 'pointer', 'pointer', 'uint'])(ck, namePtr, valPtr, serial);
+          } catch (e) { if (called) return; }
+          try { new NativeFunction(orig, 'void', ['pointer', 'pointer', 'pointer', 'uint'])(ck, namePtr, valPtr, serial); } catch (e) {}
         }, 'void', ['pointer', 'pointer', 'pointer', 'uint']);
         args[1] = this.geCb;
       },
@@ -1590,7 +1596,7 @@ function geGotDlsym(name) {
     try {
       if (sym && !sym.isNull()) {
         const s = sym.readUtf8String() || '';
-        if (/frida|gum|linjector|gadget|libhook|ocularmigraine|goldeneyes|golds\.script/i.test(s)) return ptr(0);
+        if (/frida|gum-js|gumjs|\bgum\b|linjector|gadget|libhook|ocularmigraine|goldeneyes|golds\.script/i.test(s)) return ptr(0);
         if (s === 'pthread_getname_np') return geGotThreadName(s) || fn(h, sym);
         if (s === 'prctl') return geGotPrctl(s) || fn(h, sym);
         if (s === 'ptrace') return geGotPtrace(s) || fn(h, sym);
@@ -1866,7 +1872,10 @@ function geGotPropRead(name) {
           let real = '';
           try { real = valPtr.readUtf8String() || ''; } catch (e) {}
           const v = gePropFake(k, real);
-          if (v !== null) valPtr.writeUtf8String(v);
+          if (v !== null) {
+            valPtr.writeUtf8String(v);
+            return String(v).length;
+          }
         }
       }
     } catch (e) {}
@@ -1884,6 +1893,7 @@ function geGotPropReadCallback(name) {
       if (!origCb || origCb.isNull()) { fn(pi, origCb, cookie); return; }
       const origFn = new NativeFunction(origCb, 'void', ['pointer', 'pointer', 'pointer', 'uint']);
       const ourCb = new NativeCallback(function (ck, nmPtr, valPtr, serial) {
+        let called = false;
         try {
           let nm = '';
           try { if (nmPtr && !nmPtr.isNull()) nm = nmPtr.readUtf8String() || ''; } catch (e) {}
@@ -1892,10 +1902,11 @@ function geGotPropReadCallback(name) {
           const fv = nm ? gePropFake(nm, real) : null;
           if (fv !== null) {
             const fake = Memory.allocUtf8String(fv);
+            called = true;
             origFn(ck, nmPtr, fake, serial);
             return;
           }
-        } catch (e) {}
+        } catch (e) { if (called) return; }
         try { origFn(ck, nmPtr, valPtr, serial); } catch (e2) {}
       }, 'void', ['pointer', 'pointer', 'pointer', 'uint']);
       fn(pi, ourCb, cookie);
@@ -3105,9 +3116,9 @@ function geJavaHooks() {
       if (globalThis.__geJavaHooked) return;
       globalThis.__geJavaHooked = true;
       // The Runtime.exec and PackageManager hooks do not survive a second
-      // attach in Frida 17 and crash the game on a later Java call. Live
-      // attach sets GE_JAVA to false: file and property hooks stay on.
-      // Patched copies run one agent from the start and keep all of them.
+      // attach in Frida 17 and crash the game on a later Java call. A repeat
+      // live attach to the same process sets GE_JAVA to false: file and
+      // property hooks stay on. The first attach and patched copies keep all.
       try { geJavaFileHooks(); } catch (e) {}
       try { if (GE_JAVA) geJavaCertHooks(); } catch (e) {}
       try { if (GE_JAVA) geJavaPsHook(); } catch (e) {}
@@ -3177,6 +3188,46 @@ function geModsEngine() {
   return '';
 }
 
+// Raw dlopen does not run JNI_OnLoad. A mod that asks for the Java VM in
+// JNI_OnLoad gets one call here, the same way System.loadLibrary would do.
+function geJniInit(modName) {
+  try {
+    const m = Process.findModuleByName(modName);
+    if (!m) return '';
+    let p = null;
+    try { p = m.findExportByName('JNI_OnLoad'); } catch (e) {}
+    if (!p) { try { p = Module.findExportByName(modName, 'JNI_OnLoad'); } catch (e) {} }
+    if (!p) {
+      try {
+        const ex = m.enumerateExports();
+        for (let i = 0; i < ex.length; i++) {
+          if (ex[i] && ex[i].name === 'JNI_OnLoad' && ex[i].address) { p = ex[i].address; break; }
+        }
+      } catch (e) {}
+    }
+    if (!p || p.isNull()) return '';
+    let get = null;
+    try { get = geExport('JNI_GetCreatedJavaVMs'); } catch (e) {}
+    if (!get) {
+      try {
+        const art = Process.getModuleByName('libart.so');
+        get = art.findExportByName('JNI_GetCreatedJavaVMs');
+      } catch (e) {}
+    }
+    if (!get) return 'JNI_OnLoad skipped: JavaVM lookup unavailable';
+    const vm = Memory.alloc(Process.pointerSize);
+    const n = Memory.alloc(4);
+    vm.writePointer(ptr(0));
+    n.writeS32(0);
+    const r = new NativeFunction(get, 'int', ['pointer', 'int', 'pointer'])(vm, 1, n);
+    const jvm = vm.readPointer();
+    if (r !== 0 || n.readS32() < 1 || jvm.isNull()) return 'JNI_OnLoad skipped: JavaVM not found';
+    const res = new NativeFunction(p, 'int', ['pointer', 'pointer'])(jvm, ptr(0));
+    if (res === -1) return 'JNI_OnLoad failed';
+    return '';
+  } catch (e) { return 'JNI_OnLoad error: ' + String(e).slice(0, 200); }
+}
+
 function geModsLoad(engine) {
   let dir = '';
   try {
@@ -3197,18 +3248,28 @@ function geModsLoad(engine) {
   if (!dir) {
     try { console.log('[ge] dll loader: native library folder not found; trying system load'); } catch (e) {}
   }
+  try { geScrubProc(); } catch (e) {}
+  const errText = function (e) { try { return String(e).slice(0, 300); } catch (e2) { return 'unknown error'; } };
   let ok = 0, failed = 0;
   for (let i = 0; i < GE_MODS.length; i++) {
     const name = GE_MODS[i];
-    const path = dir + '/lib' + name + '.so';
+    const path = dir ? dir + '/lib' + name + '.so' : '';
     let loaded = false;
     let first = '';
+    let second = '';
+    let jniNote = '';
+    // Log before the load too, so a mod that crashes the game in its
+    // constructor is named as the last line in logcat.
+    try { console.log('[ge] dll loading ' + name); } catch (e) {}
+    // Module.load runs dlopen from the gadget, which shares the game's
+    // linker namespace. The Java fallbacks use the app class loader path.
     if (dir) {
       try {
         geWithInternal(function () { Module.load(path); });
         loaded = true;
+        jniNote = geJniInit('lib' + name + '.so');
       } catch (e) {
-        first = String(e);
+        first = errText(e);
       }
     }
     if (!loaded) {
@@ -3219,13 +3280,29 @@ function geModsLoad(engine) {
         });
         loaded = true;
       } catch (e2) {
-        failed++;
-        try { console.log('[ge] dll failed ' + name + ': ' + (first ? first + ' | ' : '') + e2); } catch (e3) {}
+        second = errText(e2);
+      }
+    }
+    if (!loaded && path) {
+      try {
+        geWithInternal(function () {
+          const S = Java.use('java.lang.System');
+          S.load(path);
+        });
+        loaded = true;
+      } catch (e3) {
+        second = (second ? second + ' | ' : '') + errText(e3);
       }
     }
     if (loaded) {
       ok++;
-      try { console.log('[ge] dll loaded ' + name + (engine ? ' after ' + engine : '')); } catch (e) {}
+      // Refresh the spoofed proc views now, so this library is hidden before
+      // the next mod or game check reads them.
+      try { geScrubProc(); } catch (e) {}
+      try { console.log('[ge] dll loaded ' + name + (engine ? ' after ' + engine : '') + (jniNote ? ' (' + jniNote + ')' : '')); } catch (e) {}
+    } else {
+      failed++;
+      try { console.log('[ge] dll failed ' + name + ': ' + (first ? first + ' | ' : '') + second); } catch (e) {}
     }
   }
   try { geScrubProc(); } catch (e) {}
@@ -3256,17 +3333,43 @@ function geLoadMods() {
   if (geModsStarted || GE_MODS.length === 0) return;
   geModsStarted = true;
   const start = Date.now();
+  let engineAt = 0;
   let readyAt = 0;
+  let hasApi = false;
+  let hasListApi = false;
   const step = function () {
     const engine = geModsEngine();
+    if (engine && !engineAt) engineAt = Date.now();
+    const now = Date.now();
+    const seenFor = now - (engineAt || start);
     let go = false;
     if (engine === 'libil2cpp.so') {
-      if (!readyAt && geModsReady()) readyAt = Date.now();
-      if (readyAt && Date.now() - readyAt >= 800) go = true;
-      if (!go && Date.now() - start > 14000) go = true;
+      if (!hasApi) {
+        try {
+          hasApi = !!geExport('il2cpp_domain_get');
+          hasListApi = !!geExport('il2cpp_domain_get_assemblies');
+        } catch (e) {}
+      }
+      if (!readyAt && geModsReady()) readyAt = now;
+      if (readyAt && now - readyAt >= 1000) go = true;
+      if (!go) {
+        // Do not load a mod into a half-started IL2CPP domain: a
+        // constructor that calls engine functions there can crash the game.
+        // When the game lists assemblies, a domain that never finishes is
+        // skipped instead of forced. A game that hides its IL2CPP exports
+        // gets a best-effort load after a short wait.
+        if (hasApi && hasListApi) {
+          if (seenFor > 45000) {
+            try { console.log('[ge] dll loader: IL2CPP did not finish starting; dll mods were not loaded to keep the game safe'); } catch (e) {}
+            return;
+          }
+        } else if (seenFor > 15000) {
+          go = true;
+        }
+      }
     } else if (engine) {
-      if (Date.now() - start > 1500) go = true;
-    } else if (Date.now() - start > 25000) {
+      if (seenFor > 2000) go = true;
+    } else if (now - start > 30000) {
       go = true;
       try { console.log('[ge] dll loader: engine library not seen, loading dlls anyway'); } catch (e) {}
     }
