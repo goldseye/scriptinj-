@@ -811,7 +811,7 @@ fun RootPage(onBack: () -> Unit, onOpenLink: () -> Unit) {
                     if (stockGuard.mode == "spawn") " — hiding loaded before the game started."
                     else " — hiding attached to the running game."
                 else -> when (stockGuard.note) {
-                    "", "watching for stock games" -> "Watching for a stock game to start."
+                    "", "watching for Gilla", "watching for stock games" -> "Watching for Gilla to start."
                     "waiting for root" -> "Waiting for root."
                     "another injector is running; stock guard waits" -> "A script is running. Protection waits until it stops."
                     else -> stockGuard.note
@@ -830,7 +830,7 @@ fun RootPage(onBack: () -> Unit, onOpenLink: () -> Unit) {
                         ) { Ic(Ic.GHOST, if (stockGuardOn) pal.gold else pal.muted, 17.dp) }
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("Hide root from stock games", color = pal.ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            Text("Hide root from Gilla", color = pal.ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                             Text(
                                 guardLine,
                                 color = if (stockGuard.guarded) pal.good else pal.muted,
@@ -842,12 +842,14 @@ fun RootPage(onBack: () -> Unit, onOpenLink: () -> Unit) {
                         Spacer(Modifier.width(6.dp))
                         Pill(if (stockGuardOn) "on" else "off", stockGuardOn) {
                             StockGuard.setEnabled(ctx, !stockGuardOn)
-                            sayRoot(if (!stockGuardOn) "Stock game protection is on." else "Stock game protection is off.", false)
+                            sayRoot(if (!stockGuardOn) "Gilla protection is on." else "Gilla protection is off.", false)
                         }
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Protects stock games you did not patch. A stock game restarts with hiding loaded before it checks for root. " +
+                        "Gilla starts under the guard by itself, with hiding loaded before its first root check. " +
+                            "Other stock games are not touched, so mods and other games keep working. " +
+                            "Use Start a game protected to launch another stock game with hiding loaded before it checks for root. " +
                             "It loads hiding only, never mods.",
                         color = pal.muted,
                         fontSize = 11.sp,

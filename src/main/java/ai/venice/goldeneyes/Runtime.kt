@@ -303,6 +303,8 @@ object Runtime {
             wait++
         }
         if (old.isNotBlank()) return@withLock "the old injector did not stop"
+        // Give the target time to unload the old script before a new agent attaches.
+        if (wait > 0) delay(300)
         val pushed = pushText(ctx, SCRIPT, script)
         if (!pushed.startsWith("pushed")) return@withLock pushed
         launchInjector(pid, SCRIPT, LOG)

@@ -45,7 +45,9 @@ const GE_LEVEL = $level;
 const GE_JAVA = $fullJava;
 const GE_PLAY = "$PLAY";
 const GE_DOLLAR = String.fromCharCode(36);
-const GE_GOT = GE_PKG === "com.playgilla.gilla" || GE_LEVEL >= 1;
+// GOT slots hold raw callbacks that stay behind if the injector stops, so use
+// them only for Gilla. Other games use Interceptor hooks, which unload cleanly.
+const GE_GOT = GE_PKG === "com.playgilla.gilla";
 const GE_MODS = [${nativeMods.joinToString(", ") { "\"$it\"" }}];
 const GE_MODS_WAIT = ["libil2cpp.so", "libunity.so", "libmono.so", "libmonobdwgc-2.0.so"];
 const GE_GILLA = GE_PKG === "com.playgilla.gilla";
