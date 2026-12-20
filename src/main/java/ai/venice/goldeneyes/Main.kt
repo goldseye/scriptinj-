@@ -181,7 +181,7 @@ fun openQuestFiles(ctx: Context): String {
     return "Could not open the Files app on this headset."
 }
 
-data class Progress(val stage: Stage, val fraction: Float, val note: String = "")
+data class Progress(val stage: Stage, val fraction: Float, val note: String = "", val ok: Boolean? = null)
 
 fun hexToBytes(h: String): ByteArray? {
     val s = h.trim()

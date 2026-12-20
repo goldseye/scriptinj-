@@ -439,6 +439,31 @@ fun App(ctx: Context) {
         }
     }
 
+    // Every path into the picker goes through here, so old picks and notes from
+    // another flow never leak into a new build or launch.
+    fun openPicker(
+        newMode: Int,
+        scripts: List<String>,
+        mods: List<String>,
+        auto: Boolean,
+        install: Boolean,
+        hint: String = ""
+    ) {
+        if (patchJob?.isActive == true) {
+            say("A run is still going. Wait for it to finish, then start another.", false)
+            scr = Pg.WORK
+            return
+        }
+        mode = newMode
+        pickScripts = scripts
+        pickMods = mods
+        pickAuto = auto
+        pickInstall = install
+        pickFilter = ""
+        pickHint = hint
+        scr = Pg.PICK
+    }
+
     // Leaving the Work screen only hides it. The build job keeps running and
     // can be opened again from the card on Home.
     fun stopWork() {
@@ -542,19 +567,12 @@ fun App(ctx: Context) {
                                         onOpenBuild = { scr = Pg.WORK },
                                         onTile = { which ->
                                             when (which) {
-                                                1 -> { mode = 1; pickScripts = listOf(defaultName); pickMods = emptyList(); pickAuto = true; pickInstall = installAfter; pickFilter = ""; pickHint = ""; scr = Pg.PICK }
+                                                1 -> openPicker(1, listOf(defaultName), emptyList(), true, installAfter)
                                                 2 -> openLive()
                                                 3 -> scr = Pg.SCRIPTS
                                                 4 -> {
                                                     if (root == Root.St.READY || link.connected) {
-                                                        mode = 2
-                                                        pickScripts = listOf(defaultName)
-                                                        pickMods = emptyList()
-                                                        pickAuto = true
-                                                        pickInstall = true
-                                                        pickFilter = ""
-                                                        pickHint = ""
-                                                        scr = Pg.PICK
+                                                        openPicker(2, listOf(defaultName), emptyList(), true, install = true)
                                                     } else {
                                                         say("live attach needs root, opening live", false)
                                                         openLive()
@@ -603,7 +621,7 @@ fun App(ctx: Context) {
                                         onRefresh = { apps = null; load() },
                                         onPick = onPick@{ t ->
                                             if (patchJob?.isActive == true) {
-                                                say("A build is still running. Wait for it to finish, then start another.", false)
+                                                say("A run is still going. Wait for it to finish, then start another.", false)
                                                 scr = Pg.WORK
                                                 return@onPick
                                             }
@@ -689,7 +707,7 @@ fun App(ctx: Context) {
                                                                     prog = p
                                                                     if (p.note.isNotBlank()) note = p.note
                                                                     if (p.stage == Stage.DONE) {
-                                                                        resultOk = p.note.startsWith("done")
+                                                                        resultOk = p.ok == true
                                                                         if (!resultOk) Log.d(p.note)
                                                                     }
                                                                 }
@@ -698,6 +716,7 @@ fun App(ctx: Context) {
                                                         } catch (e: Throwable) {
                                                             note = e.message ?: "failed"
                                                             resultOk = false
+                                                            prog = null
                                                             Log.d(note)
                                                         }
                                                     } else {
@@ -755,26 +774,10 @@ fun App(ctx: Context) {
                                         },
                                         onUse = { name, dest ->
                                             when (dest) {
-                                                "patch" -> {
-                                                    mode = 1
-                                                    pickAuto = false
-                                                    pickScripts = listOf(name)
-                                                    pickMods = emptyList()
-                                                    pickInstall = installAfter
-                                                    pickFilter = ""
-                                                    pickHint = ""
-                                                    scr = Pg.PICK
-                                                }
+                                                "patch" -> openPicker(1, listOf(name), emptyList(), false, installAfter)
                                                 "spawn" -> {
                                                     if (root == Root.St.READY || link.connected) {
-                                                        mode = 2
-                                                        pickAuto = false
-                                                        pickScripts = listOf(name)
-                                                        pickMods = emptyList()
-                                                        pickInstall = true
-                                                        pickFilter = ""
-                                                        pickHint = ""
-                                                        scr = Pg.PICK
+                                                        openPicker(2, listOf(name), emptyList(), false, true)
                                                     } else {
                                                         say("live attach needs root, opening live", false)
                                                         openLive()
@@ -835,14 +838,13 @@ fun App(ctx: Context) {
                                         onSay = ::say,
                                         onPatch = {
                                             val present = Mods.list(ctx).map { it.name }.toSet()
-                                            mode = 1
-                                            pickAuto = false
-                                            pickScripts = emptyList()
-                                            pickMods = pickMods.filter { it in present }
-                                            pickInstall = installAfter
-                                            pickFilter = ""
-                                            pickHint = "DLL mods only"
-                                            if (pickMods.isEmpty()) say("pick at least one dll mod on the DLL mods screen first", false) else scr = Pg.PICK
+                                            val kept = pickMods.filter { it in present }
+                                            if (kept != pickMods) pickMods = kept
+                                            if (kept.isEmpty()) {
+                                                say("pick at least one dll mod on the DLL mods screen first", false)
+                                            } else {
+                                                openPicker(1, emptyList(), kept, false, installAfter, hint = "DLL mods only")
+                                            }
                                         },
                                         onBack = { scr = Pg.HOME }
                                     )
@@ -851,14 +853,14 @@ fun App(ctx: Context) {
                                         onBack = { scr = Pg.HOME },
                                         onSay = ::say,
                                         onPatch = {
-                                            mode = 1
-                                            pickAuto = false
-                                            pickScripts = listOf("goldeneyes.js")
-                                            pickMods = emptyList()
-                                            pickInstall = installAfter
-                                            pickFilter = ""
-                                            pickHint = "Gorilla Tag: the game menu loads gtagmenu.js (wrist fly + long arms); goldeneyes.js GT mode works too"
-                                            scr = Pg.PICK
+                                            openPicker(
+                                                1,
+                                                listOf("goldeneyes.js"),
+                                                emptyList(),
+                                                false,
+                                                installAfter,
+                                                hint = "Gorilla Tag: the game menu loads gtagmenu.js (wrist fly + long arms); goldeneyes.js GT mode works too"
+                                            )
                                         }
                                     )
 

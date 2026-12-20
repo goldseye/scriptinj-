@@ -2643,11 +2643,13 @@
     G.callSafe(h.set, h.p, [G.i32(hp)]);
     return !LAST_THREW;
   }
-  function clearDead(h) {
-    if (!h.deadGet || !h.deadSet) return false;
+  function deadFlag(h) {
+    if (!h.deadGet) return false;
     const r = G.callSafe(h.deadGet, h.p, []);
-    if (!r || r.isNull() || LAST_THREW) return false;
-    if (!G.bool(r)) return false;
+    return !!(r && !r.isNull() && !LAST_THREW && G.bool(r));
+  }
+  function clearDead(h) {
+    if (!h.deadSet || !deadFlag(h)) return false;
     G.callSafe(h.deadSet, h.p, [G.b8(false)]);
     return !LAST_THREW;
   }
@@ -2668,6 +2670,7 @@
     const max = healthTop(h);
     if (h.hp <= 0) { clearDead(h); writeHealth(h, max); return; }
     if (h.hp < max) writeHealth(h, max);
+    if (deadFlag(h)) clearDead(h);
   }
   function modsOn() {
     // Persistent mods count as active even when every toggle is off, so
@@ -3536,7 +3539,7 @@
       { label: 'REFILL HEALTH', act: () => {
         const h = localHealth(); if (!h) { bad('health'); return; }
         const max = healthTop(h);
-        if (h.hp <= 0) clearDead(h);
+        if (deadFlag(h)) clearDead(h);
         if (writeHealth(h, max)) say('health ' + max); else bad('health');
       } },
       { t: 'tog', label: 'PLATFORM', id: 'plat', act: (on) => { if (!on) dropPlatforms(); } },

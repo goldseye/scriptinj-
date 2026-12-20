@@ -399,11 +399,11 @@ fun QuickInject(ctx: Context, apps: List<Target>?, initialScript: String? = null
                 failed = false
                 status = "Building a modded copy of ${t.label}..."
                 var doneNote = ""
+                var ok = false
                 pipeline(ctx, Options(t, body, Prefs.stealth(ctx), Prefs.delay(ctx), true, chosenMods)).collect { p ->
                     if (p.note.isNotBlank()) status = p.note
-                    if (p.stage == Stage.DONE) doneNote = p.note
+                    if (p.stage == Stage.DONE) { doneNote = p.note; ok = p.ok == true }
                 }
-                val ok = doneNote.startsWith("done")
                 failed = !ok
                 status = doneNote.ifBlank { if (ok) "Done. ${t.label} now has a modded copy." else "Could not build the copy: no reason given" }
                 val extra = (chosen + chosenMods).joinToString(" + ")

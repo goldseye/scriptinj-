@@ -325,7 +325,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = channelFlow {
         if (!o.install) {
             val doneNote = if (fail == null) "done, saved to Downloads$metaNote"
             else "built, but the Downloads copy failed: $fail$metaNote"
-            send(Progress(Stage.DONE, 1f, doneNote))
+            send(Progress(Stage.DONE, 1f, doneNote, fail == null))
         } else {
             send(Progress(Stage.SAVE, 0.90f, "deleting the old copy first"))
             val res = Installer.install(ctx, kept, pkg) { msg ->
@@ -338,7 +338,7 @@ fun pipeline(ctx: Context, o: Options): Flow<Progress> = channelFlow {
                 Installer.HANDOFF -> "done, the system installer is open: tap install to finish$saved$metaNote"
                 else -> "built, but the install failed: $res$saved$metaNote"
             }
-            send(Progress(Stage.DONE, 1f, doneNote))
+            send(Progress(Stage.DONE, 1f, doneNote, res == Installer.OK || res == Installer.HANDOFF))
         }
     } finally {
         work.deleteRecursively()
