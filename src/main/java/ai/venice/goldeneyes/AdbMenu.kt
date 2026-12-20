@@ -61,7 +61,7 @@ object AdbMenu {
     const val VEL_FLY = "vel_fly"; const val C_DIR = "c_dir"; const val C_SPEED = "c_speed"
     const val ORBIT = "orbit"; const val C_ORBIT = "c_orbit"
     const val TP_UP = "tp_up"; const val TP_FWD = "tp_fwd"; const val TP_WALL = "tp_wall"; const val C_TP = "c_tp"
-    const val NOCLIP = "noclip"; const val RESET_MOVE = "reset_move"
+    const val NOCLIP = "noclip"; const val GLIDE = "glide"; const val RESET_MOVE = "reset_move"
     // ---- arms ids
     const val LONG_ARMS = "long_arms"; const val C_ARM = "c_arm"; const val RESET_ARMS = "reset_arms"
     // ---- players ids
@@ -164,7 +164,8 @@ object AdbMenu {
             modC(t, C_TP, "Teleport amount", "slider: distance for teleport up, forward and through walls.", TP_LABELS, TP_VALUES, 4),
             sec(t, "COLLISION"),
             modT(t, NOCLIP, "Noclip", "turns your colliders off so you can walk through anything.", AdbInput.NONE),
-            gameAct(t, RESET_MOVE, "Reset Movement", "stops flight, orbit and noclip and clears the teleport offset.")
+            modT(t, GLIDE, "Glide", "slows your fall when you drop. off while flying or noclip.", AdbInput.NONE),
+            gameAct(t, RESET_MOVE, "Reset Movement", "stops glide, flight, orbit and noclip and clears the teleport offset.")
         )
     }
 

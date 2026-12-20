@@ -1,5 +1,5 @@
 // ============================================================================
-//  GILLA MENU v1.9  —  gilla.js
+//  GILLA MENU v2.0  —  gilla.js
 //  Built for GILLA (Play Gilla, Meta Quest) only.
 //  Uses confirmed Gilla hooks from the decrypted APK metadata. Runtime class
 //  scan stays as a fallback for older or changed builds. OWNER adds dev tools
@@ -2141,8 +2141,10 @@
     if (rb && m.vel && cam) {
       const f = fwdOf(cam);
       const fl = Math.hypot(f.x, f.z) || 1;
-      G.callSafe(m.vel, rb, [G.vec((f.x / fl) * 11 * S.speed, 3.5 * S.jump, (f.z / fl) * 11 * S.speed)]);
-      if (!LAST_THREW) { S.speedOut = null; say('dash'); return true; }
+      const sp = Math.max(1, S.speed || 1);
+      const vx = (f.x / fl) * 11 * sp, vz = (f.z / fl) * 11 * sp;
+      G.callSafe(m.vel, rb, [G.vec(vx, 3.5 * (S.jump || 1), vz)]);
+      if (!LAST_THREW) { S.speedKey = rb.toString(); S.speedOut = { x: vx, z: vz }; S.speedApplied = sp; say('dash'); return true; }
     }
     const root = ensureRoot();
     if (root && cam && m.setPos) {

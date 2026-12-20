@@ -15,8 +15,13 @@ __attribute__((constructor))
 static void ge_mod_on_load(void) {
     void *engine = dlopen("libil2cpp.so", RTLD_NOW | RTLD_NOLOAD);
     __android_log_print(ANDROID_LOG_INFO, TAG, "loaded, libil2cpp=%s", engine ? "yes" : "no");
-    if (engine) dlclose(engine);
+    if (engine) {
+        // Example symbol lookup. Use this handle to resolve il2cpp exports
+        // such as il2cpp_domain_get or il2cpp_class_from_name.
+        void *domain_get = dlsym(engine, "il2cpp_domain_get");
+        __android_log_print(ANDROID_LOG_INFO, TAG, "il2cpp_domain_get=%p", domain_get);
+        dlclose(engine);
+    }
 
-    // Add your mod code here. Use dlsym on a library handle for exports such
-    // as il2cpp_domain_get, or install hooks with your preferred native method.
+    // Add your mod code here. Install hooks with your preferred native method.
 }

@@ -2,7 +2,7 @@
 //  YEETWORK 2.9  —  Yeeps Hide and Seek 2.33.4 wrist menu
 //  loader: goldseye/scriptinj-    install: src/main/assets/presets/Yeeps.js
 // ============================================================================
-//  v3.2 — Yeeps 2.33.4 metadata names: MasterPlayer.AttemptKill,
+//  v3.3 — Yeeps 2.33.4 metadata names: MasterPlayer.AttemptKill, glider, grapple, bomb and decoy spawns,
 //  Player.get_isMaster, Player ID getters, body rigidbody fallback.
 //  Start+X open, typed call args, strict kill/unlock hooks,
 //  camera-safe ghost sync, live-checked gravity restore, respawn-safe mods.

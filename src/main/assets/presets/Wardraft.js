@@ -1,5 +1,5 @@
 // ============================================================================
-//  WARDRAFT v1.4  —  adaptive VR panel + metadata-verified IL2CPP hooks
+//  WARDRAFT v1.5  —  adaptive VR panel + metadata-verified IL2CPP hooks
 //  loader: goldseye/scriptinj-    install: src/main/assets/presets/Wardraft.js
 // ============================================================================
 //  Hook classes and signatures below were verified from the WARDRAFT 1.0.0
@@ -2635,27 +2635,39 @@
     if (!r || r.isNull() || LAST_THREW) return null;
     const hp = G.int(r);
     if (!isFinite(hp) || hp < 0) return null;
-    return { p: p, get: gh, set: sh, hp: hp };
+    const gd = G.meth(k, 'get_IsDead', 0);
+    const sd = G.meth(k, 'set_IsDead', 1) || G.meth(k, 'SetIsDead', 1);
+    return { p: p, get: gh, set: sh, hp: hp, deadGet: gd, deadSet: sd };
   }
   function writeHealth(h, hp) {
     G.callSafe(h.set, h.p, [G.i32(hp)]);
     return !LAST_THREW;
   }
+  function clearDead(h) {
+    if (!h.deadGet || !h.deadSet) return false;
+    const r = G.callSafe(h.deadGet, h.p, []);
+    if (!r || r.isNull() || LAST_THREW) return false;
+    if (!G.bool(r)) return false;
+    G.callSafe(h.deadSet, h.p, [G.b8(false)]);
+    return !LAST_THREW;
+  }
+  function healthTop(h) {
+    const real = realMaxHealth();
+    if (real > 0) { S.healthMax = real; return real; }
+    if (S.healthMax <= 0 || h.hp > S.healthMax) S.healthMax = Math.max(100, S.healthMax || 0, h.hp);
+    return S.healthMax;
+  }
   function healthMax() {
     const h = localHealth();
-    if (!h || h.hp <= 0) return 0;
-    const real = realMaxHealth();
-    const top = real > 0 ? real : Math.max(100, h.hp);
-    if (S.healthMax <= 0 || h.hp > S.healthMax) S.healthMax = top;
-    return S.healthMax;
+    if (!h) return 0;
+    return healthTop(h);
   }
   function applyHealthMods() {
     if (!S.toggles.god) return;
-    const h = localHealth(); if (!h || h.hp <= 0) return;
-    const real = realMaxHealth();
-    const top = real > 0 ? real : Math.max(100, h.hp);
-    if (S.healthMax <= 0 || h.hp > S.healthMax) S.healthMax = top;
-    if (h.hp < S.healthMax) writeHealth(h, S.healthMax);
+    const h = localHealth(); if (!h) return;
+    const max = healthTop(h);
+    if (h.hp <= 0) { clearDead(h); writeHealth(h, max); return; }
+    if (h.hp < max) writeHealth(h, max);
   }
   function modsOn() {
     // Persistent mods count as active even when every toggle is off, so
@@ -3522,11 +3534,10 @@
         else if (on) say('god mode');
       } },
       { label: 'REFILL HEALTH', act: () => {
-        const h = localHealth(); if (!h || h.hp <= 0) { bad('health'); return; }
-        const real = realMaxHealth();
-        const top = real > 0 ? real : Math.max(100, h.hp);
-        if (S.healthMax <= 0 || h.hp > S.healthMax) S.healthMax = top;
-        if (writeHealth(h, S.healthMax)) say('health ' + S.healthMax); else bad('health');
+        const h = localHealth(); if (!h) { bad('health'); return; }
+        const max = healthTop(h);
+        if (h.hp <= 0) clearDead(h);
+        if (writeHealth(h, max)) say('health ' + max); else bad('health');
       } },
       { t: 'tog', label: 'PLATFORM', id: 'plat', act: (on) => { if (!on) dropPlatforms(); } },
       { label: 'MEGA JUMP', act: () => {

@@ -1,5 +1,5 @@
 // ============================================================================
-//  GOLDENEYES GTAG MENU v2.3  —  gtagmenu.js
+//  GOLDENEYES GTAG MENU v2.4  —  gtagmenu.js
 //  Yeeps-style world panel layout: 6 category tiles and a SETTINGS bar,
 //  hand/head pointer, RT/A click, X/Start open, scroll rows, sliders, panic,
 //  unload. Classes and hooks are resolved at runtime.
@@ -1446,7 +1446,7 @@
       const fl = Math.hypot(f.x, f.z) || 1;
       const sp = Math.max(1, S.speed || 1), jp = Math.max(1, S.jump || 1);
       G.callSafe(m.vel, b.rb, [G.vec((f.x / fl) * 11 * sp, 3.5 * jp, (f.z / fl) * 11 * sp)]);
-      say('dash'); return true;
+      if (!LAST_THREW) { say('dash'); return true; }
     }
     say('no dash'); return false;
   }
@@ -2181,6 +2181,7 @@
     if (typeof md.vel_fly === 'boolean') setTog('fly', md.vel_fly);
     if (typeof md.long_arms === 'boolean') setTog('longarms', md.long_arms);
     if (typeof md.noclip === 'boolean') setTog('noclip', md.noclip);
+    if (typeof md.glide === 'boolean') setTog('glide', md.glide);
     if (typeof vals.c_arm === 'number' && isFinite(vals.c_arm)) S.armReach = clamp(vals.c_arm, 1, 5);
     if (typeof vals.c_speed === 'number' && isFinite(vals.c_speed)) S.flySpeed = clamp(vals.c_speed, 1, 40);
     const cm = cfg.cmd;
@@ -2190,7 +2191,7 @@
         S.cfgCmdN = cm.n;
         const id = String(cm.id || '');
         if (id === 'unload') { try { dispose(); } catch (e) {} return; }
-        if (id === 'reset_move') { setTog('fly', false); setTog('noclip', false); S.toggles.plat = false; try { dropPlatforms(); } catch (e) {} }
+        if (id === 'reset_move') { setTog('fly', false); setTog('noclip', false); setTog('glide', false); S.toggles.plat = false; try { dropPlatforms(); } catch (e) {} }
         if (id === 'reset_arms') { setTog('longarms', false); S.armReach = 1; try { restoreArm(true); } catch (e) {} }
         if (id === 'reset_rot') { try { G.callSafe(m.ts, null, [G.f32(1)]); } catch (e) {} }
       }

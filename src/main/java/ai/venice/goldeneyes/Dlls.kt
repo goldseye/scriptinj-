@@ -40,11 +40,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private fun loadOrder(idx: Int): String = when (idx) {
-    0 -> "loads 1st"
-    1 -> "loads 2nd"
-    2 -> "loads 3rd"
-    else -> "loads ${idx + 1}th"
+private fun loadOrder(idx: Int): String {
+    val n = idx + 1
+    val suffix = when {
+        n % 100 in 11..13 -> "th"
+        n % 10 == 1 -> "st"
+        n % 10 == 2 -> "nd"
+        n % 10 == 3 -> "rd"
+        else -> "th"
+    }
+    return "loads $n$suffix"
 }
 
 /**

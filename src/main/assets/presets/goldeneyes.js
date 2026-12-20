@@ -1,5 +1,5 @@
 // ============================================================================
-//  GOLDENEYES MENU v3.3  —  goldeneyes.js
+//  GOLDENEYES MENU v3.4  —  goldeneyes.js
 //  Universal in-game menu for Unity IL2CPP games (Meta Quest).
 //
 //  This is the in-game half of the Goldeneyes game menu. It never uses the
@@ -3725,7 +3725,7 @@
       }
     }
     function tickGlide() {
-      if (!S.tog.glide || S.open || S.isGtag || S.tog.vel_fly || S.tog.noclip) return;
+      if (!S.tog.glide || S.isGtag || S.tog.vel_fly || S.tog.noclip) return;
       const rb = playerRb();
       if (!rb || !m.getVel || !m.vel) return;
       const rv = G.callSafe(m.getVel, rb, []);
